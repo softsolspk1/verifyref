@@ -839,8 +839,11 @@ async function googleWebSearch(ref) {
  * Programmable Search; never SerpApi, whose few searches are kept for Google Scholar). This only shows where the work
  * is on the web: it does not change the reference's verdict. The same exact-title searches as googleWebSearch (cached
  * 30 days), so a reference searched by both costs one search each. Returns { web, researchgate, hits } | { skipped }.
+ * Off unless WEB_PRESENCE=on (since 28 Nov 2026): two paid searches for every reference, a reference a database
+ * verified included, used most of a web search key's searches; the references no database verifies are still searched
+ * on the web (googleWebSearch).
  */
-const webPresenceEnabled = () => { const p = require('./webSearch').provider(); return !!p && p !== 'SerpApi (Google)'; };
+const webPresenceEnabled = () => { const p = require('./webSearch').provider(); return process.env.WEB_PRESENCE === 'on' && !!p && p !== 'SerpApi (Google)'; };
 
 async function webPresence(ref) {
   const title = q(ref.title || '').slice(0, 250);

@@ -36,7 +36,7 @@ const WEB = require('../webSearch');
 const EXT = require('../externalSimilarity');
 
 const EPMC = 'https://www.ebi.ac.uk/europepmc/webservices/rest';
-const WEB_PHRASES = Math.max(0, parseInt(cfg.WEB_PHRASES || 60, 10) || 0); // passages no literature index has, searched on the web per report
+const WEB_PHRASES = Math.max(0, parseInt(cfg.WEB_PHRASES || 20, 10) || 0); // passages no literature index has, searched on the web per report (60 until 28 Nov 2026: a key's free searches lasted ~16 reports)
 const MAX_SOURCES = 25;      // sources found by several passages, read in full where open
 const REPO_SOURCES = 30;     // papers of the PJPS text repository (kept by PJPS and the PubMed Central bulk) compared per report; 12 was always reached
 const WINDOW = 8;            // words per searched passage

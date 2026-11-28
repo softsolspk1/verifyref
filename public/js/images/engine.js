@@ -302,6 +302,34 @@ export function splitPanels(img, { maxDim = 900, minSize = 40 } = {}) {
 
 // ------------------------------------------------------------------ figure type
 
+/**
+ * Does the white of the picture carry noise? Measured at full resolution on white pixels at least 8 px from anything else
+ * (JPEG ringing stays inside the 8 x 8 block of an edge): a drawn chart's white is exactly flat there, film and camera
+ * pictures change from pixel to pixel. Charts measured 0 - 0.004, blots on white mostly 0.01 - 1.
+ */
+function noisyWhite(img, box) {
+  const { width: iw, data: d } = img, w = box.w, h = box.h, R = 8;
+  if (w < 2 * R + 4 || h < 2 * R + 4) return false;
+  const W1 = w + 1, sat = new Int32Array(W1 * (h + 1)), gy = new Float32Array(w * h);
+  for (let y = 0; y < h; y++) {
+    let r = 0;
+    for (let x = 0; x < w; x++) {
+      const j = ((box.y + y) * iw + box.x + x) * 4;
+      gy[y * w + x] = 0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2];
+      r += Math.min(d[j], d[j + 1], d[j + 2]) <= 235 ? 1 : 0;
+      sat[(y + 1) * W1 + x + 1] = sat[y * W1 + x + 1] + r;
+    }
+  }
+  let deep = 0, noisy = 0;
+  for (let y = R; y < h - R; y++) for (let x = R; x < w - R - 1; x++) {
+    const y0 = y - R, y1 = y + R + 1, x0 = x - R, x1 = x + R + 2;
+    if (sat[y1 * W1 + x1] - sat[y0 * W1 + x1] - sat[y1 * W1 + x0] + sat[y0 * W1 + x0] > 0) continue;
+    deep++;
+    if (Math.abs(gy[y * w + x] - gy[y * w + x + 1]) >= 1) noisy++;
+  }
+  return deep >= 200 && noisy / deep >= 0.02;
+}
+
 export function classify(img, box) {
   const s = Math.min(1, 160 / Math.max(box.w, box.h));
   const sm = resizeRGBA(img, box.w * s, box.h * s, box);
@@ -325,7 +353,13 @@ export function classify(img, box) {
   const rows = [];
   for (let y = 0; y < gray.h; y++) { let a = 0; for (let x = 0; x < gray.w; x++) a += gray.g[y * gray.w + x]; rows.push(a / gray.w); }
   const rs = stats(rows); rowVar = rs.std;
-  if (wf > 0.55 && colors.size < 70) return 'chart';
+  // mostly white is a drawing when its white is exactly flat; a blot on a white membrane or a blood smear carries
+  // photographic noise in its white (and has few colour bins too: a grey picture has at most 8). 28 Nov 2026, BioFors
+  // (3,000 panels): the earlier rule (mostly white, under 70 colour bins) read 105 of 976 blots as charts, so only the
+  // strict whole-image check ran on them, and read 13 of 120 drawn charts (anti-aliased lines, JPEG) as photographs, which
+  // gave "cloned areas" (repeated markers). Now 41 blots, 0 micrographs, 120 of 120 drawn charts, 4 of 4 charts from PJPS
+  // manuscripts and 54 of 74 FACS plots are charts
+  if (wf > 0.55 && !noisyWhite(img, box)) return 'chart';
   if (flatGraphic(img, box)) return 'chart';
   if (ch < 14 && (aspect > 1.6 || rowVar > 18) && df < 0.5 && wf < 0.6) return 'blot';
   if (pf > 0.25) return 'histology';
@@ -520,10 +554,25 @@ function orbCore(img, { max = 380, threshold = 18 } = {}) {
   return { pts, desc };
 }
 
-function dist256(A, i, B, j) {
-  let d = 0;
-  for (let k = 0; k < 8; k++) d += popcnt(A[i * 8 + k] ^ B[j * 8 + k]);
-  return d;
+// The descriptor distances of one pair of feature sets, kept for the last few pairs: the partial, crop and close-up checks
+// of one panel pair match the same sets (in either order) with different limits, and the distances are most of the work
+const DIST_CACHE = [];
+function distances(A, B) {
+  for (const c of DIST_CACHE) {
+    if (c.A === A && c.B === B) return { M: c.M, stride: c.nb, t: false };
+    if (c.A === B && c.B === A) return { M: c.M, stride: c.nb, t: true };
+  }
+  const na = A.pts.length, nb = B.pts.length, M = new Uint16Array(na * nb), a = A.desc, b = B.desc;
+  for (let i = 0; i < na; i++) {
+    const o = i * 8;
+    const a0 = a[o], a1 = a[o + 1], a2 = a[o + 2], a3 = a[o + 3], a4 = a[o + 4], a5 = a[o + 5], a6 = a[o + 6], a7 = a[o + 7];
+    for (let j = 0, q = 0; j < nb; j++, q += 8) {
+      M[i * nb + j] = popcnt(a0 ^ b[q]) + popcnt(a1 ^ b[q + 1]) + popcnt(a2 ^ b[q + 2]) + popcnt(a3 ^ b[q + 3]) + popcnt(a4 ^ b[q + 4]) + popcnt(a5 ^ b[q + 5]) + popcnt(a6 ^ b[q + 6]) + popcnt(a7 ^ b[q + 7]);
+    }
+  }
+  DIST_CACHE.unshift({ A, B, M, nb });
+  if (DIST_CACHE.length > 6) DIST_CACHE.pop();
+  return { M, stride: nb, t: false };
 }
 
 /** Mutual-best matches with a ratio test. self=true excludes trivial matches inside one image. */
@@ -531,11 +580,12 @@ export function matchFeatures(A, B, { maxDist = 64, ratio = 0.85, self = false, 
   const na = A.pts.length, nb = B.pts.length;
   if (!na || !nb) return [];
   const bestAB = new Int32Array(na).fill(-1), bestBA = new Int32Array(nb).fill(-1), dAB = new Int32Array(na), dBA = new Int32Array(nb).fill(999);
+  const { M, stride, t } = distances(A, B);
   for (let i = 0; i < na; i++) {
     let b1 = 999, b2 = 999, bj = -1;
     for (let j = 0; j < nb; j++) {
       if (self && (i === j || Math.hypot(A.pts[i].x - B.pts[j].x, A.pts[i].y - B.pts[j].y) < minShift)) continue;
-      const d = dist256(A.desc, i, B.desc, j);
+      const d = t ? M[j * stride + i] : M[i * stride + j];
       if (d < b1) { b2 = b1; b1 = d; bj = j; } else if (d < b2) b2 = d;
       if (d < dBA[j]) { dBA[j] = d; bestBA[j] = i; }
     }
@@ -858,10 +908,14 @@ export function preparePanel(img, box, meta, gray = null) {
   const work = resizeGray(gray, box.w * s, box.h * s, box);
   const sq = resizeGray(gray, 32, 32, box);
   const sq64 = resizeGray(gray, 64, 64, box);
-  const st = stats(sq64.g);
   let whiteish = 0;
   for (const v of sq64.g) if (v > 235) whiteish++;
-  const blank = st.std < 8 || whiteish / sq64.g.length > 0.93;
+  // blank: almost nothing to see even with the contrast stretched (1st to 99th percentile of the 64 x 64 thumbnail).
+  // Until 28 Nov 2026 a standard deviation under 8 counted as blank: 42 of 3,000 BioFors panels, nearly all faint
+  // fluorescence, phase contrast or pale blots, were never compared; 2 of them are under this limit (ranges 1 and 11)
+  const sorted = Float32Array.from(sq64.g).sort();
+  const range = sorted[Math.floor(sorted.length * 0.99)] - sorted[Math.floor(sorted.length * 0.01)];
+  const blank = range < 14 || whiteish / sq64.g.length > 0.93;
   const hashes = [];
   const sqNorm = [];
   for (const mirror of [false, true]) for (let k = 0; k < 4; k++) {
@@ -1069,14 +1123,35 @@ function pairRegistered(A, B) {
 
 /** NCC of template T placed with its top-left corner at (x, y) of L */
 function nccWindow(L, T, x, y, tStat) {
-  let sl = 0, sll = 0, slt = 0;
+  // the window's sum and sum of squares from summed-area tables (made once per image); only the product is summed here
+  const sat = L._sat || (L._sat = satOf(L)), W1 = L.w + 1;
+  const p = y * W1 + x, q = (y + T.h) * W1 + x;
+  const sl = sat.s[q + T.w] - sat.s[q] - sat.s[p + T.w] + sat.s[p], sll = sat.s2[q + T.w] - sat.s2[q] - sat.s2[p + T.w] + sat.s2[p];
+  const Lg = L.g, Tg = T.g;
+  let s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+  const tw = T.w, w4 = tw & ~3;
   for (let j = 0; j < T.h; j++) {
-    let il = (y + j) * L.w + x, it = j * T.w;
-    for (let i = 0; i < T.w; i++, il++, it++) { const v = L.g[il]; sl += v; sll += v * v; slt += v * T.g[it]; }
+    const il = (y + j) * L.w + x, it = j * tw;
+    let i = 0;
+    for (; i < w4; i += 4) { s0 += Lg[il + i] * Tg[it + i]; s1 += Lg[il + i + 1] * Tg[it + i + 1]; s2 += Lg[il + i + 2] * Tg[it + i + 2]; s3 += Lg[il + i + 3] * Tg[it + i + 3]; }
+    for (; i < tw; i++) s0 += Lg[il + i] * Tg[it + i];
   }
+  const slt = s0 + s1 + s2 + s3;
   const n = T.w * T.h;
   const den = Math.sqrt(Math.max(1e-9, (n * sll - sl * sl) * tStat.var));
   return (n * slt - sl * tStat.sum) / den;
+}
+function satOf(L) {
+  const W1 = L.w + 1, s = new Float64Array(W1 * (L.h + 1)), s2 = new Float64Array(W1 * (L.h + 1));
+  for (let y = 0; y < L.h; y++) {
+    let r = 0, r2 = 0;
+    for (let x = 0; x < L.w; x++) {
+      const v = L.g[y * L.w + x];
+      r += v; r2 += v * v;
+      s[(y + 1) * W1 + x + 1] = s[y * W1 + x + 1] + r; s2[(y + 1) * W1 + x + 1] = s2[y * W1 + x + 1] + r2;
+    }
+  }
+  return { s, s2 };
 }
 const tStatOf = T => { let s = 0, s2 = 0; for (const v of T.g) { s += v; s2 += v * v; } return { sum: s, var: T.g.length * s2 - s * s }; };
 
@@ -1106,12 +1181,14 @@ function pairContained(A, B) {
   if (shared < 12) return null;
   const Lg = L.workGray;
   const fc = Math.min(1, 96 / Math.max(Lg.w, Lg.h)), fm = Math.min(1, 180 / Math.max(Lg.w, Lg.h));
-  const Lc = resizeGray(Lg, Lg.w * fc, Lg.h * fc), Lm = fm < 1 ? resizeGray(Lg, Lg.w * fm, Lg.h * fm) : Lg;
+  // the larger panel's reduced copies (and their summed-area tables) serve every pair it is in
+  const lv = L._levels || (L._levels = { Lc: resizeGray(Lg, Lg.w * fc, Lg.h * fc), Lm: fm < 1 ? resizeGray(Lg, Lg.w * fm, Lg.h * fm) : Lg });
+  const { Lc, Lm } = lv;
   const rs = [];
   for (let r = 0.25; r <= 4.01; r *= 1.1) rs.push(r);
   let best = null;
   for (const mirror of [false, true]) {
-    const Sg = mirror ? flipH(S.workGray) : S.workGray;
+    const Sg = mirror ? S._mirrored || (S._mirrored = flipH(S.workGray)) : S.workGray;
     // a crop covers 8-85 % of the larger panel; a whole copy is the duplicate checks' work
     const fit = rs.filter(r => { const a = (Sg.w * r * Sg.h * r) / (Lg.w * Lg.h); return a >= 0.08 && a <= 0.85; });
     const c = placeAt(Lc, Sg, fc, fit, null);
@@ -1154,8 +1231,7 @@ const DP = 8, DD = 16;
 // texture in the noise (not a smooth band), and for blots near-identical pixels (neighbouring lanes look alike)
 const DENSE_RULE = { area: 600, side: 20, lp: 0.8, hpFlat: 0.6, hstd: 5, blotExact: 0.4, blotHpFlat: 0.7 };
 
-export function denseClone(img, { minShift = 16, iters = 5, minVar = 25, minArea = 150, budgetMs = 1500 } = {}) {
-  const t0 = Date.now();
+export function denseClone(img, { minShift = 16, iters = 5, minVar = 25, minArea = 150 } = {}) {
   const { w, h, g } = img;
   const W = w - DP + 1, H = h - DP + 1;
   if (W < 24 || H < 24) return [];
@@ -1191,8 +1267,9 @@ export function denseClone(img, { minShift = 16, iters = 5, minVar = 25, minArea
   };
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (ok[y * W + x]) for (let t = 0; t < 3; t++) tryOff(x, y, Math.floor(rnd() * W) - x, Math.floor(rnd() * H) - y);
   const R = Math.max(W, H);
-  // a very large, finely textured panel stops after the iteration that passes budgetMs (most panels take 0.1-0.5 s)
-  for (let it = 0; it < iters && (it < 2 || Date.now() - t0 < budgetMs); it++) {
+  // always every iteration: a time limit (1.5 s until 28 Nov 2026) stopped large panels sooner on a slower computer, and
+  // the regions found change with the number of iterations, so one manuscript gave different findings on different machines
+  for (let it = 0; it < iters; it++) {
     const fwd = it % 2 === 0, st = fwd ? -1 : 1;
     for (let yy = 0; yy < H; yy++) {
       const y = fwd ? yy : H - 1 - yy;
@@ -1512,16 +1589,22 @@ const toImage = (P, r) => ({ x: Math.round(P.box.x + r.x / P.scale), y: Math.rou
  */
 const CHANNEL_NOTE = ' - shown in different colour channels: probably one microscopy field as a merge and single channels, which is normal; a problem only if the legend calls them different samples';
 
-export function findIssues(panels, progress = () => {}) {
+export function findIssues(panels, progress = () => {}, { shard = 0, shards = 1 } = {}) {
   const findings = [];
   const usable = panels.filter(p => !p.blank);
   const pairs = usable.length * (usable.length - 1) / 2;
-  let done = 0;
+  // shards > 1: only every shards-th pair and panel (from shard), for analyses split over several workers; each finding
+  // then keeps its place in the full order (_ord) so mergeFindings gives the list of one unsplit run
+  let done = 0, n = -1, ord = 0;
+  const add = f => { if (shards > 1) f._ord = ord; findings.push(f); };
+  const mine = Math.ceil((pairs - shard) / shards);
   for (let i = 0; i < usable.length; i++) {
     for (let j = i + 1; j < usable.length; j++) {
+      if (++n % shards !== shard) continue;
       const A = usable[i], B = usable[j];
+      ord = n;
       done++;
-      if (done % 20 === 0) progress(done / Math.max(1, pairs));
+      if (done % 20 === 0) progress(done / Math.max(1, mine));
       const channels = channelViews(A, B);
       const dup = pairDuplicate(A, B);
       if (dup) {
@@ -1534,7 +1617,7 @@ export function findIssues(panels, progress = () => {}) {
         const strong = !!v && v.lp >= 0.85 && v.hp >= 0.5 && !channels;
         // at least 80 % similar at full resolution and the same noise; charts (no photographic noise) need 0.97
         if (v ? v.lp >= MIN_SIMILARITY && v.hp >= MIN_NOISE : dup.correlation >= 0.97) {
-          findings.push({ kind: 'duplicate', level: strong ? 'high' : 'medium', a: { panel: A.id, box: A.box }, b: { panel: B.id, box: B.box }, transform: dup.transform, score: dup.correlation,
+          add({ kind: 'duplicate', level: strong ? 'high' : 'medium', a: { panel: A.id, box: A.box }, b: { panel: B.id, box: B.box }, transform: dup.transform, score: dup.correlation,
             verification: v ? { picture: Math.round(v.lp * 100) / 100, noise: Math.round(v.hp * 100) / 100 } : null,
             description: `The same image appears twice (${describeTransform(dup.transform)}; correlation ${dup.correlation}${v ? `, full-resolution match ${v.lp.toFixed(2)}, noise pattern ${v.hp.toFixed(2)}` : ''})${channels ? CHANNEL_NOTE : ''}` });
           continue;
@@ -1542,7 +1625,7 @@ export function findIssues(panels, progress = () => {}) {
       }
       const reg = pairRegistered(A, B);
       if (reg) {
-        findings.push({ kind: reg.kind, level: reg.noise >= (reg.transform.flip || reg.transform.rotation ? 0.75 : 0.6) && Math.abs(Math.log(reg.transform.scale)) < 0.1 && !channels ? 'high' : 'medium', a: { panel: A.id, box: reg.kind === 'duplicate' ? A.box : toImage(A, reg.regionA) }, b: { panel: B.id, box: reg.kind === 'duplicate' ? B.box : toImage(B, reg.regionB) }, transform: reg.transform, score: reg.correlation,
+        add({ kind: reg.kind, level: reg.noise >= (reg.transform.flip || reg.transform.rotation ? 0.75 : 0.6) && Math.abs(Math.log(reg.transform.scale)) < 0.1 && !channels ? 'high' : 'medium', a: { panel: A.id, box: reg.kind === 'duplicate' ? A.box : toImage(A, reg.regionA) }, b: { panel: B.id, box: reg.kind === 'duplicate' ? B.box : toImage(B, reg.regionB) }, transform: reg.transform, score: reg.correlation,
           description: `${reg.kind === 'duplicate' ? 'The same image appears twice' : 'Overlapping image content'} (pixel match ${reg.correlation}, noise pattern ${reg.noise}; ${describeTransform(reg.transform)})${channels ? CHANNEL_NOTE : ''}` });
         continue;
       }
@@ -1552,7 +1635,7 @@ export function findIssues(panels, progress = () => {}) {
       const pv = part ? verifyMapped(A, B, part.ptsA, part.ptsB, part.regionA) : null;
       const pResaved = !!pv && !similarEnough(pv) && pv.picture >= RESAVED_PICTURE && part.inliers >= RESAVED_POINTS;
       if (part && (similarEnough(pv) || pResaved)) {
-        findings.push({ kind: 'partial', level: !pResaved && part.inliers >= 25 && pv.picture >= 0.9 && pv.noise >= 0.5 && !channels ? 'high' : 'medium', verification: { region: Math.round(pv.picture * 100) / 100, noise: Math.round(pv.noise * 100) / 100, ...(pResaved ? { resaved: true } : {}) }, a: { panel: A.id, box: toImage(A, part.regionA) }, b: { panel: B.id, box: toImage(B, part.regionB) }, transform: part.transform, score: part.inliers,
+        add({ kind: 'partial', level: !pResaved && part.inliers >= 25 && pv.picture >= 0.9 && pv.noise >= 0.5 && !channels ? 'high' : 'medium', verification: { region: Math.round(pv.picture * 100) / 100, noise: Math.round(pv.noise * 100) / 100, ...(pResaved ? { resaved: true } : {}) }, a: { panel: A.id, box: toImage(A, part.regionA) }, b: { panel: B.id, box: toImage(B, part.regionB) }, transform: part.transform, score: part.inliers,
           description: `Overlapping image content (${part.inliers} matching points, ${part.coverage}% of the panel; ${describeTransform(part.transform)}; matched areas ${Math.round(pv.picture * 100)}% similar, noise pattern ${pv.noise.toFixed(2)})${pResaved ? '. The fine noise differs, as when one copy was re-saved or compressed again: check this pair' : ''}${channels ? CHANNEL_NOTE : ''}` });
         continue;
       }
@@ -1560,7 +1643,7 @@ export function findIssues(panels, progress = () => {}) {
       const crop = pairContained(A, B);
       if (crop) {
         const cv = crop.verification;
-        findings.push({ kind: 'partial', code: 'crop', level: cv.picture >= 0.9 && cv.noise >= 0.5 && !channels ? 'high' : 'medium', verification: { region: Math.round(cv.picture * 100) / 100, noise: Math.round(cv.noise * 100) / 100 }, a: { panel: A.id, box: toImage(A, crop.regionA) }, b: { panel: B.id, box: toImage(B, crop.regionB) }, transform: crop.transform, score: crop.correlation,
+        add({ kind: 'partial', code: 'crop', level: cv.picture >= 0.9 && cv.noise >= 0.5 && !channels ? 'high' : 'medium', verification: { region: Math.round(cv.picture * 100) / 100, noise: Math.round(cv.noise * 100) / 100 }, a: { panel: A.id, box: toImage(A, crop.regionA) }, b: { panel: B.id, box: toImage(B, crop.regionB) }, transform: crop.transform, score: crop.correlation,
           description: `One panel is a cropped part of the other (${crop.coverage}% of the larger panel; ${describeTransform(crop.transform)}; ${Math.round(cv.picture * 100)}% similar, noise pattern ${cv.noise.toFixed(2)})${channels ? CHANNEL_NOTE : ''}` });
         continue;
       }
@@ -1569,21 +1652,33 @@ export function findIssues(panels, progress = () => {}) {
       if (zoom) {
         const wideA = zoom.wide === A, z = Math.round(zoom.zoom * 10) / 10;
         const regionWide = toImage(zoom.wide, zoom.region), wholeClose = zoom.close.box;
-        findings.push({ kind: 'partial', code: 'zoom', level: zoom.c >= ZOOM_RULE.strongC && zoom.margin >= ZOOM_RULE.strongMargin && !channels ? 'high' : 'medium', verification: { region: Math.round(zoom.c * 100) / 100, margin: Math.round(zoom.margin * 100) / 100 }, a: { panel: A.id, box: wideA ? regionWide : wholeClose }, b: { panel: B.id, box: wideA ? wholeClose : regionWide }, transform: { rotation: 0, flip: false, scale: wideA ? zoom.zoom : 1 / zoom.zoom }, score: zoom.inliers,
+        add({ kind: 'partial', code: 'zoom', level: zoom.c >= ZOOM_RULE.strongC && zoom.margin >= ZOOM_RULE.strongMargin && !channels ? 'high' : 'medium', verification: { region: Math.round(zoom.c * 100) / 100, margin: Math.round(zoom.margin * 100) / 100 }, a: { panel: A.id, box: wideA ? regionWide : wholeClose }, b: { panel: B.id, box: wideA ? wholeClose : regionWide }, transform: { rotation: 0, flip: false, scale: wideA ? zoom.zoom : 1 / zoom.zoom }, score: zoom.inliers,
           description: `One panel looks like a ${z}x close-up of part of the other: the same field at another magnification, or an enlarged crop (${Math.round(zoom.c * 100)}% similar once the close-up is reduced to the size of that area, ${Math.round(zoom.margin * 100)} points better than anywhere else in the panel)${channels ? CHANNEL_NOTE : ''}. Check that the legend presents it as a close-up of the same sample, with the right magnification` });
       }
     }
   }
-  usable.forEach(P => {
+  usable.forEach((P, k) => {
+    if (k % shards !== shard) return;
+    ord = pairs + k;
     for (const c of selfClone(P)) {
       // a dense-search finding is always one to check: it is the method that also accepts recompressed copies
       const strong = c.prob !== undefined ? c.prob >= CLONE_MODEL.high : c.method === 'keypoints' ? c.inliers >= 15 : c.method === 'dense' ? false : c.blocks >= 80 && (c.pixel?.hp ?? 0) >= 0.8;
-      findings.push({ kind: 'clone', level: strong ? 'high' : 'medium', a: { panel: P.id, box: toImage(P, c.regionA) }, b: { panel: P.id, box: toImage(P, c.regionB) }, transform: c.transform, score: c.inliers || c.blocks || Math.round((c.area || 0) / 10), code: c.method,
+      add({ kind: 'clone', level: strong ? 'high' : 'medium', a: { panel: P.id, box: toImage(P, c.regionA) }, b: { panel: P.id, box: toImage(P, c.regionB) }, transform: c.transform, score: c.inliers || c.blocks || Math.round((c.area || 0) / 10), code: c.method,
         verification: c.pixel ? { picture: Math.round(c.pixel.lp * 100) / 100, noise: Math.round(c.pixel.hp * 100) / 100 } : null,
         description: c.method === 'keypoints' ? `Possible cloned area inside one panel (${c.inliers} matching points, ${describeTransform(c.transform)}; ${Math.round(c.pixel.lp * 100)}% similar, noise pattern ${c.pixel.hp.toFixed(2)})` : c.method === 'dense' ? `Possible cloned area inside one panel (an area of about ${toImage(P, c.regionA).w} x ${toImage(P, c.regionA).h} px repeated elsewhere in the panel; ${Math.round(c.pixel.lp * 100)}% similar, fine noise ${c.pixel.hp.toFixed(2)}) - found by the dense search, which also finds recompressed or brightened copies` : `Possible cloned area inside one panel (${c.blocks} matching blocks${c.pixel ? `, pixel match ${c.pixel.lp.toFixed(2)}, noise pattern ${c.pixel.hp.toFixed(2)}` : ''})` });
     }
   });
-  return findings.sort((a, b) => (a.level === b.level ? b.score - a.score : a.level === 'high' ? -1 : 1));
+  return shards > 1 ? findings : byLevel(findings);
 }
+
+const byLevel = list => list.sort((a, b) => (a.level === b.level ? b.score - a.score : a.level === 'high' ? -1 : 1));
+
+/** The findings of all shards of one analysis (findIssues with shards > 1), in the order of one unsplit run */
+export function mergeFindings(lists) {
+  const all = lists.flat().sort((a, b) => a._ord - b._ord);
+  for (const f of all) delete f._ord;
+  return byLevel(all);
+}
+
 
 export { describeTransform };

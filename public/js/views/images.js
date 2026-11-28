@@ -260,19 +260,45 @@ export async function savePanelViews(result, images) {
   await api(`/api/images/${result.id}/views`, { method: 'PUT', body: { views } }).catch(() => {});
 }
 
+// the panel comparisons are shared with up to this many workers in all (one core is left for the page)
+const ANALYSIS_WORKERS = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
+const workerUrl = new URL('../images/worker.js', import.meta.url);
+
 function analyse(images, set, panelBoxes = null) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('../images/worker.js', import.meta.url), { type: 'module' });
+    const worker = new Worker(workerUrl, { type: 'module' });
+    let helpers = [];
+    const stop = () => { worker.terminate(); helpers.forEach(h => h.terminate()); helpers = []; };
     worker.onmessage = e => {
       const m = e.data;
       if (m.type === 'progress') set(m.step, m.progress);
-      else if (m.type === 'done') { worker.terminate(); resolve(m); }
-      else if (m.type === 'error') { worker.terminate(); reject(new Error(m.message)); }
+      else if (m.type === 'panels') shareComparisons(m, worker, h => helpers.push(h));
+      else if (m.type === 'done') { stop(); resolve(m); }
+      else if (m.type === 'error') { stop(); reject(new Error(m.message)); }
     };
-    worker.onerror = e => { worker.terminate(); reject(new Error(e.message || 'The analysis failed in the browser.')); };
+    worker.onerror = e => { stop(); reject(new Error(e.message || 'The analysis failed in the browser.')); };
     const payload = images.map(im => { const d = imageDataOf(im); return { id: im.id, label: im.label, width: d.width, height: d.height, data: d.data.buffer, provenance: im.provenance || [], boxes: panelBoxes?.[im.id] || null }; });
-    worker.postMessage({ images: payload }, payload.map(p => p.data));
+    worker.postMessage({ images: payload, parallel: ANALYSIS_WORKERS }, payload.map(p => p.data));
   });
+}
+
+/** Shards 1 .. shards-1 of the panel comparisons in helper workers; the main worker compares any shard that failed */
+function shareComparisons({ panels, shards }, main, keep) {
+  const lists = [];
+  let left = shards - 1;
+  const finish = (s, list) => {
+    if (lists[s] !== undefined) return;
+    lists[s] = list;
+    if (--left === 0) main.postMessage({ type: 'cores', lists });
+  };
+  for (let s = 1; s < shards; s++) {
+    let h;
+    try { h = new Worker(workerUrl, { type: 'module' }); } catch (e) { finish(s, null); continue; }
+    keep(h);
+    h.onmessage = e => { if (e.data.type === 'core') { finish(s, e.data.error ? null : e.data.findings); h.terminate(); } };
+    h.onerror = () => { finish(s, null); h.terminate(); };
+    h.postMessage({ type: 'compare', panels, shard: s, shards });
+  }
 }
 
 // ------------------------------------------------------------------ thumbnails

@@ -899,6 +899,11 @@ function wholeMap(A, B, k) {
 
 export { nativeCheck, wholeMap };
 const similarEnough = v => !!v && v.picture >= MIN_SIMILARITY && v.noise >= MIN_NOISE;
+// A mostly white panel (a dot plot, a blot strip on white, a line drawing) has little picture to compare: plots of the
+// same layout and similar bands passed the usual 80 % / 0.3. Such a pair needs 90 % and 0.5. 28 Nov 2026, BioFors (20
+// papers): 7 pairs with a panel over 55 % white were reported, none of them a duplicate the experts marked
+const WHITE_RULE = { white: 0.55, picture: 0.9, noise: 0.5 };
+const whiteEnough = (A, B, picture, noise) => Math.max(A.white ?? 0, B.white ?? 0) <= WHITE_RULE.white || (picture >= WHITE_RULE.picture && noise >= WHITE_RULE.noise);
 
 /** Prepare one panel: reduced grayscale, hashes in 8 orientations, ORB features (normal and mirrored) */
 export function preparePanel(img, box, meta, gray = null) {
@@ -927,7 +932,7 @@ export function preparePanel(img, box, meta, gray = null) {
   const cloneGray = blank || type === 'chart' ? null : cs > s + 1e-6 ? resizeGray(gray, box.w * cs, box.h * cs, box) : work;
   const features = blank || type === 'chart' ? null : orb(work);
   const flipped = blank || type === 'chart' ? null : orb(flipH(work));
-  return { ...meta, box, type, blank, colour: colourOf(img, box), scale: s, work: { w: work.w, h: work.h }, workGray: work, cloneGray, cloneScale: cs > s + 1e-6 ? cs : s, hashes, sqNorm, features, flipped, hash: hashHex(hashes[0]) };
+  return { ...meta, box, type, blank, colour: colourOf(img, box), scale: s, work: { w: work.w, h: work.h }, workGray: work, cloneGray, cloneScale: cs > s + 1e-6 ? cs : s, hashes, sqNorm, features, flipped, hash: hashHex(hashes[0]), white: whiteish / sq64.g.length };
 }
 
 /** Light-weight fingerprint of a panel (8 orientations of the 64-bit hash) - used where the full analysis is not needed */
@@ -963,6 +968,28 @@ function pairDuplicate(A, B) {
   const mirror = bestK >= 4, rot = (bestK % 4) * 90;
   const scale = Math.sqrt((B.box.w * B.box.h) / (A.box.w * A.box.h));
   return { kind: 'duplicate', hamming: bestD, k: bestK, correlation: Math.round(corr * 100) / 100, transform: { rotation: (rot * Math.PI) / 180, flip: mirror, scale } };
+}
+
+/**
+ * Two charts whose thumbnails nearly agree, matched point by point. Charts get only the strict whole-image rule
+ * (correlation 0.97), which misses a FACS plot or drawn chart used twice with a slightly different crop or scale.
+ * Plots of the same layout (axes, quadrant lines, labels) match on those too, so the matched area must be almost
+ * identical, fine detail included. 28 Nov 2026, chart pairs of 150 BioFors papers with close thumbnails: 24 of 49
+ * pairs the experts marked as one chart used twice, 2 of 938 other pairs
+ */
+const CHART_RULE = { hamming: 12, inliers: 30, picture: 0.95, noise: 0.5 };
+function chartPair(A, B) {
+  if (A.type !== 'chart' || B.type !== 'chart' || !A.workGray || !B.workGray) return null;
+  let bestD = 99;
+  for (let k = 0; k < 8; k++) bestD = Math.min(bestD, hamming64(A.hashes[0], B.hashes[k]));
+  if (bestD > CHART_RULE.hamming) return null;
+  // keypoints of a chart are found only here (cached on the panel): its own cloned-area search leaves charts out
+  const points = P => P._chartPoints || (P._chartPoints = { features: orb(P.workGray), flipped: orb(flipH(P.workGray)) });
+  const a = { ...A, ...points(A) }, b = { ...B, ...points(B) };
+  const part = pairPartial(a, b);
+  if (!part || part.inliers < CHART_RULE.inliers) return null;
+  const pv = verifyMapped(a, b, part.ptsA, part.ptsB, part.regionA);
+  return pv && pv.picture >= CHART_RULE.picture && pv.noise >= CHART_RULE.noise ? { part, pv } : null;
 }
 
 function pairPartial(A, B) {
@@ -1616,12 +1643,19 @@ export function findIssues(panels, progress = () => {}, { shard = 0, shards = 1 
         const v = v0 ? { lp: Math.min(v0.lp, nat ? nat.picture : v0.lp), hp: nat ? nat.noise : 0 } : null;
         const strong = !!v && v.lp >= 0.85 && v.hp >= 0.5 && !channels;
         // at least 80 % similar at full resolution and the same noise; charts (no photographic noise) need 0.97
-        if (v ? v.lp >= MIN_SIMILARITY && v.hp >= MIN_NOISE : dup.correlation >= 0.97) {
+        if (v ? v.lp >= MIN_SIMILARITY && v.hp >= MIN_NOISE && whiteEnough(A, B, v.lp, v.hp) : dup.correlation >= 0.97) {
           add({ kind: 'duplicate', level: strong ? 'high' : 'medium', a: { panel: A.id, box: A.box }, b: { panel: B.id, box: B.box }, transform: dup.transform, score: dup.correlation,
             verification: v ? { picture: Math.round(v.lp * 100) / 100, noise: Math.round(v.hp * 100) / 100 } : null,
             description: `The same image appears twice (${describeTransform(dup.transform)}; correlation ${dup.correlation}${v ? `, full-resolution match ${v.lp.toFixed(2)}, noise pattern ${v.hp.toFixed(2)}` : ''})${channels ? CHANNEL_NOTE : ''}` });
           continue;
         }
+      }
+      const chart = chartPair(A, B);
+      if (chart) {
+        const { part, pv } = chart;
+        add({ kind: 'partial', code: 'chart', level: 'medium', verification: { region: Math.round(pv.picture * 100) / 100, noise: Math.round(pv.noise * 100) / 100 }, a: { panel: A.id, box: toImage(A, part.regionA) }, b: { panel: B.id, box: toImage(B, part.regionB) }, transform: part.transform, score: part.inliers,
+          description: `The same chart content in both panels (${part.inliers} matching points, ${part.coverage}% of the panel; ${describeTransform(part.transform)}; matched areas ${Math.round(pv.picture * 100)}% similar, fine detail ${pv.noise.toFixed(2)}). Plots of different samples do not share their dots or marks: check that one chart is not shown for two experiments${channels ? CHANNEL_NOTE : ''}` });
+        continue;
       }
       const reg = pairRegistered(A, B);
       if (reg) {
@@ -1634,14 +1668,14 @@ export function findIssues(panels, progress = () => {}, { shard = 0, shards = 1 
       // shared labels, scale bars, instrument overlays or images of the same kind match as keypoints only
       const pv = part ? verifyMapped(A, B, part.ptsA, part.ptsB, part.regionA) : null;
       const pResaved = !!pv && !similarEnough(pv) && pv.picture >= RESAVED_PICTURE && part.inliers >= RESAVED_POINTS;
-      if (part && (similarEnough(pv) || pResaved)) {
+      if (part && (similarEnough(pv) || pResaved) && whiteEnough(A, B, pv.picture, pv.noise)) {
         add({ kind: 'partial', level: !pResaved && part.inliers >= 25 && pv.picture >= 0.9 && pv.noise >= 0.5 && !channels ? 'high' : 'medium', verification: { region: Math.round(pv.picture * 100) / 100, noise: Math.round(pv.noise * 100) / 100, ...(pResaved ? { resaved: true } : {}) }, a: { panel: A.id, box: toImage(A, part.regionA) }, b: { panel: B.id, box: toImage(B, part.regionB) }, transform: part.transform, score: part.inliers,
           description: `Overlapping image content (${part.inliers} matching points, ${part.coverage}% of the panel; ${describeTransform(part.transform)}; matched areas ${Math.round(pv.picture * 100)}% similar, noise pattern ${pv.noise.toFixed(2)})${pResaved ? '. The fine noise differs, as when one copy was re-saved or compressed again: check this pair' : ''}${channels ? CHANNEL_NOTE : ''}` });
         continue;
       }
       // one panel a crop of the other, where the keypoints found no common position
       const crop = pairContained(A, B);
-      if (crop) {
+      if (crop && whiteEnough(A, B, crop.verification.picture, crop.verification.noise)) {
         const cv = crop.verification;
         add({ kind: 'partial', code: 'crop', level: cv.picture >= 0.9 && cv.noise >= 0.5 && !channels ? 'high' : 'medium', verification: { region: Math.round(cv.picture * 100) / 100, noise: Math.round(cv.noise * 100) / 100 }, a: { panel: A.id, box: toImage(A, crop.regionA) }, b: { panel: B.id, box: toImage(B, crop.regionB) }, transform: crop.transform, score: crop.correlation,
           description: `One panel is a cropped part of the other (${crop.coverage}% of the larger panel; ${describeTransform(crop.transform)}; ${Math.round(cv.picture * 100)}% similar, noise pattern ${cv.noise.toFixed(2)})${channels ? CHANNEL_NOTE : ''}` });

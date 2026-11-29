@@ -208,12 +208,12 @@ function differentWork(ref, rec, s) {
 
 async function checkLink(url) {
   let r = await request(url, { method: 'HEAD', json: false, timeout: 10000, ttl: 86400, retries: 0 });
-  if (!r.ok && [403, 405, 400, 501, 0].includes(r.status)) {
+  if (!r.ok && !r.invalidUrl && [403, 405, 400, 501, 0].includes(r.status)) {
     r = await request(url, { method: 'GET', json: false, timeout: 12000, ttl: 86400, retries: 0 });
   }
   let status;
   if (r.ok || (r.status >= 300 && r.status < 400)) status = 'works';
-  else if ([404, 410].includes(r.status) || /ENOTFOUND|getaddrinfo/i.test(r.error || '')) status = 'broken';
+  else if ([404, 410].includes(r.status) || r.invalidUrl || /ENOTFOUND|getaddrinfo/i.test(r.error || '')) status = 'broken';
   else status = 'unchecked';
   const out = { url, status, httpStatus: r.status || null };
   if (status === 'broken') {

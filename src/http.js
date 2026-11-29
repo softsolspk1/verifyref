@@ -213,7 +213,10 @@ async function request(url, options = {}) {
     if (Date.now() - lastProbe < 30000 || !(await probe())) return { ok: false, status: 0, error: 'offline', offline: true };
   }
 
-  const host = new URL(url).hostname;
+  // an address that is not a valid URL (a reference's "https://Cnki:Sun:..." identifier) fails this lookup only; it used
+  // to throw "Invalid URL" and stop the whole screening
+  let host;
+  try { host = new URL(url).hostname; } catch (e) { return { ok: false, status: 0, error: 'Invalid URL', invalidUrl: true }; }
   // OpenAlex with our key once its daily budget is spent: the free shared allowance still answers, so the key is left off
   // until the budget resets (midnight UTC) instead of failing every lookup of Modules 1, 3, 4 and the similarity report
   if (host === 'api.openalex.org' && openalexKeyOut > Date.now() && /[?&]api_key=/.test(url)) return request(withoutKey(url), options);
@@ -318,7 +321,8 @@ const getText = (url, opts) => request(url, { ...opts, json: false });
 
 async function getBuffer(url, options = {}) {
   const { headers = {}, timeout = 60000 } = options;
-  const host = new URL(url).hostname;
+  let host;
+  try { host = new URL(url).hostname; } catch (e) { return { ok: false, status: 0, error: 'Invalid URL', invalidUrl: true }; }
   const low = lane.getStore() === 'background';
   await acquire(host, low);
   const controller = new AbortController();

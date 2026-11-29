@@ -1260,11 +1260,18 @@ const DP = 8, DD = 16;
 // BioFors clone of 78 is located and no clean image of 236 is added
 const DENSE_RULE = { area: 600, side: 20, lp: 0.8, hpFlat: 0.6, hstd: 2.5, blotExact: 0.4, blotHpFlat: 0.7 };
 
-export function denseClone(img, { minShift = 16, iters = 5, minVar = 25, minArea = 150 } = {}) {
+export function denseClone(img, { minShift = 16, iters = 5, minVar = 25, minArea = 150, owner = null } = {}) {
   const { w, h, g } = img;
   const W = w - DP + 1, H = h - DP + 1;
   if (W < 24 || H < 24) return [];
   const N = W * H;
+  // owner (one per pixel, -1 off any panel): a canvas of several panels, where a patch must lie inside one panel and its
+  // match inside another panel
+  let po = null;
+  if (owner) {
+    po = new Int32Array(N);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const o = owner[y * w + x]; po[y * W + x] = o >= 0 && owner[(y + DP - 1) * w + x + DP - 1] === o ? o : -1; }
+  }
   // patch feature: the 8x8 patch averaged 2x2 (4x4 values), mean removed; the 2x2 averages are computed once
   const q = new Float32Array(w * h);
   for (let y = 0; y + 1 < h; y++) for (let x = 0; x + 1 < w; x++) { const i = y * w + x; q[i] = (g[i] + g[i + 1] + g[i + w] + g[i + w + 1]) / 4; }
@@ -1278,7 +1285,7 @@ export function denseClone(img, { minShift = 16, iters = 5, minVar = 25, minArea
     }
     const m = sm / DD;
     for (let k = 0; k < DD; k++) F[o + k] -= m;
-    ok[y * W + x] = s2 / DD - m * m >= minVar ? 1 : 0;
+    ok[y * W + x] = s2 / DD - m * m >= minVar && (!po || po[y * W + x] >= 0) ? 1 : 0;
   }
   const ox = new Int16Array(N), oy = new Int16Array(N), err = new Float32Array(N).fill(Infinity);
   let seed = 1;
@@ -1289,6 +1296,7 @@ export function denseClone(img, { minShift = 16, iters = 5, minVar = 25, minArea
     if (tx < 0 || ty < 0 || tx >= W || ty >= H) return;
     const i = y * W + x, j = ty * W + tx;
     if (!ok[j]) return;
+    if (po && po[i] === po[j]) return;
     const best = err[i];
     let d = 0;
     for (let k = 0, a = i * DD, b = j * DD; k < DD; k++) { const t = F[a + k] - F[b + k]; d += t * t; if (d >= best) return; }
@@ -1342,7 +1350,7 @@ export function denseClone(img, { minShift = 16, iters = 5, minVar = 25, minArea
     const dx = med(px.map(i => ox[i])), dy = med(px.map(i => oy[i]));
     let x0 = W, y0 = H, x1 = 0, y1 = 0;
     for (const i of px) { const x = i % W, y = (i - x) / W; if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y; }
-    out.push({ dx, dy, area: px.length, px, W, a: { x: x0, y: y0, w: x1 - x0 + DP, h: y1 - y0 + DP }, b: { x: x0 + dx, y: y0 + dy, w: x1 - x0 + DP, h: y1 - y0 + DP } });
+    out.push({ dx, dy, area: px.length, px, W, ...(po ? { owner: po[i0], target: po[i0 + dy * W + dx] ?? -1 } : {}), a: { x: x0, y: y0, w: x1 - x0 + DP, h: y1 - y0 + DP }, b: { x: x0 + dx, y: y0 + dy, w: x1 - x0 + DP, h: y1 - y0 + DP } });
   }
   // a copy is found from both ends (source -> copy, copy -> source): one of the two is kept
   const kept = [];
@@ -1652,6 +1660,58 @@ const toImage = (P, r) => ({ x: Math.round(P.box.x + r.x / P.scale), y: Math.rou
  * Analyse prepared panels. Returns findings:
  * { kind: duplicate|partial|clone, level: high|medium, a: { panel, box }, b: { panel, box }, transform, description, score }
  */
+// ------------------------------------------------------------------ overlapping fields across panels
+// Two panels that share part of one field (adjacent or overlapping microscope fields, the same blot cropped at another
+// place) at the same scale: too small or too smooth for keypoints and too partial for the whole-panel checks. All panels
+// are laid side by side on one canvas (each reduced to OVERLAP_RULE.budget px) and the dense search looks for areas of one
+// panel that recur in another. A proposal is decided over the whole rectangle the two panels share at that offset, at full
+// resolution: overlapping fields agree all over it, while two blots with one similar band or two membranes with the
+// same pore pattern agree only in places. A small overlap (under half of the smaller panel) needs 80 % similarity.
+// 29 Nov 2026, BioFors (20 papers): 4 of the 19 expert-marked pairs no check found are reported, no other pair of those
+// papers and none of 6,000 pairs of panels from different papers
+const OVERLAP_RULE = { budget: 10000, area: 400, wide: 0.5, picture: 0.7, smallPicture: 0.8, noise: 0.6, minShare: 0.05, lp: 0.7 };
+function overlapCandidates(usable) {
+  const items = [];
+  usable.forEach((P, k) => {
+    if (P.blank || P.type === 'chart' || !P.workGray) return;
+    const s = Math.min(1, Math.sqrt(OVERLAP_RULE.budget / (P.work.w * P.work.h)));
+    const g = s < 1 ? resizeGray(P.workGray, P.work.w * s, P.work.h * s) : P.workGray;
+    if (g.w >= 16 && g.h >= 16) items.push({ k, s, g });
+  });
+  if (items.length < 2) return [];
+  const GAP = 10, CW = Math.max(900, ...items.map(i => i.g.w + 2 * GAP));
+  let x = GAP, y = GAP, row = 0;
+  for (const it of items) { if (x + it.g.w + GAP > CW) { x = GAP; y += row + GAP; row = 0; } it.x = x; it.y = y; x += it.g.w + GAP; row = Math.max(row, it.g.h); }
+  const CH = y + row + GAP, canvas = { w: CW, h: CH, g: new Float32Array(CW * CH) }, owner = new Int32Array(CW * CH).fill(-1);
+  items.forEach((it, o) => {
+    for (let yy = 0; yy < it.g.h; yy++) for (let xx = 0; xx < it.g.w; xx++) { const q = (it.y + yy) * CW + it.x + xx; canvas.g[q] = it.g.g[yy * it.g.w + xx]; owner[q] = o; }
+  });
+  const out = [];
+  for (const c of denseClone(canvas, { minShift: 0, owner, minArea: OVERLAP_RULE.area })) {
+    if (c.target < 0) continue;
+    const ia = items[c.owner], ib = items[c.target], A = usable[ia.k], B = usable[ib.k];
+    const v = areaAgreement(canvas, c);
+    if (!v || v.lp < OVERLAP_RULE.lp) continue;
+    // the rectangle both panels cover at this offset (canvas units of A; A-local + off = B-local)
+    const offX = ia.x - ib.x + c.dx, offY = ia.y - ib.y + c.dy;
+    const x0 = Math.max(0, -offX), y0 = Math.max(0, -offY), x1 = Math.min(ia.g.w, ib.g.w - offX), y1 = Math.min(ia.g.h, ib.g.h - offY);
+    if (x1 - x0 < 12 || y1 - y0 < 12) continue;
+    const share = ((x1 - x0) * (y1 - y0)) / Math.min(ia.g.w * ia.g.h, ib.g.w * ib.g.h);
+    if (share < OVERLAP_RULE.minShare) continue;
+    // A work -> B work
+    const T = affineFrom((px, py) => ({ x: (px * ia.s + offX) / ib.s, y: (py * ia.s + offY) / ib.s }));
+    const regionA = { x: x0 / ia.s, y: y0 / ia.s, w: (x1 - x0) / ia.s, h: (y1 - y0) / ia.s };
+    const nat = nativeCheck(A, B, T, regionA);
+    if (!nat || nat.picture < (share >= OVERLAP_RULE.wide ? OVERLAP_RULE.picture : OVERLAP_RULE.smallPicture) || nat.noise < OVERLAP_RULE.noise || !whiteEnough(A, B, nat.picture, nat.noise)) continue;
+    const regionB = { x: (x0 + offX) / ib.s, y: (y0 + offY) / ib.s, w: (x1 - x0) / ib.s, h: (y1 - y0) / ib.s };
+    const [i, j] = ia.k < ib.k ? [ia.k, ib.k] : [ib.k, ia.k];
+    // image pixels of panel j per image pixel of panel i
+    const k = (ia.s * A.scale) / (ib.s * B.scale);
+    out.push({ i, j, share, nat, scale: ia.k === i ? k : 1 / k, regionA: ia.k === i ? regionA : regionB, regionB: ia.k === i ? regionB : regionA });
+  }
+  return out;
+}
+
 const CHANNEL_NOTE = ' - shown in different colour channels: probably one microscopy field as a merge and single channels, which is normal; a problem only if the legend calls them different samples';
 
 export function findIssues(panels, progress = () => {}, { shard = 0, shards = 1 } = {}) {
@@ -1740,7 +1800,25 @@ export function findIssues(panels, progress = () => {}, { shard = 0, shards = 1 
         description: c.method === 'keypoints' ? `Possible cloned area inside one panel (${c.inliers} matching points, ${describeTransform(c.transform)}; ${Math.round(c.pixel.lp * 100)}% similar, noise pattern ${c.pixel.hp.toFixed(2)})` : c.method === 'dense' ? `Possible cloned area inside one panel (an area of about ${toImage(P, c.regionA).w} x ${toImage(P, c.regionA).h} px repeated elsewhere in the panel; ${Math.round(c.pixel.lp * 100)}% similar, fine noise ${c.pixel.hp.toFixed(2)}) - found by the dense search, which also finds recompressed or brightened copies` : `Possible cloned area inside one panel (${c.blocks} matching blocks${c.pixel ? `, pixel match ${c.pixel.lp.toFixed(2)}, noise pattern ${c.pixel.hp.toFixed(2)}` : ''})` });
     }
   });
-  return shards > 1 ? findings : byLevel(findings);
+  // overlapping fields across panels: one search over all panels, done by the first shard
+  if (shard === 0) {
+    ord = pairs + usable.length;
+    const best = new Map();
+    for (const c of overlapCandidates(usable)) { const key = `${c.i} ${c.j}`; if (!best.has(key) || c.nat.picture > best.get(key).nat.picture) best.set(key, c); }
+    for (const c of best.values()) {
+      const A = usable[c.i], B = usable[c.j], channels = channelViews(A, B), pct = Math.round(c.share * 100);
+      add({ kind: 'partial', code: 'overlap', level: 'medium', verification: { region: Math.round(c.nat.picture * 100) / 100, noise: Math.round(c.nat.noise * 100) / 100 }, a: { panel: A.id, box: toImage(A, c.regionA) }, b: { panel: B.id, box: toImage(B, c.regionB) }, transform: { rotation: 0, flip: false, scale: c.scale }, score: pct,
+        description: `The two panels share an area: part of one field appears in both, shifted (${pct}% of the smaller panel; matched area ${Math.round(c.nat.picture * 100)}% similar, noise pattern ${c.nat.noise.toFixed(2)}). Adjacent fields must not overlap when they are shown as different samples or conditions${channels ? CHANNEL_NOTE : ''}` });
+    }
+  }
+  return shards > 1 ? findings : byLevel(dropCovered(findings));
+}
+
+/** An overlap finding is left out for a pair of panels that another check already reported */
+function dropCovered(list) {
+  const pair = f => [f.a.panel, f.b.panel].sort().join('\n');
+  const seen = new Set(list.filter(f => f.code !== 'overlap' && f.a.panel !== f.b.panel).map(pair));
+  return list.filter(f => f.code !== 'overlap' || !seen.has(pair(f)));
 }
 
 const byLevel = list => list.sort((a, b) => (a.level === b.level ? b.score - a.score : a.level === 'high' ? -1 : 1));
@@ -1749,7 +1827,7 @@ const byLevel = list => list.sort((a, b) => (a.level === b.level ? b.score - a.s
 export function mergeFindings(lists) {
   const all = lists.flat().sort((a, b) => a._ord - b._ord);
   for (const f of all) delete f._ord;
-  return byLevel(all);
+  return byLevel(dropCovered(all));
 }
 
 

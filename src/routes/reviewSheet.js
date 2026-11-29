@@ -53,12 +53,27 @@ router.get('/review-sheet/:id', mod, wrap(async (req, res) => {
   res.json({ success: true, ...o });
 }));
 
+/** A saved Full Screening Report brought up to date with its edited review sheet */
+async function syncReport(userId, sheetId, sheet) {
+  const c = await db.one("SELECT id, result FROM checks WHERE id = $1 AND user_id = $2 AND kind = 'manuscript'", [sheet.screeningId, userId]);
+  if (!c?.result) return;
+  const result = await require('../reportStore').load(c.result);
+  if (!result || result._unavailable || Number(result.reviewSheet?.id) !== Number(sheetId)) return;
+  result.reviewSheet = R.summaryOf(sheet, sheetId);
+  if (result.screening && result.references?.summary) result.screening = require('../pipeline').screeningSummary(result);
+  await db.query('UPDATE checks SET result = $1 WHERE id = $2', [JSON.stringify(result), c.id]);
+  await require('../reportStore').offload(c.id, result);
+}
+
 router.put('/review-sheet/:id', mod, wrap(async (req, res) => {
   const r = await mine(req, req.params.id);
   if (!r) return res.status(404).json({ success: false, message: 'Review sheet not found.' });
   const sheet = R.applyEdits(out(r).sheet, req.body || {});
   const row = await db.one('UPDATE review_sheets SET ms_no = $3, title = $4, outcome = $5, data = $6, updated_at = now() WHERE id = $1 AND user_id = $2 RETURNING *',
     [r.id, req.user.id, sheet.msNo, sheet.title, sheet.outcome, JSON.stringify(sheet)]);
+  // the Full Screening Report of this sheet shows the corrected answers: its sheet summary, line and recommendation
+  // (until 29 Nov 2026 it kept the answers the sheet was first filled with)
+  if (sheet.screeningId) await syncReport(req.user.id, r.id, sheet).catch(() => null);
   res.json({ success: true, ...out(row) });
 }));
 

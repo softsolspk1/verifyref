@@ -644,6 +644,7 @@ function screeningScorecard(r) {
   const im = r.images?.summary;
   const lvl = x => ({ HIGH: 'bad', MEDIUM: 'warn', LOW: 'ok' }[x] || 'na');
   const rows = [
+    ...(sc.lines.published ? [{ module: 'Published version', result: sc.lines.published, level: 'bad' }] : []),
     { module: '1. Bibliography (references)', result: sc.lines.bibliography || `${s.verified} verified of ${s.total}`, level: s.suspicious >= 3 || s.retracted ? 'bad' : s.suspicious || s.miscited >= 5 || s.unverified >= Math.max(5, s.total * 0.2) ? 'warn' : 'ok' },
     { module: '2. Reference style (PJPS)', result: sc.lines.style || 'not checked', level: !cp ? 'na' : cp.score >= 80 ? 'ok' : cp.score >= 60 ? 'warn' : 'bad' },
     { module: '3. In-text citations', result: sc.lines.citations || 'not checked', level: !c ? 'na' : c.missing >= 3 || c.uncited >= 5 ? 'bad' : c.missing || c.uncited || c.yearMismatch ? 'warn' : 'ok' },
@@ -654,8 +655,8 @@ function screeningScorecard(r) {
   if (r.language) rows.push({ module: '6. PJPS Scribe (language)', result: r.language.error || sc.lines.language || `language score ${r.language.summary.score}/100`, level: r.language.error ? 'na' : r.language.summary.level });
   if (r.plagiarism) rows.push({ module: '7. Plagiarism (text overlap)', result: r.plagiarism.error || sc.lines.plagiarism || `${r.plagiarism.summary.similarity}% overlap`, level: r.plagiarism.error ? 'na' : r.plagiarism.summary.level });
   if (r.novelty) rows.push({ module: '8. Novelty & citation outlook', result: r.novelty.error || sc.lines.novelty || `novelty ${r.novelty.summary.score}/100`, level: r.novelty.error ? 'na' : r.novelty.summary.level, verdict: r.novelty.error ? null : `${r.novelty.summary.band[0].toUpperCase()}${r.novelty.summary.band.slice(1)}` });
-  if (r.reviewSheet && !r.reviewSheet.error) rows.push({ module: '10. Preliminary Review Sheet', result: require('./pipeline').reviewSheetLine(require('./review/sheet').refreshSummary(r.reviewSheet)), level: { 'peer-review': 'ok', resubmit: 'warn', reject: 'bad' }[r.reviewSheet.outcome] || 'na' });
   if (r.authorIdentity) rows.push({ module: '9. Author identity (ORCID)', result: r.authorIdentity.error || sc.lines.authors || '', level: r.authorIdentity.error ? 'na' : r.authorIdentity.summary.level });
+  if (r.reviewSheet && !r.reviewSheet.error) rows.push({ module: '10. Preliminary Review Sheet', result: require('./pipeline').reviewSheetLine(require('./review/sheet').refreshSummary(r.reviewSheet)), level: { 'peer-review': 'ok', resubmit: 'warn', reject: 'bad' }[r.reviewSheet.outcome] || 'na' });
   if (r.researchRecords) rows.push({ module: '11. Research-record datasets', result: r.researchRecords.error || sc.lines.records || r.researchRecords.summary || '', level: r.researchRecords.error ? 'na' : r.researchRecords.level || 'na' });
   return rows;
 }
@@ -818,6 +819,7 @@ function reviewSheetBlocks(rs) {
     { kv: [['MS No', rs.msNo || '-'], ['Within the scope', yn(rs.scope)], ['Possesses novelty', yn(rs.novelty)], ['Suitable', yn(rs.suitable)],
       ['Article type', `${t.label || '-'}${t.specify ? ` - ${t.specify}` : ''}`], ...(t.guideline ? [['Guideline', `${t.guideline}: followed ${yn(t.followed)}, checklist ${yn(t.checklist)}, flow diagram ${yn(t.flow)}`]] : [])] },
     { table: { headers: ['Authors’ Instructions', 'Yes / No', 'Found in the manuscript'], rows: (rs.items || []).map(i => [i.label, yn(i.value), i.evidence || '']) } });
+  if (rs.notes?.length) blocks.push({ p: 'Also in the Instructions for Authors (not on the form):', bold: true }, { bullets: rs.notes });
   return blocks;
 }
 

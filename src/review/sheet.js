@@ -31,6 +31,15 @@ const GUIDELINE_RE = {
   animal: /\bARRIVE\b/, nonrandomized: /\bTREND\b(?= (?:statement|guideline|checklist))|\bTREND statement\b/
 };
 
+// the other guidelines of PJPS's Instructions for Authors, for an article of the "Others" type, by its design
+const OTHER_GUIDES = [
+  { name: 'STARD / TRIPOD', kind: 'Diagnostic accuracy / prediction model study', design: /\bdiagnostic (?:accuracy|performance|test)\b|\bsensitivity and specificity\b|\breceiver operating characteristic\b|\b(?:prediction|prognostic) models?\b/i, re: /\bSTARD\b|\bTRIPOD\b/ },
+  { name: 'COREQ', kind: 'Qualitative study', design: /\bqualitative (?:study|research|design|interviews?)\b|\bfocus group\w*|\bthematic analysis\b|\bsemi-structured interviews?\b|\bin-depth interviews?\b/i, re: /\bCOREQ\b/ },
+  { name: 'CHEERS', kind: 'Economic evaluation', design: /\bcost[- ](?:effectiveness|utility|benefit|minimi[sz]ation)\b|\beconomic evaluation\b|\bpharmacoeconomic\w*|\bbudget impact\b/i, re: /\bCHEERS\b/ },
+  { name: 'STREGA', kind: 'Genetic association study', design: /\bgenetic association\b|\bpolymorphisms?\b|\bgenotyp\w+|\bgenetic variants?\b/i, re: /\bSTREGA\b/ },
+  { name: 'MOOSE', kind: 'Meta-analysis of observational studies', design: /\bmeta-analys[ie]s of observational\b/i, re: /\bMOOSE\b/ }
+];
+
 const ITEMS = [
   { key: 'abstract', short: 'Abstract', label: 'Abstract contains: Background, Objectives, Methods, Results, and Conclusion. (Structured and ≤ 300 words)' },
   { key: 'introduction', short: 'Introduction', label: 'Introduction' },
@@ -54,22 +63,29 @@ function around(text, re) {
 }
 
 /** Every sentence a pattern is found in (at most 30), in the order of the text */
-function allAround(text, re) {
+function allAround(text, re, max = 220) {
   const g = new RegExp(re.source, re.flags.includes('g') ? re.flags : `${re.flags}g`);
   const out = [];
-  for (const m of text.matchAll(g)) { const s = aroundAt(text, m); if (!out.includes(s)) out.push(s); if (out.length >= 30) break; }
+  for (const m of text.matchAll(g)) { const s = aroundAt(text, m, max); if (!out.includes(s)) out.push(s); if (out.length >= 30) break; }
   return out;
 }
 
-function aroundAt(text, m) {
-  // a sentence ends at a full stop followed by a capital (not "ClinicalTrials.gov", "et al.", "Fig. 1")
+// a sentence ends at a full stop followed by a capital - not after an abbreviation or an initial ("Ref. No. GCUF/ERC/408",
+// "et al.", "Fig. 1", "J. Pharm"), or a blank line
+const FULL_STOP = String.raw`(?<!\b(?:[Rr]ef|[Nn]os?|Dr|Prof|Dept|Figs?|al|vs|approx|Univ|Inst|Reg|Vol|[A-Z]))[.!?]`;
+const SENTENCE_END = new RegExp(String.raw`${FULL_STOP}(?=\s+[A-Z(]|\s*$)|\n[ \t]*\n`);
+const SENTENCE_START = new RegExp(String.raw`${FULL_STOP}\s+(?=[A-Z])`, 'g');
+function aroundAt(text, m, max = 220) {
   const before = text.slice(Math.max(0, m.index - 140), m.index);
   let cut = before.lastIndexOf('\n') + 1;
-  for (const s of before.matchAll(/[.!?]\s+(?=[A-Z])/g)) cut = Math.max(cut, s.index + s[0].length);
+  for (const s of before.matchAll(SENTENCE_START)) cut = Math.max(cut, s.index + s[0].length);
   const a = Math.max(0, m.index - 140) + cut;
-  let b = text.slice(m.index).search(/[.!?](?=\s+[A-Z(]|\s*$)|\n/);
-  b = b < 0 ? text.length : Math.min(m.index + b + 1, m.index + 220);
-  return clip(text.slice(a, b), 220);
+  // the sentence ends at its full stop or a blank line, not at a line break: a PDF breaks its lines inside a sentence (the
+  // ethics statement ended at "conducted in accordance with", before the approval number, until 29 Nov 2026)
+  let b = text.slice(m.index).search(SENTENCE_END);
+  b = b < 0 ? text.length : Math.min(m.index + b + 1, m.index + max);
+  // a heading on its own line before the sentence: "Ethical approval: All experiments ..."
+  return clip(text.slice(a, b).replace(/^([^\n.:]{3,40}?)[ \t]*\n/, '$1: '), max);
 }
 
 // headings: a short line naming a section, numbered or not ("2. MATERIALS AND METHODS", "Results:")
@@ -156,28 +172,34 @@ function articleType(title, abstract, body) {
   return { key: 'other', specify: other ? other[1] : 'Laboratory / other study', evidence: other ? ev(other[0], head) : null };
 }
 
-// the journal's scope: a manuscript is within the scope when it falls under at least one of these areas
-// (re: case-insensitive words; cs: case-sensitive acronyms)
+// the journal's scope as pjps.pk/aims-scope lists it (read 29 Nov 2026; the 18 areas used until then were not the
+// journal's list): a manuscript is within the scope when it falls under at least one of these areas. The two broad areas
+// (Biological, Pharmaceutical) are named only when no particular area is found (re: case-insensitive words; cs:
+// case-sensitive acronyms)
 const SCOPE_AREAS = [
-  { name: 'Drug Delivery Systems', re: /\bdrug delivery\b|\b(?:controlled|sustained|extended|modified|targeted)[- ]release\b|\bformulat\w*|\btablets?\b|\bcapsules?\b|\bhydrogels?\b|\bmicrospheres?\b|\btransdermal\b|\bmucoadhesive\b|\bliposom\w*|\bniosom\w*|\b(?:nano|micro)?emulsions?\b|\bexcipients?\b|\bdosage forms?\b|\bpatch(?:es)?\b|\bgels?\b|\binsitu gel|\bin situ gel/gi },
-  { name: 'Drug Design & Synthesis', re: /\bsynthes[ie]s\b|\bsynthesi[sz]ed\b|\bderivatives?\b|\bmedicinal chemistry\b|\bdrug design\b|\bdrug discovery\b|\bdrug candidates?\b|\bstructure[- ]activity\b|\blead compounds?\b|\bnovel compounds?\b|\banalogu?es\b|\bschiff bases?\b|\bheterocycl\w*|\bcomplexes\b/gi, cs: /\bSAR\b/g },
-  { name: 'Clinical Pharmacology', re: /\bclinical (?:trials?|stud(?:y|ies)|pharmacology|outcomes?)\b|\bpatients?\b|\brandomi[sz]ed\b|\badverse drug\b|\bdrug[- ]drug interactions?\b|\bdrug interactions?\b|\bprescri\w*|\bpharmacovigilance\b|\bdrug utili[sz]ation\b|\bpharmacist\w*|\bpharmacy practice\b|\bhospitali[sz]ed\b/gi },
-  { name: 'Pharmacokinetics', re: /\bpharmacokinetic\w*|\bbioavailability\b|\bhalf[- ]life\b|\bplasma concentrations?\b|\babsorption,? distribution\b|\btoxicokinetic\w*/gi, cs: /\bC ?max\b|\bAUC\b|\bADME\b|\bT ?max\b/g },
-  { name: 'Natural Products', re: /\bnatural products?\b|\bplant extracts?\b|\bextracts?\b|\bessential oils?\b|\bphytochemicals?\b|\bherbal\b|\bmedicinal plants?\b|\bflavonoids?\b|\balkaloids?\b|\bpolyphenol\w*|\bsaponins?\b|\bterpen\w*|\btraditional medicine\b|\bfolk medicine\b|\bhoney\b|\bseeds?\b|\bleaves\b|\broots?\b/gi },
-  { name: 'Pharmaceutical Analysis', re: /\bchromatograph\w*|\bspectrophotometr\w*|\bmethod validation\b|\bvalidated (?:method|assay)\b|\bstability[- ]indicating\b|\bimpurit\w*|\bquantification\b|\bquantitative (?:analysis|determination)\b|\bsimultaneous (?:determination|estimation)\b|\bdissolution testing\b|\bquality control\b|\bpharmacopoei\w*|\blimit of (?:detection|quantification)\b/gi, cs: /\b(?:U?HPLC|UPLC|HPTLC|TLC|LC-MS(?:\/MS)?|GC-MS|NMR|ICH)\b/g },
-  { name: 'Toxicology', re: /\btoxic\w*|\bacute toxicity\b|\bsub-?(?:acute|chronic) toxicity\b|\bgenotoxic\w*|\bhepatotoxic\w*|\bnephrotoxic\w*|\bcytotoxic\w*|\bsafety (?:evaluation|profile|assessment)\b|\bpoison\w*|\bteratogen\w*/gi, cs: /\bLD ?50\b/g },
-  { name: 'Microbiology', re: /\bantibacterial\b|\bantimicrobial\b|\bantifungal\b|\bantiviral\b|\bbacteri\w*|\bmicrob\w*|\bstaphylococc\w*|\bescherichia\b|\bpseudomonas\b|\bcandida\b|\bbiofilms?\b|\bpathogens?\b|\binfections?\b|\bantibiotics?\b|\bmulti-?drug resistan\w*|\bfung(?:i|al)\b|\bzone of inhibition\b/gi, cs: /\bMIC\b|\bMRSA\b|\bE\. ?coli\b|\bS\. ?aureus\b/g },
-  { name: 'Biotechnology', re: /\bbiotechnolog\w*|\brecombinant\b|\bfermentation\b|\bgene expression\b|\bcloning\b|\bcloned\b|\benzyme production\b|\btransgenic\b|\bbioprocess\w*|\bbiosimilar\w*|\bmonoclonal\b|\bcell culture\b|\bprobiotic\w*|\bbiosynthes\w*/gi, cs: /\b(?:RT-)?q?PCR\b|\bCRISPR\b|\bDNA\b|\bRNA\b/g },
-  { name: 'Pharmacognosy', re: /\bpharmacogno\w*|\bcrude drugs?\b|\bherbal drugs?\b|\bstandardi[sz]ation\b|\bmacroscop\w*|\bpowder microscopy\b|\bethnobotan\w*|\bethnopharmacolog\w*|\bethnomedicin\w*|\bphytochemical (?:screening|analysis|investigation|profiling)\b|\bphysicochemical (?:parameters|evaluation)\b|\bash values?\b|\bfingerprint\w*/gi },
-  { name: 'Immunology', re: /\bimmun\w*|\bcytokines?\b|\binflammat\w*|\banti-?inflammatory\b|\binterleukin\w*|\bantibod\w*|\bvaccin\w*|\blymphocytes?\b|\bmacrophages?\b|\ballerg\w*|\bautoimmun\w*|\btumou?r necrosis factor\b/gi, cs: /\bIL-\d+|\bTNF-?α|\bTNF\b|\bIgE\b|\bIgG\b/g },
-  { name: 'Neuroscience', re: /\bneur\w*|\bbrain\b|\banxi\w*|\bdepress\w*|\bepilep\w*|\banticonvulsant\b|\bconvuls\w*|\bcognit\w*|\bmemory\b|\balzheimer\w*|\bparkinson\w*|\banalges\w*|\bnocicept\w*|\bsedat\w*|\bhippocamp\w*|\bschizophren\w*|\bstroke\b|\bmigraine\b/gi, cs: /\bCNS\b/g },
-  { name: 'Pharmacotherapeutics', re: /\bpharmacotherap\w*|\btherapeutic\w*|\btreatment\b|\btherapy\b|\befficacy\b|\bdrug therapy\b|\bmanagement of\b|\bantihypertensive\b|\bantidiabetic\b|\bhypoglyc\w*|\bchemotherap\w*|\banticancer\b|\bcancers?\b|\btumou?rs?\b|\bantitumou?r\b|\bhepatoprotective\b|\bcardioprotective\b|\bnephroprotective\b|\bwound healing\b|\bgastroprotective\b|\banti-?ulcer\b|\bdiabet\w*|\bhypertens\w*/gi },
-  { name: 'Nanotechnology', re: /\bnano\w*/gi },
-  { name: 'Biopharmaceutics', re: /\bbiopharmaceutic\w*|\bdissolution\b|\bbioequivalen\w*|\bpermeability\b|\bpermeation\b|\bsolubility\b|\b(?:in vitro|drug) release\b|\brelease kinetics\b|\bbiowaiver\b|\binterchangeab\w*/gi, cs: /\bBCS\b/g },
+  { name: 'Drug Delivery and Novel Drug Delivery Systems', re: /\bdrug delivery\b|\b(?:controlled|sustained|extended|modified|targeted)[- ]release\b|\bformulat\w*|\btablets?\b|\bcapsules?\b|\bhydrogels?\b|\bmicrospheres?\b|\btransdermal\b|\bmucoadhesive\b|\bliposom\w*|\bniosom\w*|\b(?:nano|micro)?emulsions?\b|\bdosage forms?\b|\bpatch(?:es)?\b|\bin ?situ gel\w*|\bfilms?\b|\bdressings?\b/gi },
+  { name: 'Pharmacy Management', re: /\bpharmacy (?:management|practice|services?|education)\b|\bpharmacists?\b|\bcommunity pharmac\w*|\bhospital pharmac\w*|\bmedication (?:adherence|errors?|safety|management)\b|\bdrug (?:supply|procurement|pricing|regulation)\b|\bsupply chain\b|\bdispensing\b|\bself-?medication\b/gi },
+  { name: 'Molecular Biology', re: /\bmolecular biology\b|\bgene expression\b|\bm?RNA\b|\bDNA\b|\bprotein expression\b|\bwestern blot\w*|\bsignal(?:l?ing)? pathways?\b|\bapoptosis\b|\btranscription\w*|\bgenes?\b|\bcell (?:cycle|proliferation|migration)\b|\bmicro-?RNAs?\b/gi, cs: /\b(?:RT-)?q?PCR\b|\bCRISPR\b|\bNF-κB\b|\bPI3K\b|\bAkt\b|\bMAPK\b|\bmiR-\d+/g },
+  { name: 'Biopharmaceutics', re: /\bbiopharmaceutic\w*|\bdissolution\b|\bbioequivalen\w*|\bpermeability\b|\bpermeation\b|\bsolubility\b|\b(?:in vitro|drug) release\b|\brelease kinetics\b|\bbiowaiver\b|\bbioavailability\b/gi, cs: /\bBCS\b/g },
+  { name: 'Biochemical Pharmacology', re: /\bbiochemi\w*|\benzym\w*|\bantioxidants?\b|\boxidative stress\b|\blipid profile\b|\bglucose\b|\bmetabol\w*|\bserum (?:levels?|markers?)\b|\bliver enzymes?\b|\bmalondialdehyde\b|\bglutathione\b|\bsuperoxide dismutase\b|\bcatalase\b|\bcholesterol\b|\binsulin\b|\bhormon\w*|\bbiomarkers?\b|\bfree radicals?\b/gi, cs: /\bALT\b|\bAST\b|\bMDA\b|\bSOD\b|\bGSH\b|\bDPPH\b/g },
+  { name: 'Natural Chemistry', re: /\bnatural (?:products?|compounds?|chemistry)\b|\bplant extracts?\b|\bextracts?\b|\bessential oils?\b|\bphytochemi\w*|\bherbal\b|\bmedicinal plants?\b|\bflavonoids?\b|\balkaloids?\b|\bpolyphenol\w*|\bsaponins?\b|\bterpen\w*|\bhoney\b|\bseeds?\b|\bleaves\b|\broots?\b|\bfractions?\b/gi },
+  { name: 'Pharmaceutical Analysis', re: /\bchromatograph\w*|\bspectrophotometr\w*|\bmethod validation\b|\bvalidated (?:method|assay)\b|\bstability[- ]indicating\b|\bimpurit\w*|\bquantification\b|\bquantitative (?:analysis|determination)\b|\bsimultaneous (?:determination|estimation)\b|\bquality control\b|\bpharmacopoei\w*|\blimit of (?:detection|quantification)\b|\bassay\b/gi, cs: /\b(?:U?HPLC|UPLC|HPTLC|TLC|LC-MS(?:\/MS)?|GC-MS|NMR|ICH)\b/g },
+  { name: 'Pharmaceutical Biotechnology', re: /\bbiotechnolog\w*|\brecombinant\b|\bfermentation\b|\bcloning\b|\bcloned\b|\benzyme production\b|\btransgenic\b|\bbioprocess\w*|\bbiosimilar\w*|\bmonoclonal\b|\bcell culture\b|\bprobiotic\w*|\bbiosynthes\w*|\bvaccin\w*|\bbiologics?\b/gi },
+  { name: 'Pharmaceutical Microbiology', re: /\bantibacterial\b|\bantimicrobial\b|\bantifungal\b|\bantiviral\b|\bbacteri\w*|\bmicrob\w*|\bstaphylococc\w*|\bescherichia\b|\bpseudomonas\b|\bcandida\b|\bbiofilms?\b|\bpathogens?\b|\binfections?\b|\bantibiotics?\b|\bmulti-?drug resistan\w*|\bfung(?:i|al)\b|\bzone of inhibition\b/gi, cs: /\bMIC\b|\bMRSA\b|\bE\. ?coli\b|\bS\. ?aureus\b/g },
+  { name: 'Pharmaceutical Technology', re: /\bpharmaceutical technology\b|\bexcipients?\b|\bgranulat\w*|\bdirect compression\b|\bcompressibility\b|\bcoating\b|\bmanufactur\w*|\bstability (?:studies|study|testing)\b|\bquality by design\b|\bspray[- ]dr\w*|\bfreeze[- ]dr\w*|\blyophili\w*|\bscale[- ]up\b|\bparticle size\b|\bzeta potential\b|\bsolid dispersions?\b|\bco-?crystals?\b|\bthermal analysis\b/gi, cs: /\bQbD\b|\bFTIR\b|\bFT-IR\b|\bP?XRD\b|\bSEM\b|\bTEM\b|\bDSC\b|\bTGA\b/g },
+  { name: 'Medicinal Chemistry', re: /\bmedicinal chemistry\b|\bsynthes[ie]s\b|\bsynthesi[sz]ed\b|\bderivatives?\b|\bdrug design\b|\bstructure[- ]activity\b|\banalogu?es\b|\bschiff bases?\b|\bheterocycl\w*|\bcomplexes\b|\bmolecular (?:docking|dynamics|modell?ing)\b|\bdocking\b|\bin[- ]silico\b|\bpharmacophore\b|\bvirtual screening\b/gi, cs: /\bSAR\b|\bQSAR\b|\bDFT\b|\bADMET\b/g },
+  { name: 'Pharmacokinetics', re: /\bpharmacokinetic\w*|\bhalf[- ]life\b|\bplasma concentrations?\b|\babsorption,? distribution\b|\btoxicokinetic\w*|\bclearance\b/gi, cs: /\bC ?max\b|\bAUC\b|\bADME\b|\bT ?max\b/g },
+  { name: 'Pharmacology', re: /\bpharmacolog\w*|\btherapeutic\w*|\btreatment\b|\btherapy\b|\befficacy\b|\bpatients?\b|\bclinical (?:trials?|stud(?:y|ies)|outcomes?)\b|\btoxic\w*|\bsafety (?:evaluation|profile|assessment)\b|\banti-?inflammatory\b|\binflammat\w*|\bimmun\w*|\bcytokines?\b|\banalges\w*|\bnocicept\w*|\banxi\w*|\bdepress\w*|\bepilep\w*|\banticonvulsant\b|\bneuroprotect\w*|\bneur\w*|\bcognit\w*|\bantihypertensive\b|\bantidiabetic\b|\bhypoglyc\w*|\bdiabet\w*|\bhypertens\w*|\bchemotherap\w*|\banticancer\b|\bcancers?\b|\btumou?rs?\b|\bhepatoprotective\b|\bcardioprotective\b|\bnephroprotective\b|\bwound healing\b|\bgastroprotective\b|\banti-?ulcer\b|\bdrug[- ]drug interactions?\b|\bdrug interactions?\b/gi, cs: /\bLD ?50\b|\bIL-\d+|\bTNF-?α|\bTNF\b|\bCNS\b/g },
+  { name: 'Pharmacovigilance and Pharmacoeconomics', re: /\bpharmacovigilance\b|\badverse (?:drug )?(?:reactions?|events?)\b|\bpharmacoeconom\w*|\bcost[- ]effective\w*|\bcost[- ]utility\b|\bcost[- ]benefit\b|\beconomic evaluation\b|\bdrug utili[sz]ation\b|\bprescri\w*|\bmedication use\b/gi, cs: /\bADRs?\b/g },
+  { name: 'Polymer Sciences', re: /\bpolymer\w*|\bcopolymer\w*|\bbiopolymer\w*|\bchitosan\b|\bcellulose\b|\bpectin\b|\balginate\b|\bcarbopol\b|\bscaffolds?\b|\bcross-?link\w*|\bbiomaterials?\b/gi, cs: /\bPLGA\b|\bPEG\b|\bPVA\b|\bPVP\b|\bHPMC\b/g },
   { name: 'Pharmacogenomics', re: /\bpharmacogen\w*|\bpolymorphisms?\b|\bgenotyp\w*|\bgenetic variants?\b|\ballele\w*|\bgenome-wide\b|\bpersonali[sz]ed medicine\b|\bprecision medicine\b/gi, cs: /\bCYP2[A-Z]\d+|\bSNPs?\b/g },
-  { name: 'Biochemistry', re: /\bbiochemi\w*|\benzym\w*|\bantioxidants?\b|\boxidative stress\b|\blipid profile\b|\bglucose\b|\bproteins?\b|\bmetabol\w*|\bserum (?:levels?|markers?)\b|\bliver enzymes?\b|\bmalondialdehyde\b|\bglutathione\b|\bsuperoxide dismutase\b|\bcatalase\b|\bcholesterol\b|\binsulin\b|\bhormon\w*|\bbiomarkers?\b|\bfree radicals?\b/gi, cs: /\bALT\b|\bAST\b|\bMDA\b|\bSOD\b|\bGSH\b|\bDPPH\b/g },
-  { name: 'Materials Science', re: /\bpolymer\w*|\bbiomaterials?\b|\bmaterials? science\b|\bcrystallin\w*|\bcomposites?\b|\bchitosan\b|\bcellulose\b|\bco-?crystals?\b|\bsolid dispersions?\b|\bscaffolds?\b|\bthermal analysis\b|\bmorpholog\w*|\bparticle size\b|\bzeta potential\b|\bmechanical properties\b/gi, cs: /\bFTIR\b|\bFT-IR\b|\bXRD\b|\bPXRD\b|\bSEM\b|\bTEM\b|\bDSC\b|\bTGA\b/g },
-  { name: 'Molecular Modeling', re: /\bmolecular (?:docking|dynamics|modell?ing)\b|\bdocking\b|\bdocked\b|\bin[- ]silico\b|\bhomology model\w*|\bcomputational\b|\bvirtual screening\b|\bbinding (?:energy|affinity|pocket|site)\b|\bpharmacophore\b|\bnetwork pharmacology\b/gi, cs: /\bQSAR\b|\bDFT\b|\bADMET\b|\bMD simulations?\b/g }
+  { name: 'Ethnopharmacy', re: /\bethnopharm\w*|\bethnobotan\w*|\bethnomedicin\w*|\btraditional (?:medicine|use|uses|healers?|remed\w*)\b|\bfolk medicine\b|\bfolkloric\b|\bindigenous (?:medicine|knowledge)\b|\bunani\b|\bayurved\w*/gi, cs: /\bTCM\b/g },
+  { name: 'Genomic Pharmacognosy (Metabonomic Pharmacognosy)', re: /\bpharmacogno\w*|\bmetabonom\w*|\bmetabolom\w*|\bcrude drugs?\b|\bherbal drugs?\b|\bstandardi[sz]ation\b|\bmacroscop\w*|\bpowder microscopy\b|\bDNA barcod\w*|\bfingerprint\w*|\bash values?\b|\bphysicochemical (?:parameters|evaluation)\b/gi },
+  { name: 'Bioactive-compound Discovery', re: /\bbioactive\b|\bbioactiv\w*|\bbioassay[- ]guided\b|\bisolat(?:ed|ion) (?:of|from)\b|\blead compounds?\b|\bdrug discovery\b|\bdrug candidates?\b|\bnovel compounds?\b|\bhit compounds?\b|\bscreening of\b/gi },
+  { name: 'Nanotechnology', re: /\bnano\w*/gi },
+  { name: 'AI associated innovations in pharmacy', re: /\bartificial intelligence\b|\bmachine learning\b|\bdeep learning\b|\bneural networks?\b|\bgenerative (?:AI|models?)\b|\bdrug[- ]target interactions?\b|\bpredictive models?\b|\brandom forest\b|\bsupport vector\b/gi, cs: /\bAI\b|\bANNs?\b|\bCNNs?\b|\bLLMs?\b/g },
+  { name: 'Biological Sciences', broad: true, re: /\bbiolog\w*|\bin vivo\b|\bin vitro\b|\bcell lines?\b|\bphysiolog\w*|\bhistolog\w*|\bhistopatholog\w*|\banimals?\b|\brats?\b|\bmice\b|\bplants?\b/gi },
+  { name: 'Pharmaceutical Sciences', broad: true, re: /\bpharmac\w*|\bdrugs?\b|\bmedicines?\b|\bmedicinal\b/gi }
 ];
 const SCOPE_NAMES = SCOPE_AREAS.map(a => a.name);
 const hits = (a, s) => (s ? (s.match(a.re) || []).length + (a.cs ? (s.match(a.cs) || []).length : 0) : 0);
@@ -190,6 +212,9 @@ function scope(title, abstract, keywords, body = '') {
   // no abstract or keywords read: the opening of the text (Introduction and Methods) counts at half weight
   if (!abstract && !kw && body) scored = scored.map((x, i) => ({ ...x, score: x.score + Math.floor(hits(SCOPE_AREAS[i], body.slice(0, 15000)) / 2) }));
   scored = scored.filter(x => x.score > 0).sort((a, b) => b.score - a.score);
+  // the particular areas first: Biological / Pharmaceutical only for a manuscript under none of them
+  const broad = new Set(SCOPE_AREAS.filter(a => a.broad).map(a => a.name));
+  if (scored.some(x => !broad.has(x.name))) scored = scored.filter(x => !broad.has(x.name));
   // the clear areas (two or more mentions), or the one area mentioned once
   const areas = (scored.filter(x => x.score >= 2).length ? scored.filter(x => x.score >= 2) : scored.slice(0, 1)).slice(0, 5).map(x => x.name);
   return { yes: areas.length > 0, areas, subjects: areas };
@@ -259,6 +284,70 @@ function imageInfo(buf, name = '') {
   return { format: (path.extname(name).slice(1) || 'unknown').toUpperCase(), dpi: null };
 }
 
+/** Width in pixels of a PNG, JPEG, TIFF, GIF or BMP image, or null */
+function pixelWidth(b) {
+  try {
+    if (b.readUInt32BE(0) === 0x89504e47) return b.readUInt32BE(16);
+    if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return b.readUInt16LE(6);
+    if (b[0] === 0x42 && b[1] === 0x4d) return Math.abs(b.readInt32LE(18));
+    if (b[0] === 0xff && b[1] === 0xd8) {
+      for (let i = 2; i < b.length - 9;) {
+        if (b[i] !== 0xff) { i++; continue; }
+        const m = b[i + 1];
+        if (m >= 0xc0 && m <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(m)) return b.readUInt16BE(i + 7);
+        i += 2 + b.readUInt16BE(i + 2);
+      }
+      return null;
+    }
+    if ((b[0] === 0x49 && b[1] === 0x49) || (b[0] === 0x4d && b[1] === 0x4d)) {
+      const le = b[0] === 0x49, u16 = o => (le ? b.readUInt16LE(o) : b.readUInt16BE(o)), u32 = o => (le ? b.readUInt32LE(o) : b.readUInt32BE(o));
+      const ifd = u32(4), n = u16(ifd);
+      for (let i = 0; i < n; i++) { const e = ifd + 2 + i * 12; if (u16(e) === 256) return u16(e + 2) === 3 ? u16(e + 8) : u32(e + 8); }
+    }
+  } catch { /* unreadable */ }
+  return null;
+}
+
+/**
+ * The figures of the manuscript as PJPS asks for them (Instructions for Authors, 29 Nov 2026: one Word file with the
+ * figures in it, TIFF or PNG, at least 600 dpi). A Word picture's resolution is its width in pixels over the width it is
+ * printed at in the document, whatever the file records. Icons and equations (under 1 inch or 80 px) are left out.
+ * -> { checked: true, figures: [{ name, format, dpi }] } for a Word file; { checked: false, reason } otherwise
+ */
+async function measureFigures(buffer, filename = '') {
+  if (!buffer) return { checked: false, reason: 'no file' };
+  const word = /\.docx$/i.test(filename) || (buffer[0] === 0x50 && buffer[1] === 0x4b);
+  if (!word) return { checked: false, reason: /\.pdf$/i.test(filename) || buffer.slice(0, 4).toString() === '%PDF' ? 'pdf' : 'other' };
+  const z = await JSZip.loadAsync(buffer);
+  const doc = await z.file('word/document.xml')?.async('string');
+  const rels = await z.file('word/_rels/document.xml.rels')?.async('string');
+  if (!doc || !rels) return { checked: true, figures: [] };
+  const target = {};
+  for (const m of rels.matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = (m[0].match(/\bId="([^"]+)"/) || [])[1], t = (m[0].match(/\bTarget="([^"]+)"/) || [])[1];
+    if (id && t) target[id] = t.replace(/^\/?(?:word\/)?/, '');
+  }
+  const figures = [], seen = new Set();
+  // a picture's printed width in inches: DrawingML (EMU), or an older VML shape ("width:415.5pt")
+  const UNIT = { pt: 1 / 72, in: 1, cm: 1 / 2.54, mm: 1 / 25.4, px: 1 / 96 };
+  const pictures = [
+    ...(doc.match(/<w:drawing\b[^>]*>[\s\S]*?<\/w:drawing>/g) || []).map(d => ({ id: (d.match(/<a:blip\b[^>]*\br:embed="([^"]+)"/) || [])[1], inches: +((d.match(/<wp:extent\b[^>]*\bcx="(\d+)"/) || [])[1] || 0) / 914400 })),
+    ...(doc.match(/<w:pict\b[^>]*>[\s\S]*?<\/w:pict>/g) || []).map(d => { const w = d.match(/\bwidth:\s*([\d.]+)\s*(pt|in|cm|mm|px)/); return { id: (d.match(/<v:imagedata\b[^>]*\br:id="([^"]+)"/) || [])[1], inches: w ? +w[1] * UNIT[w[2]] : 0 }; })
+  ];
+  for (const { id, inches } of pictures) {
+    const file = id && target[id] ? z.file(`word/${target[id]}`) : null;
+    if (!file || inches < 1 || seen.has(target[id])) continue;
+    seen.add(target[id]);
+    const b = await file.async('nodebuffer');
+    const px = pixelWidth(b);
+    if (px != null && px < 80) continue;
+    const { format } = imageInfo(b, target[id]);
+    figures.push({ name: path.basename(target[id]), format, dpi: px ? Math.round(px / inches) : null });
+    if (figures.length >= 60) break;
+  }
+  return { checked: true, figures };
+}
+
 /** Pictures inside the manuscript file itself (Word media, PDF images) */
 async function embeddedPictures(buffer, filename) {
   if (!buffer) return 0;
@@ -288,9 +377,9 @@ async function pjpsTitles() {
  * The sheet of a Full Screening: filled from its text and from what the screening found (Modules 1-5, novelty, the
  * published PJPS version), saved for the editor to correct. -> { id, outcome, outcomeNote, failed, sheet summary }
  */
-async function fromScreening(result, { text, userId = null, save = true } = {}) {
+async function fromScreening(result, { text, userId = null, save = true, figureCheck = null } = {}) {
   const meta = result.meta || {};
-  const sheet = await analyse(text, { filename: meta.fileName || '', manuscriptNo: (String(meta.manuscriptCode || '').match(/\d{4,6}/) || [])[0] || '', pjpsTitles: await pjpsTitles(), screening: result });
+  const sheet = await analyse(text, { filename: meta.fileName || '', figureCheck: cleanFigureCheck(figureCheck), manuscriptNo: (String(meta.manuscriptCode || '').match(/\d{4,6}/) || [])[0] || '', pjpsTitles: await pjpsTitles(), screening: result });
   if (meta.title && meta.title.length > 10) sheet.title = clip(meta.title, 400);
   let id = null;
   if (save && userId) {
@@ -300,6 +389,14 @@ async function fromScreening(result, { text, userId = null, save = true } = {}) 
     id = row?.id || null;
   }
   return summaryOf(sheet, id);
+}
+
+/** The figure measurements the browser sends with a Full Screening (made by POST /api/extract), kept to what they can hold */
+function cleanFigureCheck(fc) {
+  if (!fc || typeof fc !== 'object') return null;
+  if (!fc.checked) return { checked: false, reason: ['pdf', 'other', 'no file'].includes(fc.reason) ? fc.reason : 'other' };
+  const figures = (Array.isArray(fc.figures) ? fc.figures : []).slice(0, 60).map(f => ({ name: String(f?.name || 'figure').slice(0, 80), format: String(f?.format || '').slice(0, 10).toUpperCase(), dpi: Number.isFinite(+f?.dpi) && f?.dpi !== null ? Math.round(+f.dpi) : null }));
+  return { checked: true, figures };
 }
 
 /** The manuscript text a saved Full Screening Report keeps (its similarity report's text and the reference list), or '' */
@@ -322,7 +419,7 @@ async function upgradeReport(result, checkId) {
   if (!sheet || !upgradeScope(sheet, reportText(result))) return false;
   if (row) await db.query('UPDATE review_sheets SET outcome = $2, data = $3 WHERE id = $1', [row.id, sheet.outcome, JSON.stringify(sheet)]);
   result.reviewSheet = summaryOf(sheet, row ? row.id : null);
-  if (result.screening?.lines) result.screening.lines.reviewSheet = require('../pipeline').reviewSheetLine(result.reviewSheet);
+  if (result.screening?.lines) result.screening = require('../pipeline').screeningSummary(result);
   await db.query('UPDATE checks SET result = $1 WHERE id = $2', [JSON.stringify(result), checkId]);
   await require('../reportStore').offload(checkId, result);
   return true;
@@ -334,9 +431,10 @@ function summaryOf(sheet, id = null) {
   return {
     id, outcome: sheet.outcome, outcomeNote: sheet.outcomeNote, msNo: sheet.msNo,
     scope: yes(sheet.scope), scopeAreas: sheet.scope.areas || [], novelty: yes(sheet.novelty), suitable: yes(sheet.suitable),
-    type: { key: sheet.type.key, label: (TYPES.find(t => t.key === sheet.type.key) || {}).label, specify: sheet.type.specify, guideline: (TYPES.find(t => t.key === sheet.type.key) || {}).guideline,
+    type: { key: sheet.type.key, label: (TYPES.find(t => t.key === sheet.type.key) || {}).label, specify: sheet.type.specify, guideline: (TYPES.find(t => t.key === sheet.type.key) || {}).guideline || (sheet.type.key === 'other' ? sheet.type.otherGuideline : null) || null,
       followed: yes(sheet.type.guideline.followed), checklist: yes(sheet.type.guideline.checklist), flow: yes(sheet.type.guideline.flow) },
     items: ITEMS.map(i => ({ key: i.key, label: i.short, value: yes(sheet.items[i.key]), evidence: sheet.items[i.key]?.evidence || '' })),
+    notes: sheet.notes || [],
     sheet: id ? null : sheet
   };
 }
@@ -347,7 +445,7 @@ const ans = (value, evidence, extra = {}) => ({ value, auto: value, evidence: ev
  * text: the manuscript text; opts: { filename, buffer (the uploaded file, for its pictures), figures: [{ name, buffer }],
  * manuscriptNo, pjpsTitles: [title] (published PJPS articles, for the same-title check) } -> sheet
  */
-async function analyse(text, { filename = '', buffer = null, figures = [], manuscriptNo = '', pjpsTitles = [], screening = null } = {}) {
+async function analyse(text, { filename = '', buffer = null, figures = [], figureCheck = null, manuscriptNo = '', pjpsTitles = [], screening = null } = {}) {
   text = String(text || '').replace(/\r\n?/g, '\n');
   const sec = P.findReferenceSection(text);
   const body = sec.found ? sec.body : text;
@@ -367,18 +465,22 @@ async function analyse(text, { filename = '', buffer = null, figures = [], manus
   // reporting guideline: named, its checklist, its flow diagram
   // each type's guideline answers (the editor may change the type: its guideline's answers are ready)
   const checklist = around(text, /\bchecklist\b/i);
-  const anyGuide = /\b(?:CONSORT|STROBE|RECORD|CARE|PRISMA(?:-ScR)?|ARRIVE|TREND|SPIRIT|STARD|SQUIRE|COREQ|CHEERS)\b/;
+  const anyGuide = /\b(?:CONSORT|STROBE|RECORD|CARE|PRISMA(?:-ScR)?|ARRIVE|TREND|SPIRIT|STARD|TRIPOD|SQUIRE|COREQ|CHEERS|STREGA|MOOSE)\b/;
   const flow = around(text, /\bflow[- ]?(?:diagram|chart)\b|\b(?:PRISMA|CONSORT) (?:flow|diagram)\b|\bparticipant flow\b|\bstudy selection (?:process|flow)\b/i);
+  // the "Others" type: the guideline PJPS's Instructions for Authors name for its design (diagnostic accuracy, qualitative,
+  // economic evaluation, genetic association), written in the form's "Others (Specify if applicable)" box
+  const otherGuide = type.key === 'other' ? OTHER_GUIDES.find(g => g.design.test(`${title}\n${abstract}`)) || null : null;
   const guidelineFor = key => {
     const t = TYPES.find(x => x.key === key);
-    const gre = GUIDELINE_RE[key] || null;
-    if (!t?.guideline || !gre) return { followed: ans(null, 'No reporting guideline applies to this article type'), checklist: ans(null, null), flow: ans(null, null) };
+    const name = key === 'other' ? otherGuide?.name : t?.guideline;
+    const gre = key === 'other' ? otherGuide?.re : GUIDELINE_RE[key] || null;
+    if (!name || !gre) return { followed: ans(null, 'No reporting guideline applies to this article type'), checklist: ans(null, null), flow: ans(null, null) };
     const named = around(body, gre);
     const own = checklist && (gre.test(checklist) || anyGuide.test(checklist)) ? checklist
       : /\b(?:supplementary|appendix|additional file)[^.\n]{0,80}checklist|checklist[^.\n]{0,80}(?:supplementary|appendix|additional file)/i.test(text) ? checklist : null;
     return {
-      followed: ans(named ? 'yes' : 'no', named || `${t.guideline} is not named in the manuscript`),
-      checklist: ans(own ? 'yes' : 'no', own || `No ${t.guideline} checklist is mentioned`),
+      followed: ans(named ? 'yes' : 'no', named || `${name} is not named in the manuscript`),
+      checklist: ans(own ? 'yes' : 'no', own || `No ${name} checklist is mentioned`),
       flow: ans(flow ? 'yes' : 'no', flow || 'No flow diagram is mentioned')
     };
   };
@@ -420,9 +522,12 @@ async function analyse(text, { filename = '', buffer = null, figures = [], manus
     if (s.length >= 40) return s;
     const at = text.indexOf(s);
     const next = at >= 0 ? text.slice(at + s.length).replace(/^[\s:.]+/, '') : '';
-    return next ? clip(`${s}: ${next.split('\n')[0]}`, 240) : s;
+    // its first sentence, over the line breaks of a PDF
+    const end = next.search(SENTENCE_END);
+    return next ? clip(`${s}: ${end >= 0 ? next.slice(0, end + 1) : next.slice(0, 240)}`, 240) : s;
   };
-  const eths = allAround(text, ETH).map(withHeading).filter(s => !/\bnot applicable\b|\bnot required\b|\bN\/A\b/i.test(s) || human || animal);
+  // whole sentences (up to 400 characters): the approval number is often at their end
+  const eths = allAround(text, ETH, 400).map(withHeading).filter(s => !/\bnot applicable\b|\bnot required\b|\bN\/A\b/i.test(s) || human || animal);
   const approvalNo = s => {
     const m = s.match(APPROVAL_NO);
     let v = m && (m[1] || m[2] || m[3]);
@@ -472,16 +577,48 @@ async function analyse(text, { filename = '', buffer = null, figures = [], manus
   const embedded = S.images?.summary ? (S.images.summary.images || S.images.summary.panels || 0) : await embeddedPictures(buffer, filename);
   const figInfo = figures.map(f => ({ name: f.name, ...imageInfo(f.buffer, f.name) }));
   const cited = (body.match(/\bFig(?:ure)?s?\.?\s*\d/gi) || []).length;
+  // PJPS's Instructions for Authors (29 Nov 2026): one Word file with the figures in it, TIFF or PNG, at least 600 dpi.
+  // Until then the sheet asked for separate TIFF files, as the form's old wording does, and said no to nearly every
+  // manuscript. Separate files the editor adds are checked the same way; 570 dpi allows for rounding of the printed size
+  const fine = f => (f.format === 'TIFF' || f.format === 'PNG') && f.dpi != null && f.dpi >= 570;
+  const named = f => `${f.name} (${f.format}${f.dpi ? `, ${f.dpi} dpi` : ', resolution not recorded'})`;
+  const fc = figureCheck || (buffer ? await measureFigures(buffer, filename).catch(() => null) : null);
   let figVal, figNote;
   if (figInfo.length) {
-    const bad = figInfo.filter(f => f.format !== 'TIFF' || !f.dpi || f.dpi < 600);
+    const bad = figInfo.filter(f => !fine(f));
     figVal = bad.length ? 'no' : 'yes';
-    figNote = `${figInfo.length} figure file(s): ${figInfo.map(f => `${f.name} (${f.format}${f.dpi ? `, ${f.dpi} dpi` : ', resolution not recorded'})`).join('; ')}${bad.length ? ` – ${bad.length} not a 600 dpi TIFF` : ''}`;
+    figNote = `${figInfo.length} figure file(s): ${figInfo.map(named).join('; ')}${bad.length ? ` – ${bad.length} not TIFF / PNG at 600 dpi` : ''}`;
+  } else if (fc?.checked && fc.figures.length) {
+    const bad = fc.figures.filter(f => !fine(f));
+    figVal = bad.length ? 'no' : 'yes';
+    figNote = `${fc.figures.length} figure(s) in the Word file, ${fc.figures.length - bad.length} of them TIFF / PNG at 600 dpi or more${bad.length ? `; to replace: ${bad.slice(0, 8).map(named).join(', ')}${bad.length > 8 ? ` and ${bad.length - 8} more` : ''}` : ''}`;
   } else if (embedded || cited) {
-    figVal = 'no';
-    figNote = `${embedded ? `${embedded} picture(s) embedded in the manuscript file` : `${cited} figure citation(s) in the text`}; no separate figure files were uploaded (add the figure files to check their format and resolution)`;
+    if (fc?.checked) { figVal = 'no'; figNote = `${cited} figure citation(s) in the text but no picture in the Word file (a chart drawn in Word, or the figures left out): PJPS asks for the figures in the file as TIFF / PNG at 600 dpi`; }
+    else if (fc?.reason === 'pdf') { figVal = 'no'; figNote = 'The manuscript is a PDF: PJPS asks for one Word file with the figures in it (TIFF / PNG, at least 600 dpi), so their format and resolution could not be checked'; }
+    else { figVal = null; figNote = `${embedded ? `${embedded} picture(s) in the manuscript` : `${cited} figure citation(s) in the text`}; their format and resolution could not be checked without the Word file`; }
   } else { figVal = 'na'; figNote = 'The manuscript has no figures'; }
-  items.figures = ans(figVal, figNote, { files: figInfo, embedded });
+  items.figures = ans(figVal, figNote, { files: figInfo, embedded, ...(fc?.checked ? { inFile: fc.figures } : {}) });
+
+  // the Instructions for Authors the journal's form has no box for (pjps.pk, 29 Nov 2026): listed for the editor in the
+  // comments; they do not change the outcome
+  const notes = [];
+  const kw = meta.keywords || [];
+  if (kw.length < 3 || kw.length > 5) notes.push(`Keywords: ${kw.length ? `${kw.length} given` : 'none found'} (3 to 5 MeSH keywords are required)`);
+  const review = ['systematic-review', 'scoping-review'].includes(type.key) || /review/i.test(type.specify || '');
+  const limit = type.key === 'case-report' ? 2000 : review ? 12000 : 8000;
+  const length = Math.max(0, words(body) - absWords);
+  // tables and figure captions are in the count: 10 % over the limit before it is noted
+  if (length > limit * 1.1) notes.push(`Length: about ${length.toLocaleString('en-US')} words without the abstract and references (at most ${limit.toLocaleString('en-US')} for ${type.key === 'case-report' ? 'a case report' : review ? 'a review article' : 'an original research article'})`);
+  const END = [
+    ['Conclusion', () => has('conclusion')],
+    ['Authors’ Contributions', () => /\bauthors?[’'`]?s?[’'`]? contributions?\b|\bcontributions? of (?:the )?authors\b|\bCRediT\b/i.test(body)],
+    ['Funding', () => /^\s*(?:\d+\.?\s*)?(?:funding|financial support)\b|\b(?:there was|received) no (?:specific )?funding\b|\bfunded by\b/im.test(body)],
+    ['Data Availability Statement', () => /\bdata (?:availability|sharing) statement\b|\bavailability of data\b|\bdata availability\b/i.test(body)],
+    ['Consent to Publication', () => /\bconsent (?:to|for) publication\b/i.test(body)],
+    ['Conflict of Interest', () => /\bconflicts? of interests?\b|\bcompeting interests?\b/i.test(body)]
+  ];
+  const lacking = END.filter(([, found]) => !found()).map(([n]) => n);
+  if (lacking.length) notes.push(`Sections the Instructions for Authors require, not found: ${lacking.join(', ')}`);
 
   const scopeAns = scopeAnswer(sc);
   // novelty: an already published PJPS article (the similarity report's full-text match in the Full Screening, else the
@@ -495,9 +632,10 @@ async function analyse(text, { filename = '', buffer = null, figures = [], manus
   const sheet = {
     version: 1, createdAt: new Date().toISOString(), filename, msNo, title,
     scope: scopeAns, novelty,
-    type: { key: type.key, auto: type.key, specify: type.specify || '', evidence: type.evidence, guideline },
+    type: { key: type.key, auto: type.key, specify: otherGuide?.kind || type.specify || '', otherGuideline: otherGuide?.name || null, evidence: type.evidence, guideline },
     guidelines,
-    items
+    items,
+    notes
   };
   sheet.suitable = ans(null, null);
   return finish(sheet);
@@ -505,7 +643,8 @@ async function analyse(text, { filename = '', buffer = null, figures = [], manus
 
 /** Suitable and the outcome follow the answers (after the editor's changes too) */
 function finish(sheet) {
-  const need = ITEMS.map(i => sheet.items[i.key]).filter(a => a && a.value !== 'na');
+  // an answer that could not be read (figures without the Word file) is left to the editor, not counted against the manuscript
+  const need = ITEMS.map(i => sheet.items[i.key]).filter(a => a && a.value !== 'na' && a.value != null);
   const failed = ITEMS.filter(i => sheet.items[i.key] && sheet.items[i.key].value === 'no').map(i => i.short);
   const scopeOk = sheet.scope.value === 'yes';
   const autoSuitable = scopeOk && sheet.novelty.value !== 'no' ? 'yes' : 'no';
@@ -636,6 +775,8 @@ async function toDocx(sheet) {
       }
       if (t.key === 'other') {
         if (isType && sheet.type.specify) cells[0] = cells[0].replace(/____________/, esc(sheet.type.specify));
+        // no reporting guideline applies to the other article types: said, not left blank
+        if (isType && cells[3]) cells[3] = cells[3].replace(/_{4,}/, esc(sheet.type.otherGuideline || 'Not applicable'));
       }
     }
     return cells;
@@ -656,7 +797,7 @@ async function toDocx(sheet) {
   }));
   // the editor's comments and what to correct, after the outcome
   const notes = [sheet.scope?.areas?.length ? `Scope: ${sheet.scope.areas.join(', ')}` : null, sheet.outcome === 'reject' ? `${OUTCOMES[decision('reject', sheet.scope?.value)]}: ${sheet.outcomeNote.replace(/^Scope: [^.]*\. /, '')}` : null, sheet.comments || null,
-    ...ITEMS.filter(i => sheet.items[i.key]?.value === 'no').map(i => `${i.short}: ${sheet.items[i.key].evidence || ''}`)].filter(Boolean);
+    ...ITEMS.filter(i => sheet.items[i.key]?.value === 'no').map(i => `${i.short}: ${sheet.items[i.key].evidence || ''}`), ...(sheet.notes || [])].filter(Boolean);
   if (notes.length) {
     const para = t => `<w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>${RUN(t, false)}</w:p>`;
     const block = `<w:p/>${para('Comments:').replace(RUN('Comments:', false), RUN('Comments:'))}${notes.map(n => para(`• ${n}`)).join('')}`;
@@ -667,4 +808,4 @@ async function toDocx(sheet) {
   return z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
-module.exports = { OUTCOMES, decision, refreshSummary, analyse, applyEdits, finish, toDocx, imageInfo, headings, articleType, pjpsTitles, fromScreening, scope, upgradeScope, upgradeReport, reportText, summaryOf, TYPES, ITEMS, SCOPE_AREAS };
+module.exports = { measureFigures, OUTCOMES, decision, refreshSummary, analyse, applyEdits, finish, toDocx, imageInfo, headings, articleType, pjpsTitles, fromScreening, scope, upgradeScope, upgradeReport, reportText, summaryOf, TYPES, ITEMS, SCOPE_AREAS };

@@ -437,7 +437,8 @@ function reviewSheetTab(body, result, checkId) {
     <div class="card"><h3>Article type</h3><p><b>${esc(t.label || '—')}</b>${t.specify ? ` — ${esc(t.specify)}` : ''}</p>
       ${t.guideline ? `<table class="t"><tr><th>Guideline</th><th>Followed</th><th>Checklist included</th><th>Flow diagram included</th></tr><tr><td>${esc(t.guideline)}</td><td>${yn(t.followed)}</td><td>${yn(t.checklist)}</td><td>${yn(t.flow)}</td></tr></table>` : '<p class="muted">No reporting guideline applies to this article type.</p>'}</div>
     <div class="card"><h3>Author’s Instructions for PJPS</h3><table class="t"><tr><th>Item</th><th>Yes / No</th><th>Found in the manuscript</th></tr>
-      ${(rs.items || []).map(i => `<tr><td><b>${esc(i.label)}</b></td><td>${yn(i.value)}</td><td class="muted">${esc(i.evidence)}</td></tr>`).join('')}</table></div>`;
+      ${(rs.items || []).map(i => `<tr><td><b>${esc(i.label)}</b></td><td>${yn(i.value)}</td><td class="muted">${esc(i.evidence)}</td></tr>`).join('')}</table>
+      ${rs.notes?.length ? `<p style="margin-top:10px"><b>Also in the Instructions for Authors</b> <span class="muted">(not on the journal's form)</span></p><ul>${rs.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}</div>`;
   const dl = $('#rs-dl', body);
   if (dl) dl.onclick = () => download(`/api/review-sheet/${rs.id}/docx`).catch(e => toast(e.message, 'error'));
   regen();

@@ -50,11 +50,11 @@ const MS = [
   assert.strictEqual(s.msNo, '16692', 'MS No from the file name');
   assert.ok(/randomized controlled trial/.test(s.title), 'title');
   assert.strictEqual(s.scope.value, 'yes', 'within the scope');
-  assert.ok(s.scope.areas.includes('Clinical Pharmacology') && /^Scope: /.test(s.scope.evidence), `scope areas shown (${s.scope.evidence})`);
+  assert.ok(s.scope.areas.includes('Pharmacology') && /^Scope: /.test(s.scope.evidence), `scope areas shown (${s.scope.evidence})`);
   assert.ok(s.scope.areas.every(a => R.SCOPE_AREAS.some(x => x.name === a)), 'only the journal\'s scope areas');
   // within the scope only under one of the journal's areas; a sheet filled before the areas gets them when opened
   assert.deepStrictEqual(R.scope('Customer loyalty in football clubs', 'Supporters of football clubs were surveyed about ticket prices.', ['marketing']).areas, [], 'outside every scope area');
-  assert.deepStrictEqual(R.scope('Molecular docking of quercetin against COX-2', '', ['in silico', 'docking']).areas[0], 'Molecular Modeling', 'molecular modeling');
+  assert.deepStrictEqual(R.scope('Molecular docking of quercetin against COX-2', '', ['in silico', 'docking']).areas[0], 'Medicinal Chemistry', 'molecular docking: Medicinal Chemistry (pjps.pk/aims-scope)');
   const old = JSON.parse(JSON.stringify(s));
   delete old.scope.areas;
   old.scope.evidence = 'PJPS subject areas: Diabetes';
@@ -93,7 +93,12 @@ const MS = [
   assert.strictEqual(fs1.msNo, '16692', 'MS No from the manuscript code');
   assert.ok(item('references').value === 'no' && /not found in any database/.test(item('references').evidence), 'references not found in any database (Module 1) fail the reference item');
   assert.ok(fs1.novelty === 'no', 'low novelty from the Full Screening assessment');
-  assert.ok(item('figures').value === 'no' && /3 picture/.test(item('figures').evidence), 'Module 5 found pictures in the manuscript');
+  // PJPS asks for the figures inside the Word file (TIFF / PNG, at least 600 dpi): without the file they are left to the editor
+  assert.ok(item('figures').value === null && /3 picture/.test(item('figures').evidence), 'Module 5 found pictures; their format not checked without the Word file');
+  const withFigs = async figs => (await R.fromScreening(scr, { text: MS, save: false, figureCheck: { checked: true, figures: figs } })).items.find(i => i.key === 'figures');
+  assert.strictEqual((await withFigs([{ name: 'image1.png', format: 'PNG', dpi: 650 }, { name: 'image2.tiff', format: 'TIFF', dpi: 600 }])).value, 'yes', 'figures in the Word file at 600 dpi: yes');
+  const low = await withFigs([{ name: 'image1.png', format: 'PNG', dpi: 150 }, { name: 'image2.jpeg', format: 'JPEG', dpi: 900 }]);
+  assert.ok(low.value === 'no' && /image1\.png \(PNG, 150 dpi\)/.test(low.evidence) && /image2\.jpeg/.test(low.evidence), `a 150 dpi PNG and a JPEG named to replace (${low.evidence})`);
   fs1 = await R.fromScreening({ ...scr, references: { summary: { total: 1, suspicious: 0, retracted: 0 } }, novelty: null, publishedOnPjps: { where: 'Vol. 38, No. 2', title: 'The published article', percent: 97 } }, { text: MS, save: false });
   assert.ok(fs1.novelty === 'no' && fs1.items.find(i => i.key === 'references').value === 'yes', 'already published on PJPS: no novelty; references fine');
 

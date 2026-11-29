@@ -115,7 +115,9 @@ export async function renderReviewSheet(view, id) {
 
         <h3>Article type and reporting guideline</h3>
         <table class="t rs-t"><tr><th>Article type</th><th>Guideline</th><th>Relevant guidelines followed</th><th>Guidelines checklist included</th><th>Guidelines flow diagram included</th></tr>
-          ${TYPES.map(([k, label, gl]) => {
+          ${TYPES.map(([k, label, gl0]) => {
+            // an "Others" study's guideline from the Instructions for Authors (STARD / TRIPOD, COREQ, CHEERS, STREGA, MOOSE)
+            const gl = k === 'other' && s.type.otherGuideline ? s.type.otherGuideline : gl0;
             const on = s.type.key === k;
             return `<tr class="${on ? 'rs-on' : ''}"><td><label class="rs-opt ${on ? 'on' : ''}"><input type="radio" name="type" value="${k}" ${on ? 'checked' : ''}> ${esc(label)}</label>${k === 'other' && on ? ` <input id="rs-specify" value="${esc(s.type.specify || '')}" placeholder="Specify" style="max-width:260px">` : ''}${on && s.type.auto !== s.type.key ? ' <span class="badge b-info">edited</span>' : ''}${on && s.type.evidence ? `<div class="rs-ev">${esc(s.type.evidence)}</div>` : ''}</td>
               <td>${esc(gl)}</td>
@@ -129,6 +131,7 @@ export async function renderReviewSheet(view, id) {
         <div class="risk-banner risk-${{ good: 'low', warn: 'medium', bad: 'high' }[otone] || 'medium'}" style="margin-top:14px"><div class="risk-level">${s.outcome === 'peer-review' ? '✓' : s.outcome === 'resubmit' ? '↩' : '!'}</div>
           <div><b>${esc(olabel)}</b><div class="muted">${esc(s.outcomeNote || '')} The editor decides.</div></div></div>
 
+        ${s.notes?.length ? `<div class="card" style="margin-top:14px"><b>Also in the Instructions for Authors</b> <span class="muted">(not on the journal's form; printed in the comments of the Word form)</span><ul>${s.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>` : ''}
         <div class="field" style="margin-top:14px"><label for="rs-comments">Comments (printed on the sheet)</label><textarea id="rs-comments" rows="3" placeholder="Notes to the authors or the editorial office">${esc(s.comments || '')}</textarea></div>
         <p class="muted" style="font-size:12px;margin:6px 0 0">Filled automatically from the manuscript: headings, abstract, article type and guideline statements are read from the text; references are checked with the PJPS style rules (Module 2) and against the in-text citations (Module 3); novelty is compared with the titles of all published PJPS articles. Upload the authors’ figure files with the manuscript to check their format and resolution.</p>
       </div>`;

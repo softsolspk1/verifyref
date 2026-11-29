@@ -61,7 +61,9 @@ router.post('/extract', user, upload.single('file'), wrap(async (req, res) => {
   res.json({
     success: true, filename: req.file.originalname, format: doc.format,
     fullManuscript: body.trim().length > 500, noReferenceList: noList,
-    referencesText: refsText, bodyText: body, meta: body ? P.extractManuscriptMeta(body) : {}, referenceCount: refsText ? entries.length : 0
+    referencesText: refsText, bodyText: body, meta: body ? P.extractManuscriptMeta(body) : {}, referenceCount: refsText ? entries.length : 0,
+    // the figures' format and resolution for the Preliminary Review Sheet: the screening job gets the text only
+    figureCheck: body ? await require('../review/sheet').measureFigures(req.file.buffer, req.file.originalname).catch(() => null) : null
   });
 }));
 
@@ -219,7 +221,8 @@ router.get('/checks/:id', user, wrap(async (req, res) => {
     // the reject outcome as two decisions (outside the scope / within the scope but not suitable), earlier reports included
     if (c.result.reviewSheet && !c.result.reviewSheet.error) {
       R.refreshSummary(c.result.reviewSheet);
-      if (c.result.screening?.lines) c.result.screening.lines.reviewSheet = require('../pipeline').reviewSheetLine(c.result.reviewSheet);
+      // the summary with the sheet's line and outcome in the recommendation (reports saved before 29 Nov 2026 too)
+      if (c.result.screening?.lines && c.result.references?.summary) c.result.screening = require('../pipeline').screeningSummary(c.result);
     }
   }
   // the Module 5 report of a Full Screening that has not finished (the page was closed while it ran, so nothing polled it):

@@ -921,7 +921,9 @@ function extractManuscriptMeta(text) {
   const absIdx = lines.findIndex(l => /^(?:【\s*)?(?:abstract|summary)\b[:.\s】]*/i.test(l));
   const skip = l => /^(?:original (?:research )?article|research (?:article|paper)|review article|short communication|case report|manuscript|running title|title:?)$/i.test(l) || /^page \d+/i.test(l)
     // a published article's header: "Pak. J. Bot., 58(9): 1849-1856, September 2026.", "Received: ...", "ARTICLE doi: ..."
-    || /^[\p{Lu}][\p{L}.]*(?:\s[\p{L}.&]+){0,5},?\s*\d+\s*\(\s*[\w-]+\s*\)\s*:\s*\d+/u.test(l) || /^(?:received|revised|accepted|online|published)\b/i.test(l) || /^(?:article|research article)?\s*doi\s*:/i.test(l);
+    || /^[\p{Lu}][\p{L}.]*(?:\s[\p{L}.&]+){0,5},?\s*\d+\s*\(\s*[\w-]+\s*\)\s*:\s*\d+/u.test(l) || /^(?:received|revised|accepted|online|published)\b/i.test(l) || /^(?:article|research article)?\s*doi\s*:/i.test(l)
+    // "Pak. J. Pharm. Sci., Vol.40, No.3, March 2027, pp.744-762", "doi.org/10.36721/..." and the page number above the title
+    || (/\bvol(?:ume)?\.?\s*\d+/i.test(l) && /\b(?:no|issue)\.?\s*\d+|\bpp?\.\s*\d+/i.test(l)) || /^(?:https?:\/\/)?(?:dx\.)?doi\.org\//i.test(l) || /^\d{1,4}$/.test(l);
   const headLines = (absIdx > 0 ? lines.slice(0, absIdx) : lines.slice(0, 12)).filter(l => !skip(l));
 
   // Labelled title-page lines: "Manuscript ID: …", "Authors: …", "Corresponding author: …", "Running title: …"
@@ -1098,7 +1100,10 @@ function authorNames(l) {
 // a person's name: 2-5 capitalised words (or initials + surname); one word or all capitals is not taken ("SELUMETINIB",
 // "FOR PEER REVIEW"), nor a place, institution or heading word
 const NOT_A_NAME = /\b(?:university|college|department|institute|hospital|school|faculty|centre|center|laboratory|province|china|pakistan|india|iran|egypt|saudi|arabia|turkey|review|abstract|keywords?|introduction|systems?|article|research)\b/i;
-const isPersonName = n => /^[\p{Lu}][\p{L}.'’\-]*(?:\s+[\p{Lu}][\p{L}.'’\-]*){1,4}$/u.test(n) && !NOT_A_NAME.test(n) && (n !== n.toUpperCase() || /^(?:[\p{Lu}]\.\s*)+[\p{Lu}][\p{L}'’\-]+$/u.test(n));
+// lowercase particles inside a name ("Mahr un Nisa", "Zia ul Haq", "Vincent van Gogh"): until 29 Nov 2026 such an author
+// line was not read as authors and was joined to the title (the review sheet and the report showed the names in the title)
+const PERSON_NAME = /^[\p{Lu}][\p{L}.'’\-]*(?:\s+(?:(?:un|ul|ud|ur|us|al|el|bin|binti|ibn|van|von|der|den|de|da|del|della|di|do|dos|du|la|le)\s+)?[\p{Lu}][\p{L}.'’\-]*){1,4}$/u;
+const isPersonName = n => PERSON_NAME.test(n) && !NOT_A_NAME.test(n) && (n !== n.toUpperCase() || /^(?:[\p{Lu}]\.\s*)+[\p{Lu}][\p{L}'’\-]+$/u.test(n));
 
 // an author line in capitals ("HOSAM O. ELANSARY¹, KHALID F. ALMUTAIRI 1 AND ...") is read in ordinary case when it carries
 // the affiliation marks; a title in capitals has none

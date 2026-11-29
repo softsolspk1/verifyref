@@ -107,7 +107,7 @@ export function renderCheckForm(view, kind) {
       const fd = new FormData();
       fd.append('file', file);
       const d = await api('/api/extract', { form: fd });
-      Object.assign(doc, { referencesText: d.referencesText, bodyText: d.bodyText, structured: d.structured || null, filename: d.filename, edited: null, file: /\.(docx|pdf)$/i.test(file.name) ? file : null });
+      Object.assign(doc, { referencesText: d.referencesText, bodyText: d.bodyText, structured: d.structured || null, filename: d.filename, edited: null, file: /\.(docx|pdf)$/i.test(file.name) ? file : null, figureCheck: d.figureCheck || null });
       paste.value = '';
       paste.placeholder = `Using ${d.filename}`;
       const warn = d.noReferenceList
@@ -132,7 +132,7 @@ export function renderCheckForm(view, kind) {
     }
   });
 
-  paste.addEventListener('input', () => { if (paste.value.trim()) Object.assign(doc, { referencesText: '', bodyText: '', structured: null, filename: '', edited: null, file: null }); });
+  paste.addEventListener('input', () => { if (paste.value.trim()) Object.assign(doc, { referencesText: '', bodyText: '', structured: null, filename: '', edited: null, file: null, figureCheck: null }); });
 
   // Module 1.1 - edit / split / merge the detected reference list before it is checked
   $('#review', view).onclick = async () => {
@@ -197,6 +197,8 @@ export function renderCheckForm(view, kind) {
       // Module 5 on the uploaded manuscript first (in this browser); its saved report is attached to the screening
       // every screening says what happened to the figures: analysed, an earlier report attached, or why not
       if (m.screening) body.imagesHandled = true;
+      // the figures' format and resolution (read from the uploaded Word file) for the Preliminary Review Sheet
+      if (m.screening && doc.file && !text && doc.figureCheck) body.figureCheck = doc.figureCheck;
       if (m.screening && !body.imagesCheckId && !hasModule('images')) body.imagesNote = 'Not checked — this account does not have Module 5 Image Integrity (ask the Super Admin to enable it).';
       else if (m.screening && !body.imagesCheckId && !doc.file) {
         const ext = (doc.filename.match(/\.\w+$/) || [''])[0].toLowerCase();

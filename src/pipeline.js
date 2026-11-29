@@ -200,9 +200,10 @@ async function screening(result, { input, body, refs, meta, update, side, sideDo
 
   // the Preliminary Review Sheet, filled from the text and from what the screening found (saved for the editor to correct)
   update('Filling the Preliminary Review Sheet', 99);
-  result.reviewSheet = await stage('reviewSheet', () => require('./review/sheet').fromScreening(result, { text, userId: input.userId || null, save: input.saveMode !== 'counts' }))
+  result.reviewSheet = await stage('reviewSheet', () => require('./review/sheet').fromScreening(result, { text, userId: input.userId || null, save: input.saveMode !== 'counts', figureCheck: input.figureCheck || null }))
     .catch(e => ({ error: `The Preliminary Review Sheet could not be filled: ${e.message}` }));
-  result.screening.lines.reviewSheet = reviewSheetLine(result.reviewSheet);
+  // the summary again, with the sheet: its line and its outcome in the recommendation
+  result.screening = screeningSummary(result);
 }
 
 /** Front-page line: the Preliminary Review Sheet's outcome and what to correct */
@@ -212,7 +213,23 @@ function reviewSheetLine(rs) {
   const head = { 'peer-review': 'Can be processed for peer review', resubmit: 'Within the scope; resubmission after correction', 'out-of-scope': 'Outside the scope of PJPS', 'not-suitable': 'Within the scope but not suitable for PJPS' }[require('./review/sheet').decision(rs.outcome, rs.scope)] || rs.outcome;
   const areas = rs.scopeAreas?.length ? ` · Scope: ${rs.scopeAreas.join(', ')}` : '';
   const why = rs.outcome === 'reject' && rs.scope === 'yes' ? (rs.outcomeNote || '').replace(/^Scope: [^.]*\. /, '').replace(/\.$/, '') : '';
-  return `${head}${areas}${why ? ` · ${why}` : ''}${rs.type?.label ? ` · ${rs.type.label}${rs.type.guideline ? ` (${rs.type.guideline}${rs.type.followed === 'yes' ? ' followed' : ' not named'})` : ''}` : ''}${no.length ? ` · to correct: ${no.join(', ')}` : ''}`;
+  const notes = rs.notes?.length ? ` · also in the Instructions for Authors: ${rs.notes.map(n => n.split(':')[0]).join(', ')}` : '';
+  return `${head}${areas}${why ? ` · ${why}` : ''}${rs.type?.label ? ` · ${rs.type.label}${rs.type.guideline ? ` (${rs.type.guideline}${rs.type.followed === 'yes' ? ' followed' : ' not named'})` : ''}` : ''}${no.length ? ` · to correct: ${no.join(', ')}` : ''}${notes}`;
+}
+
+/**
+ * The desk-review recommendation and the Preliminary Review Sheet agree (until 29 Nov 2026 the recommendation was made
+ * before the sheet and could say "proceed" beside a sheet saying "outside the scope"): outside the scope or not
+ * suitable -> investigate; items to correct -> return. The figures item does not count here: the Full Screening sees
+ * the figures only when the Word file is uploaded, and an unread answer is the editor's.
+ */
+function sheetReasons(rs, published) {
+  if (!rs || rs.error) return [];
+  const d = require('./review/sheet').decision(rs.outcome, rs.scope);
+  if (d === 'out-of-scope') return [['investigate', 'Preliminary Review Sheet: outside the scope of PJPS (pjps.pk/aims-scope)']];
+  if (d === 'not-suitable' && !published) return [['investigate', `Preliminary Review Sheet: within the scope but not suitable for PJPS${rs.outcomeNote ? ` - ${rs.outcomeNote.replace(/^Scope: [^.]*\. /, '').replace(/\.$/, '')}` : ''}`]];
+  const fix = (rs.items || []).filter(i => i.value === 'no' && i.key !== 'figures').map(i => i.label);
+  return fix.length ? [['return', `Preliminary Review Sheet: to correct before peer review - ${fix.join(', ')}`]] : [];
 }
 
 /**
@@ -403,12 +420,14 @@ function screeningSummary(r) {
   const rrHigh = rr ? (rr.flags || []).filter(f => f.severity === 'high') : [];
   if (rrHigh.length) escalate('return', `Research records: ${rrHigh.slice(0, 2).map(f => f.text).join('; ')}`);
   // the language alone never stops a manuscript; a text that needs much editing goes back before review
+  for (const [level, why] of sheetReasons(r.reviewSheet, !!pv)) escalate(level, why);
   if (lg && lg.score < 70) escalate('return', `PJPS Scribe: language score ${lg.score}/100 — ${lg.spelling} misspelt word(s), ${lg.grammar} grammar / punctuation problem(s); language editing needed before review`);
   const label = { proceed: 'Proceed to peer review', return: 'Return to the authors for corrections', investigate: 'Investigate before any further processing' }[rec];
   return {
     recommendation: rec, recommendationLabel: label, reasons,
     lines: {
-      bibliography: r.noReferenceList ? 'No reference list found in the document - not checked' : `${s.verified} verified, ${s.miscited} miscited, ${s.suspicious} suspicious, ${s.retracted} retracted (of ${s.total})`,
+      // every status counted, so the parts add up to the total (unverified and pending were left out until 29 Nov 2026)
+      bibliography: r.noReferenceList ? 'No reference list found in the document - not checked' : `${s.verified} verified, ${s.miscited} miscited, ${s.unverified || 0} unverified, ${s.suspicious} suspicious, ${s.retracted} retracted${s.pending ? `, ${s.pending} pending` : ''} (of ${s.total})`,
       style: r.noReferenceList ? 'not checked (no reference list)' : cp ? `${cp.score}% PJPS compliant (${cp.nonCompliant} reference(s) to fix${cp.inTextIssues ? `, ${cp.inTextIssues} in-text problem(s)` : ''})` : 'not checked',
       selfPjps: selfPjpsLine(r),
       citations: c ? `${c.missing} missing, ${c.uncited} uncited, ${(c.yearMismatch || 0) + (c.etAlIssues || 0)} year / “et al.” problem(s)` : 'manuscript text not available',
@@ -421,6 +440,7 @@ function screeningSummary(r) {
       authors: ai ? `${ai.summary.verified} of ${ai.summary.authors} author(s) identified in ORCID${ai.summary.flags ? `; ${ai.summary.flags} problem(s)` : ''}` : 'not checked',
       language: lg ? `Language score ${lg.score}/100 (${lg.variant === 'en-GB' ? 'British' : 'American'} English); ${lg.total} suggestion(s): ${lg.spelling} misspelt word(s), ${lg.grammar} grammar / punctuation, ${lg.byArea.clarity} clarity, ${lg.byArea.style} academic style` : r.language?.error || 'not checked',
       published: pv ? `Already published on the PJPS website (${pv.where || 'Article in Press'}): “${pv.title}”${pv.doi ? `, DOI ${pv.doi}` : ''}${pv.percent != null ? `; ${pv.percent}% of the text matches it` : ''}${ownFigs ? `; ${ownFigs} figure panel(s) are its published figures` : ''}` : null,
+      reviewSheet: r.reviewSheet ? reviewSheetLine(r.reviewSheet) : undefined,
       images: im ? `${im.level} — ${im.findings} finding(s) in ${im.panels} panels${ownFigs ? `; ${ownFigs} panel(s) match the manuscript's own published PJPS version (expected, not re-use)` : ''}${(im.references || 0) + (im.referenceCharts || 0) ? `, ${(im.references || 0) + (im.referenceCharts || 0)} matching published / retracted-paper figures` : ''}` : r.imagesNote || 'not checked (upload the Word / PDF manuscript to analyse its figures)'
     }
   };
@@ -482,6 +502,9 @@ async function saveCheck(userId, result, { issueId = null, saveMode = 'full' } =
   if (saveMode !== 'counts') await require('./reportStore').offload(row.id, result);
   result.id = row.id;
   result.createdAt = row.created_at;
+  // the review sheet is filled before the report is saved: it learns its report here, so the editor's corrections to the
+  // sheet reach the report's summary (PUT /review-sheet/:id)
+  if (result.reviewSheet?.id) await db.query("UPDATE review_sheets SET data = jsonb_set(data, '{screeningId}', to_jsonb($2::int)) WHERE id = $1", [result.reviewSheet.id, row.id]).catch(() => null);
   return row.id;
 }
 

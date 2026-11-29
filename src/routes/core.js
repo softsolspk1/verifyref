@@ -233,7 +233,7 @@ router.get('/checks/:id', user, wrap(async (req, res) => {
       AND input->>'imagesCheckId' = $2 ORDER BY created_at DESC LIMIT 1`, [req.user.id, String(c.row.id)]).catch(() => null);
     if (j) screeningJob = j.id;
   }
-  res.json({ success: true, kind: c.row.kind, result: c.result, readOnly: c.row.user_id !== req.user.id, ...(screeningJob ? { screeningJob } : {}), ...(c.row.embedded_in ? { screeningOf: c.row.embedded_in } : {}) });
+  res.json({ success: true, kind: c.row.kind, result: c.result, readOnly: c.row.user_id !== req.user.id, ...(screeningJob ? { screeningJob } : {}), ...(c.row.embedded_in ? { screeningOf: c.row.embedded_in } : {}), ...(c.row.screening_error ? { screeningError: c.row.screening_error } : {}) });
 }));
 
 router.patch('/checks/:id', user, wrap(async (req, res) => {

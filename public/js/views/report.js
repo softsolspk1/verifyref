@@ -27,7 +27,9 @@ export async function renderSavedReport(view, id) {
   const other = KIND_VIEWS[kind];
   if (other) {
     const mod = await import(other[0]);
-    const part = kind === 'images' && d.screeningOf ? `<div class="alert alert-info no-print">This image report is part of a Full Screening Report. <a href="#/check/${d.screeningOf}">Open the complete Full Screening Report →</a></div>` : '';
+    const part = kind === 'images' && d.screeningOf ? `<div class="alert alert-info no-print">This image report is part of a Full Screening Report. <a href="#/check/${d.screeningOf}">Open the complete Full Screening Report →</a></div>`
+      // the Full Screening it was made for stopped with an error: the actual issue, so the editor does not take it for the report
+      : kind === 'images' && d.screeningError ? `<div class="alert alert-bad"><b>Actual issue:</b> ${esc(d.screeningError)}</div>` : '';
     view.innerHTML = `<p class="muted no-print"><a href="#/activity">← My Activity</a> · saved ${fmtDate(d.result.createdAt)}</p>${part}<div id="saved"></div>`;
     mod[other[1]]($('#saved', view), d.result, {});
     return;

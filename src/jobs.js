@@ -97,8 +97,25 @@ async function runJob(id) {
       return;
     }
     if (!err?.resumeLater) console.error(`Job ${job.kind} failed:`, err);
+    // the image report attached while it ran (the input in the table, not the copy read at the start)
+    if (job.kind === 'check') {
+      const cur = await db.one('SELECT input, progress FROM jobs WHERE id = $1', [id]).catch(() => null);
+      await markImagesFailed(cur?.input?.imagesCheckId, job.user_id, screeningFailed(err?.resumeLater ? STOPPED : err.message || String(err), cur?.progress));
+    }
     await db.query(`UPDATE jobs SET status = 'error', error = $2, input = '{}', partial = NULL, heartbeat = now() WHERE ${mine}`, [id, err?.resumeLater ? STOPPED : err.message || String(err)]);
   }
+}
+
+/**
+ * A Full Screening that stopped with an error leaves its Module 5 report (made in the browser) on its own: the error is
+ * kept on that report, so the editor sees the actual issue there and not only an image report
+ */
+function screeningFailed(error, progress) {
+  return `The Full Screening Report of this manuscript did not finish: it stopped${progress ? ` at ${progress}%` : ''} with the error "${String(error || 'unknown error').slice(0, 300)}". Only this image report (made in the browser at the same time) was saved. Press Ctrl+F5 and run the Full Screening again; if it stops again, report this message.`;
+}
+async function markImagesFailed(imagesCheckId, userId, message) {
+  if (!imagesCheckId) return;
+  await db.query("UPDATE checks SET screening_error = $1 WHERE id = $2 AND user_id = $3 AND kind = 'images' AND embedded_in IS NULL", [message, parseInt(imagesCheckId, 10), userId]).catch(() => {});
 }
 
 /** Read a job for its owner; resumes it when its run was stopped */
@@ -109,6 +126,10 @@ async function getJob(id, userId) {
   if (!j || j.user_id !== userId) return null;
   if ((j.status === 'running' || j.status === 'queued') && j.stale) {
     if (j.attempts >= MAX_ATTEMPTS) {
+      if (j.kind === 'check') {
+        const cur = await db.one('SELECT input FROM jobs WHERE id = $1', [id]).catch(() => null);
+        await markImagesFailed(cur?.input?.imagesCheckId, userId, screeningFailed(STOPPED, j.progress));
+      }
       await db.query(`UPDATE jobs SET status = 'error', error = $2, input = '{}', partial = NULL WHERE id = $1 AND status IN ('queued', 'running')`,
         [id, STOPPED]);
       return { ...j, status: 'error', error: STOPPED };
@@ -140,4 +161,4 @@ function purgeJobs() {
   return db.query("DELETE FROM jobs WHERE created_at < now() - interval '1 day'").catch(() => {});
 }
 
-module.exports = { defineJob, createJob, getJob, purgeJobs, attachToJob, jobInput, jobPreview, ResumeLater, MAX_ATTEMPTS };
+module.exports = { defineJob, createJob, getJob, purgeJobs, attachToJob, jobInput, jobPreview, ResumeLater, MAX_ATTEMPTS, screeningFailed, markImagesFailed };

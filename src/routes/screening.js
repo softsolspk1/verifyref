@@ -123,7 +123,15 @@ router.post('/images', mod('images'), wrap(async (req, res) => {
   const out = await IMG.saveImageCheck(req.user.id, b.result, { save: b.save !== false });
   // a Full Screening running alongside gets the report here, not only from the browser after this reply (on 9 Nov the
   // reply to a saved report was lost, and the screening said the analysis could not be completed)
-  if (b.jobId && out.id) await require('../jobs').attachToJob(String(b.jobId), req.user.id, { imagesCheckId: out.id, imagesEmbedded: true }).catch(() => {});
+  if (b.jobId && out.id) {
+    const J = require('../jobs');
+    const ok = await J.attachToJob(String(b.jobId), req.user.id, { imagesCheckId: out.id, imagesEmbedded: true }).catch(() => true);
+    // the screening had already stopped with an error (on 29 Nov 2026 only the image report was left): why, on this report
+    if (!ok) {
+      const j = await db.one("SELECT status, progress, error FROM jobs WHERE id = $1 AND user_id = $2", [String(b.jobId), req.user.id]).catch(() => null);
+      if (j?.status === 'error') await J.markImagesFailed(out.id, req.user.id, J.screeningFailed(j.error, j.progress));
+    }
+  }
   res.json({ success: true, ...out });
 }));
 

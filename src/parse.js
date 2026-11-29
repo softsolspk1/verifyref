@@ -901,6 +901,9 @@ function findReferenceSection(text) {
 }
 
 const AFFIL_RE = /\b(university|department|dept\.?|institute|faculty|college|hospital|school|centre|center|laborator|pakistan|karachi|lahore|islamabad|e-?mail|corresponding|@)/i;
+// an institution (not only a country or city): a title naming Pakistan with commas in it ("... from Pakistan: ... High mecA,
+// PVL, and Multidrug Resistance Burden") is not an affiliation (report 315, 29 Nov 2026: the title was read as one)
+const INSTITUTION_RE = /\b(university|department|dept\.?|institute|faculty|college|hospital|school|centre|center|laborator|e-?mail|corresponding|@)/i;
 
 /** Detect title, authors, affiliations, abstract and keywords from the first page of a manuscript */
 function extractManuscriptMeta(text) {
@@ -935,7 +938,7 @@ function extractManuscriptMeta(text) {
     const l = headLines[i].replace(/^title:\s*/i, '');
     // a title can name a department ("... in the Emergency Department"): an affiliation line starts with its mark or lists
     // places with commas
-    const affiliation = AFFIL_RE.test(l) && (/^(?:\[\s*\d|[\d¹²³⁴⁵⁶⁷⁸⁹*#⁎†])/.test(l) || (l.match(/,/g) || []).length >= 2 || titleParts.length > 0);
+    const affiliation = AFFIL_RE.test(l) && (/^(?:\[\s*\d|[\d¹²³⁴⁵⁶⁷⁸⁹*#⁎†])/.test(l) || ((l.match(/,/g) || []).length >= 2 && INSTITUTION_RE.test(l)) || titleParts.length > 0);
     // a labelled line above the title ("Running Title: J. regia Attenuates Ethanol Damage", "Manuscript ID: ...") is read with
     // the other labels below; it ended the search and left the title empty (report 217: novelty not assessed)
     if (!titleParts.length && LABEL.test(l) && !/^(?:authors?|corresponding|correspondence|e-?mail)/i.test(l)) { labelled.push(l); i++; continue; }
@@ -1110,15 +1113,32 @@ const isPersonName = n => PERSON_NAME.test(n) && !NOT_A_NAME.test(n) && (n !== n
 const titleCase = s => s.toLowerCase().replace(/(^|[\s.'’-])(\p{L})/gu, (m, a, b) => a + b.toUpperCase());
 const caseOf = l => (l === l.toUpperCase() && /\p{Lu}{3}/u.test(l) && /[\d⁰¹²³⁴⁵⁶⁷⁸⁹*†]/.test(l) ? titleCase(l).replace(/\bAnd\b/g, 'and') : l);
 
+// in an author line whose names each carry an affiliation mark ("..., FarhatUllahBabar[8], Kainat Khalid[9], Malaika[10]"),
+// a one-word name and a name written without spaces are names too: until 29 Nov 2026 either one left the whole line
+// unread (report 315: 2 of 10 authors, from the "contributed equally" line further down)
+const LONE_NAME = /^[\p{Lu}][\p{Ll}'’-]{2,}$/u;
+const JOINED_NAME = /^(?:[\p{Lu}][\p{Ll}]{2,}){3,4}$/u;
+function lineNames(l) {
+  const names = authorNames(l);
+  const marks = (l.match(AUTHOR_MARK) || []).length;
+  const lenient = names.length >= 3 && marks >= names.length - 1 && names.filter(isPersonName).length >= 2;
+  return names.map(n => {
+    if (isPersonName(n)) return n;
+    if (!lenient || NOT_A_NAME.test(n)) return null;
+    if (JOINED_NAME.test(n)) return n.replace(/(\p{Ll})(?=\p{Lu})/gu, '$1 ');
+    return LONE_NAME.test(n) ? n : null;
+  });
+}
+
 function looksLikeAuthorLine(l) {
   l = caseOf(l);
   if (l.length > 400 || /[.:]\s+[a-z]/.test(l)) return false;
-  const names = authorNames(l);
-  return names.length >= 1 && names.every(isPersonName);
+  const names = lineNames(l);
+  return names.length >= 1 && names.every(Boolean);
 }
 
 function parseAuthorLine(l) {
-  return authorNames(caseOf(l)).filter(isPersonName).map(n => ({ name: n, ...splitName(n) }));
+  return lineNames(caseOf(l)).filter(Boolean).map(n => ({ name: n, ...splitName(n) }));
 }
 
 // ------------------------------------------------------------------ in-text citations

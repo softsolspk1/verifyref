@@ -311,7 +311,7 @@ async function textModules({ input, body, refs, meta, update, stage, deadline, a
     const PL = require('./checks/plagiarism');
     update('Similarity report: comparing the text with published papers, the web and earlier PJPS submissions');
     // "Submitted works" (opt-in): earlier PJPS submissions sharing text, other versions of this manuscript left out
-    const submissions = input.compareSubmissions ? await PL.earlierSubmissions(body, { excludeCode: meta.manuscriptCode || null, excludeCheckIds: recheckIds(input) }).catch(() => []) : null;
+    const submissions = input.compareSubmissions ? await PL.earlierSubmissions(body, { meta, excludeCode: meta.manuscriptCode || null, excludeCheckIds: recheckIds(input) }).catch(() => []) : null;
     // the similarity search stops in time for the rest of the report to be saved within this run
     const out = await PL.checkPlagiarism({ body, bibliography: refs.map(r => r.raw).join('\n'), meta, submissions, external: !!input.externalCompare, deadline: deadline - 30000, canResume }, s => update(`Similarity: ${s}`))
       .catch(e => ({ kind: 'plagiarism', error: `The plagiarism check could not be completed: ${e.message}` }));

@@ -679,6 +679,7 @@ function plagiarismBlocks(pl) {
     blocks.push(simSourcesTable(pl));
     if (pl.version >= 3) blocks.push({ p: 'Largest matches next to the source wording', bold: true }, ...simMatchBlocks(pl, 3));
   } else blocks.push({ p: 'No matching text was found in the sources searched.' });
+  if (pl.sameManuscript?.length) blocks.push({ p: `Not counted (earlier uploads of this same manuscript, same authors and text): ${pl.sameManuscript.map(x => `check #${x.checkId}${x.date ? ` (${String(x.date).slice(0, 10)})` : ''}`).join('; ')}`, italics: true });
   if (pl.selfMatches?.length) blocks.push({ p: `Not counted (the manuscript's own published version or preprint): ${pl.selfMatches.map(x => `${x.title}${x.year ? ` (${x.year})` : ''}`).join('; ')}`, italics: true });
   if (pl.earlierSubmissions?.length) blocks.push({ p: `Earlier PJPS submissions with the same text: ${pl.earlierSubmissions.join('; ')}`, bold: true });
   if (pl.sources.length && pl.document?.length) {
@@ -749,6 +750,7 @@ function similarityReportBlocks(r) {
   if (pl.privacy) blocks.push({ p: pl.privacy.statement, italics: true });
   if (Number.isFinite(pl.external?.aiText)) blocks.push({ kv: [['AI-text detector', `${pl.external.aiText}% likely AI-written - an estimate, not proof`]] });
   if (pl.aiWriting) blocks.push({ kv: [['AI-writing indicator', `${pl.aiWriting.score}/100${pl.aiWriting.leftovers ? ` - chatbot text left in the manuscript (${pl.aiWriting.leftovers})` : ''} - an indicator, not proof${pl.aiWriting.parts?.length ? `: ${pl.aiWriting.parts.join('; ')}` : ''}`]] });
+  if (pl.sameManuscript?.length) blocks.push({ p: `Not counted (earlier uploads of this same manuscript, same authors and text): ${pl.sameManuscript.map(x => `check #${x.checkId}${x.date ? ` (${String(x.date).slice(0, 10)})` : ''}`).join('; ')}`, italics: true });
   if (pl.selfMatches?.length) blocks.push({ p: `Not counted (the manuscript's own published version or preprint): ${pl.selfMatches.map(x => `${x.title}${x.year ? ` (${x.year})` : ''}`).join('; ')}`, italics: true });
   if (pl.sections?.length > 1) blocks.push({ h2: 'Similarity by section' }, simSectionsTable(pl));
   if (pl.groups?.length) blocks.push({ h2: 'Match groups' }, { table: { headers: ['Group', 'Matches', 'Similarity', 'What it means'], rows: pl.groups.map(g => [g.label, String(g.matches.length), simPt(g.percent), g.about]) } });

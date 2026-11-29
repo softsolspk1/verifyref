@@ -181,6 +181,18 @@ const ok = m => console.log(`  ✓ ${m}`);
   assert.deepStrictEqual((await P.earlierSubmissions(newMs, { excludeCheckIds: [otherId, sameId] })).length, 0, 'the report being re-run is left out');
   ok('earlier PJPS submissions (opt-in) found by fingerprint, same manuscript and re-run report left out');
 
+  // an earlier upload of this same manuscript without a manuscript ID (same authors, same text) is marked, not counted
+  // (report 319: 100% from check 296, the same file uploaded earlier that day without a title)
+  const ownText = `${shared} ${Array.from({ length: 100 }, (_, i) => `own${i}w`).join(' ')}`;
+  const ownId = (await db.one("INSERT INTO checks(user_id, kind, title, result) VALUES($1, 'manuscript', '', $2) RETURNING id",
+    [uid, JSON.stringify({ plagiarism: { document: [{ t: ownText, s: 0 }] } })])).id;
+  await PM.storeFingerprint({ checkId: ownId, userId: uid, meta: { title: '', authors: [{ given: 'Youmna', family: 'Taj' }] }, shingles: PM.shingles(ownText) });
+  const again = await P.earlierSubmissions(ownText, { meta: { title: 'Emergence of SCCmec type VII', authors: [{ given: 'Youmna', family: 'Taj' }] }, excludeCheckIds: [otherId, sameId] });
+  assert.deepStrictEqual(again.map(x => [x.checkId, x.sameWork]), [[ownId, true]], 'the earlier upload of the same manuscript is marked sameWork');
+  const byOthers = await P.earlierSubmissions(ownText, { meta: { title: 'Another paper', authors: [{ given: 'A', family: 'Khan' }] }, excludeCheckIds: [otherId, sameId] });
+  assert.deepStrictEqual(byOthers.map(x => [x.checkId, x.sameWork]), [[ownId, false]], 'the same text by other authors stays a counted submission');
+  ok('an earlier upload of this same manuscript (same authors and text, no manuscript ID) is not counted');
+
   // ---- privacy: a phrase search is cached under a hash with the records found only
   const phrase = 'zyxomirol permeation across excised goat skin was measured';
   const server = http.createServer((req, res) => {

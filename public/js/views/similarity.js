@@ -180,6 +180,7 @@ export function renderSimilarity(body, original, { checkId = null } = {}) {
           <p><b>Small sources</b> — <label style="display:inline-flex;gap:6px;margin:0">exclude sources under <select id="sim-srcw">${SOURCE_WORDS.map(v => `<option value="${v}" ${v === state.minSourceWords ? 'selected' : ''}>${v ? `${v} words` : 'off'}</option>`).join('')}</select></label>${state.minPercent ? ` and under ${state.minPercent}%` : ''}${state.minPercent || state.minSourceWords ? ` <span class="muted">(${others.filter(x => x.small).length} left out)</span>` : ''}</p>
           <p><b>Excluded sources</b> — ${state.excluded.size ? [...state.excluded].map(k => esc(plain(all.find(x => x.key === k)?.title) || k)).join('; ') : 'none'}</p>
           <p><b>Excluded sections</b> — ${state.excludeSections.size ? secs.filter(x => x.excluded).map(x => esc(x.label)).join('; ') : 'none'}</p>
+          ${pl.sameManuscript?.length ? `<p><b>Not counted</b> — earlier uploads of this same manuscript (same authors and text): ${pl.sameManuscript.map(x => `check #${esc(String(x.checkId))}${x.date ? ` (${esc(String(x.date).slice(0, 10))})` : ''}`).join('; ')}</p>` : ''}
           ${pl.selfMatches?.length ? `<p><b>Not counted</b> — the manuscript's own published version or preprint: ${pl.selfMatches.map(x => esc(x.title)).join('; ')}</p>` : ''}
         </div>`
       : list.length ? `<ol class="sim-srcs">${list.map(sourceItem).join('')}</ol>` : '<p class="muted" style="padding:12px">No matching text was found in the sources searched.</p>'}`;

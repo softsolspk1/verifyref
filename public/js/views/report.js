@@ -277,6 +277,7 @@ function plagiarismTab(body, pl, checkId) {
             ${x.checkId ? `<a href="#/check/${x.checkId}">${esc(x.title || 'Earlier submission')}</a>` : x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title || 'Source')}</a>` : esc(x.title || 'Source')}
             <div class="muted" style="font-size:12px">${[x.journal, x.year, x.via, x.compared ? `compared: ${x.compared}` : ''].filter(Boolean).map(esc).join(' · ')}</div></span>
         </li>`).join('')}</ol>` : '<p class="muted">No matching text was found in the sources searched.</p>'}
+        ${pl.sameManuscript?.length ? `<p class="muted" style="margin-top:10px">Not counted — earlier uploads of this same manuscript (same authors and text): ${pl.sameManuscript.map(x => `check #${esc(String(x.checkId))}${x.date ? ` (${esc(String(x.date).slice(0, 10))})` : ''}`).join('; ')}</p>` : ''}
         ${pl.selfMatches?.length ? `<p class="muted" style="margin-top:10px">Not counted — the manuscript's own published version or preprint: ${pl.selfMatches.map(x => esc(x.title)).join('; ')}</p>` : ''}
       </div>
     </div>

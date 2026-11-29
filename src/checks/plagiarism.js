@@ -335,25 +335,36 @@ async function match(prep, theirs, opts = {}) {
  * Earlier PJPS submissions sharing text with the manuscript (opt-in "Submitted works"): the screened manuscripts whose
  * sampled 6-word hashes (Module 4 fingerprints) share at least minShared with this one, most shared first, with their
  * text from the confidential similarity report of their Full Screening. Other versions of the same manuscript (same
- * manuscript ID) and the report being run again are left out.
- * -> [{ checkId, manuscriptCode, title, date, shared, text }]
+ * manuscript ID) and the report being run again are left out. An earlier upload of this same manuscript without a
+ * manuscript ID (the same authors, and the same title or the same text, as Module 4 decides) is marked sameWork: the
+ * similarity report does not count it (report 319: 100% from check 296, the same file uploaded earlier that day).
+ * -> [{ checkId, manuscriptCode, title, date, shared, sameWork, text }]
  */
-async function earlierSubmissions(body, { excludeCode = null, excludeCheckIds = [], limit = 10, minShared = 3 } = {}) {
+async function earlierSubmissions(body, { meta = {}, excludeCode = null, excludeCheckIds = [], limit = 10, minShared = 3 } = {}) {
   const db = require('../db');
   const store = require('../reportStore');
   const mine = new Set(require('../papermill').shingles(body));
   if (!mine.size) return [];
   const skip = new Set(excludeCheckIds.filter(Boolean).map(Number));
+  const familyOf = name => String(name || '').trim().split(/\s+/).pop().toLowerCase();
+  const myFamilies = new Set((meta.authors || []).map(a => familyOf(a.family || a.name)).filter(Boolean));
   const rows = await db.all("SELECT check_id, manuscript_code, title, data, created_at FROM fingerprints WHERE kind = 'text' AND check_id IS NOT NULL ORDER BY created_at DESC LIMIT 5000");
   const best = new Map();
   for (const r of rows) {
     if (skip.has(Number(r.check_id)) || (excludeCode && r.manuscript_code && r.manuscript_code === excludeCode)) continue;
+    const theirs = r.data?.shingles || [];
     let n = 0;
-    for (const h of r.data?.shingles || []) if (mine.has(h)) n++;
-    if (n >= minShared && n > (best.get(r.check_id)?.shared || 0)) best.set(r.check_id, { checkId: r.check_id, manuscriptCode: r.manuscript_code || null, title: r.title || null, date: r.created_at, shared: n });
+    for (const h of theirs) if (mine.has(h)) n++;
+    const overlap = theirs.length ? n / Math.min(mine.size, theirs.length) : 0;
+    const tsim = meta.title && r.title ? titleSimilarity(meta.title, r.title) : 0;
+    // two different manuscript IDs are two submissions (the same paper submitted again under a new ID stays counted)
+    const sameWork = !(excludeCode && r.manuscript_code && r.manuscript_code !== excludeCode)
+      && (tsim >= 0.9 || overlap >= 0.9) && (r.data?.authors || []).some(a => myFamilies.has(familyOf(a)));
+    if (n >= minShared && n > (best.get(r.check_id)?.shared || 0)) best.set(r.check_id, { checkId: r.check_id, manuscriptCode: r.manuscript_code || null, title: r.title || null, date: r.created_at, shared: n, sameWork });
   }
   const out = [];
   for (const c of [...best.values()].sort((a, b) => b.shared - a.shared).slice(0, limit)) {
+    if (c.sameWork) { out.push(c); continue; }
     const row = await db.one('SELECT result FROM checks WHERE id = $1', [c.checkId]).catch(() => null);
     const res = row ? await store.load(row.result) : null;
     const text = (res?.plagiarism?.document || []).map(d => d.t).join('');
@@ -686,7 +697,9 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
   });
 
   // 1b. earlier PJPS submissions, only when the editor turned it on (submissions = [] when on and none share text)
-  const subsDone = pool(submissions || [], 2, async d => {
+  // earlier uploads of this same manuscript are named, not counted
+  const sameManuscript = (submissions || []).filter(d => d.sameWork).map(d => ({ checkId: d.checkId, title: d.title || null, date: d.date || null }));
+  const subsDone = pool((submissions || []).filter(d => !d.sameWork), 2, async d => {
     const o = await match(prep, d.text);
     if (!o.passages.length) return null;
     texts.set(`check:${d.checkId}`, d.text);
@@ -976,10 +989,11 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
   const s = view.summary;
 
   const subsOn = Array.isArray(submissions);
+  const subsCompared = subsOn ? submissions.length - sameManuscript.length : 0;
   const extUsed = !!(ext && !ext.error);
   const databases = [...(extUsed ? [`External full-text similarity service: the text without the reference list compared with web pages and publications, paraphrase included (${extSources.length} source(s) matched${external ? '; asked for by the editor' : ''})`] : ext?.error ? [`External full-text similarity service: not used for this report (${ext.error})`] : extSkipped ? [`External full-text similarity service: ${extSkipped}`] : []),
     ...(stats.timeLimited ? [`Time limit reached: ${stats.searched} of ${stats.windows} passages were searched before the report had to be saved; the passages searched are kept, so running the report again searches further`] : []),
-    ...(subsOn ? [`Earlier PJPS submissions (opt-in): ${submissions.length} sharing text with this manuscript compared in full`] : []), 'PJPS text repository (published papers and web pages kept by earlier checks)', 'Europe PMC (open-access full texts and all PubMed abstracts)', 'Open-access full texts of papers on the same subject',
+    ...(subsOn ? [`Earlier PJPS submissions (opt-in): ${subsCompared} sharing text with this manuscript compared in full${sameManuscript.length ? `; ${sameManuscript.length} earlier upload(s) of this same manuscript not counted` : ''}`] : []), 'PJPS text repository (published papers and web pages kept by earlier checks)', 'Europe PMC (open-access full texts and all PubMed abstracts)', 'Open-access full texts of papers on the same subject',
     ...(stats.regionalSearches ? [`Regional open-access journals (DOAJ) and repositories and theses (CORE): ${stats.regionalSearches} searches of passages in abstracts, ${stats.regionalCompared} paper(s) compared whole`] : []),
     ...(stats.openalexSearches ? [`OpenAlex index of publisher full texts (${stats.openalexSearches} passage searches${stats.openalexBudget ? '; stopped: the daily OpenAlex search budget is used up - add funds at openalex.org/pricing' : ''})`] : []), ...(stats.wikiSearches ? [`Wikipedia (${stats.wikiSearches} passage searches)`] : []), ...(WEB.enabled() ? [`The web (${WEB.provider()}, ${stats.webSearches} passage searches)`] : ['The wider web: not searched (no web search key: SerpApi, Brave Search or Google Programmable Search)'])];
   return hideServiceNames({
@@ -987,8 +1001,8 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     version: 5, // 4: bibliography compared as a section, quotations included by default; 5: matches from 5 words kept, small matches not excluded by default, flags (Turnitin's defaults)
     floor: FLOOR,
     summary: s,
-    repository: subsOn ? `not stored: this manuscript was not added to any repository; earlier PJPS submissions were compared at the editor's request (${submissions.length} sharing text)` : 'not stored: this manuscript was not added to any repository, and earlier unpublished PJPS submissions were not compared (no-repository setting, as in Turnitin)',
-    submissions: { compared: subsOn || extSources.some(x => x.type === 'submission'), candidates: subsOn ? submissions.length : 0, matched: fromSubs.length + extSources.filter(x => x.type === 'submission').length },
+    repository: subsOn ? `not stored: this manuscript was not added to any repository; earlier PJPS submissions were compared at the editor's request (${subsCompared} sharing text)` : 'not stored: this manuscript was not added to any repository, and earlier unpublished PJPS submissions were not compared (no-repository setting, as in Turnitin)',
+    submissions: { compared: subsOn || extSources.some(x => x.type === 'submission'), candidates: subsCompared, matched: fromSubs.length + extSources.filter(x => x.type === 'submission').length },
     external: ext ? { used: extUsed, requested: !!external, inHouse, sources: extSources.length, paraphrased: extSources.some(x => x.passages.some(p => p.paraphrased)), aiText: extUsed ? EXT.aiEstimate(ext.completed) : null, ...(ext.error ? { error: ext.error } : {}) } : extSkipped ? { used: false, requested: false, inHouse, threshold: cfg.EXTERNAL_SIMILARITY_MIN, skipped: extSkipped } : null,
     privacy: {
       stored: false,
@@ -1006,10 +1020,11 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     flags: SIM.textFlags(prep.text),
     filters: { bibliography: prep.bibliographyFound ? 'included (the reference list is compared; exclude it in Filters)' : 'no reference list found', quotes: `included (${prep.quotedWords} quoted words)`, smallMatches: "not excluded (Turnitin's default; the shortest match counted is 5 words)", citations: `ignored inside matches (${prep.citeWords} words of in-text citations)` },
     selfMatches,
+    sameManuscript,
     // the manuscript is already published by PJPS (pjps.pk): its published version, counted in the index above
     publishedOnPjps: view.sources.filter(x => pjpsCopy(x) && meta.title && titleSimilarity(meta.title, x.title || '') >= 0.85).slice(0, 3)
       .map(x => ({ title: x.title, doi: x.doi || null, url: x.url || null, year: x.year || null, journal: x.journal || null, percent: x.percent })),
-    checked: { references: refStats, passages: stats.windows, passagesFound: stats.windowsFound, commonPhrases: stats.common, queries: stats.queries, openalexSearches: stats.openalexSearches, webSearches: stats.webSearches, wikiSearches: stats.wikiSearches, neighbours: stats.neighbours, candidates: found.size, sourcesCompared: compared.length, repositoryMatches: fromRepo.length, repository: await corpus.stats().catch(() => ({})), submissionsCompared: subsOn ? submissions.length : 0, searchErrors: stats.searchErrors, timeLimited: stats.timeLimited, passagesSearched: stats.searched, databases },
+    checked: { references: refStats, passages: stats.windows, passagesFound: stats.windowsFound, commonPhrases: stats.common, queries: stats.queries, openalexSearches: stats.openalexSearches, webSearches: stats.webSearches, wikiSearches: stats.wikiSearches, neighbours: stats.neighbours, candidates: found.size, sourcesCompared: compared.length, repositoryMatches: fromRepo.length, repository: await corpus.stats().catch(() => ({})), submissionsCompared: subsCompared, searchErrors: stats.searchErrors, timeLimited: stats.timeLimited, passagesSearched: stats.searched, databases },
     coverage: `${extUsed ? 'The text (without the reference list) with an external full-text similarity service (web pages, publications, paraphrase detection); ' : ''}Open-access literature and all PubMed abstracts (Europe PMC), publisher full texts indexed by OpenAlex (${OPENALEX_PHRASES} passage searches at most per report), regional open-access journals (DOAJ) and repositories and theses (CORE) (${REGIONAL_PHRASES} passages at most),Wikipedia (${WIKI_PHRASES} passage searches at most), ${WEB.enabled() ? `the open web (${WEB.provider()})` : 'not the open web (add a web search key: SerpApi, Brave Search or Google Programmable Search)'}. ${subsOn ? 'Earlier PJPS submissions were compared (opt-in).' : 'Earlier unpublished PJPS submissions were not compared (opt-in, off).'} Turnitin's own archive of student papers is not available.`,
     method: `Like Turnitin's similarity report: the whole manuscript was compared with the open full texts of papers on the same subject, then every remaining ${WINDOW}-word stretch, aligned on the sentences (${stats.windows} passages), was searched as an exact phrase; open sources were compared with the whole text in ${K}-word sequences (case, punctuation, plural forms and in-text citation markers ignored; up to ${GAP} different words inside one match; sentences restated in other words matched by their specific words and meaning, marked paraphrased), paywalled ones by the passages found in them. The bibliography and quotations are compared (the editor can exclude either), and matches of ${FLOOR} words or more are counted (the editor can exclude small matches). Each entry of the reference list is matched whole to every source listing the same work (title and first author, whatever the citation style), or else to the cited work's own record (Crossref, Open Library, Google Books)${refStats.entries ? ` - ${refStats.inSources + refStats.citedWork} of ${refStats.entries} entries matched` : ''}. Every matched word is credited to one primary source, so the source percentages add up to the Similarity Index.`
   });

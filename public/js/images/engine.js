@@ -1255,8 +1255,10 @@ function pairContained(A, B) {
 // 35 -> 23 of 233.
 const DP = 8, DD = 16;
 // accepted region: area (patch positions) and both sides (px) at least, picture and flat-pixel noise agreement, real
-// texture in the noise (not a smooth band), and for blots near-identical pixels (neighbouring lanes look alike)
-const DENSE_RULE = { area: 600, side: 20, lp: 0.8, hpFlat: 0.6, hstd: 5, blotExact: 0.4, blotHpFlat: 0.7 };
+// texture in the noise (not a smooth band), and for blots near-identical pixels (neighbouring lanes look alike).
+// hstd 5 until 29 Nov 2026: faint lanes copied next to each other (noise texture 3.5 - 4.5) were left out; at 2.5 one more
+// BioFors clone of 78 is located and no clean image of 236 is added
+const DENSE_RULE = { area: 600, side: 20, lp: 0.8, hpFlat: 0.6, hstd: 2.5, blotExact: 0.4, blotHpFlat: 0.7 };
 
 export function denseClone(img, { minShift = 16, iters = 5, minVar = 25, minArea = 150 } = {}) {
   const { w, h, g } = img;
@@ -1469,6 +1471,31 @@ function selfClone(P) {
   return CLONE_MODEL ? modelClone(P) : ruleClone(P);
 }
 
+/**
+ * An area pasted again mirrored (or mirrored and rotated) inside the panel: its keypoints matched against those of the
+ * mirrored panel, where the copy is only moved or turned (the transform RANSAC fits). Until 29 Nov 2026 only unmirrored
+ * copies were searched. BioFors IDD: 2 of 78 annotated clones (an upside-down copy) are found this way; on 236 clean
+ * images no area passes the 95 % picture agreement (the closest, a symmetric blot band, 89 %). Its fine noise is not
+ * required: the mirrored copies were resampled. Always a finding to check.
+ */
+const MIRROR_RULE = { inliers: 10, picture: 0.95 };
+function mirrorClone(P) {
+  if (!P.features || !P.flipped || P.features.pts.length < 20) return null;
+  const W = P.work.w;
+  // the mirrored panel's keypoints at their place in the panel: points too close to their own mirror place are not copies
+  const back = { ...P.flipped, pts: P.flipped.pts.map(p => ({ ...p, x: W - 1 - p.x })) };
+  const matches = matchFeatures(P.features, back, { self: true, minShift: 24, ratio: 0.8, maxDist: 50 });
+  if (matches.length < 8) return null;
+  const r = ransac(matches, P.features, P.flipped, { minShift: 0 });
+  if (!r || r.inliers.length < MIRROR_RULE.inliers) return null;
+  const ptsA = r.inliers.map(m => P.features.pts[m.i]), ptsB = r.inliers.map(m => back.pts[m.j]);
+  const a = bbox(ptsA), b = bbox(ptsB);
+  if (!(a.x + a.w < b.x || b.x + b.w < a.x || a.y + a.h < b.y || b.y + b.h < a.y) || a.w <= 12 || a.h <= 12) return null;
+  const v = verifyMapped(P, P, ptsA, ptsB, a);
+  if (!v || v.picture < MIRROR_RULE.picture) return null;
+  return { kind: 'clone', method: 'keypoints', mirrored: true, inliers: r.inliers.length, pixel: { lp: v.picture, hp: v.noise }, regionA: a, regionB: b, transform: { rotation: r.rotation, flip: true, scale: r.scale } };
+}
+
 function ruleClone(P) {
   const out = [];
   if (P.features && P.features.pts.length >= 20) {
@@ -1485,6 +1512,8 @@ function ruleClone(P) {
       }
     }
   }
+  const mirrored = mirrorClone(P);
+  if (mirrored && !out.some(o => Math.abs(o.regionA.x - mirrored.regionA.x) < 20 && Math.abs(o.regionA.y - mirrored.regionA.y) < 20)) out.push(mirrored);
   if (!P.blank && P.type !== 'chart') {
     // tolerant block matching (survives JPEG recompression), every candidate verified pixel by pixel
     // searched at the larger clone size and at the work size: resampling can split a copy's fine noise from its source's
@@ -1508,6 +1537,15 @@ function ruleClone(P) {
         if (v && v.hpFlat < 0.5 && v.exact < 0.6) continue;
       }
       out.push({ kind: 'clone', method: 'blocks', blocks: c.blocks, pixel: c.pixel, regionA: c.a, regionB: c.b, transform: { rotation: 0, flip: false, scale: 1 } });
+    }
+    // faint panels (pale blots, phase contrast): blocks of little contrast are left out above; a copy at least 80 blocks
+    // long, 90 % similar and sharing its noise is taken from them too. BioFors IDD, 29 Nov 2026: 1 more of 78 annotated
+    // clones located, no clean image of 236 added
+    const kc = P.scale / (P.cloneScale || P.scale);
+    for (const c of copyMoveBlocks(CG, { step: 2, quant: 20, neigh: 12, minBlocks: 80, minVar: 5, verify: true, minLp: 0.9, minHp: 0.7, keep: 3 })) {
+      const a = { x: c.a.x * kc, y: c.a.y * kc, w: c.a.w * kc, h: c.a.h * kc }, b = { x: c.b.x * kc, y: c.b.y * kc, w: c.b.w * kc, h: c.b.h * kc };
+      if (out.some(o => Math.abs(o.regionA.x - a.x) < 20 && Math.abs(o.regionA.y - a.y) < 20)) continue;
+      out.push({ kind: 'clone', method: 'blocks', blocks: c.blocks, pixel: c.pixel, regionA: a, regionB: b, transform: { rotation: 0, flip: false, scale: 1 } });
     }
     // dense search: copies the exact block keys miss (recompressed, brightened, slightly blurred)
     const k = 1 / toClone;
@@ -1696,7 +1734,7 @@ export function findIssues(panels, progress = () => {}, { shard = 0, shards = 1 
     ord = pairs + k;
     for (const c of selfClone(P)) {
       // a dense-search finding is always one to check: it is the method that also accepts recompressed copies
-      const strong = c.prob !== undefined ? c.prob >= CLONE_MODEL.high : c.method === 'keypoints' ? c.inliers >= 15 : c.method === 'dense' ? false : c.blocks >= 80 && (c.pixel?.hp ?? 0) >= 0.8;
+      const strong = c.prob !== undefined ? c.prob >= CLONE_MODEL.high : c.method === 'keypoints' ? c.inliers >= 15 && !c.mirrored : c.method === 'dense' ? false : c.blocks >= 80 && (c.pixel?.hp ?? 0) >= 0.8;
       add({ kind: 'clone', level: strong ? 'high' : 'medium', a: { panel: P.id, box: toImage(P, c.regionA) }, b: { panel: P.id, box: toImage(P, c.regionB) }, transform: c.transform, score: c.inliers || c.blocks || Math.round((c.area || 0) / 10), code: c.method,
         verification: c.pixel ? { picture: Math.round(c.pixel.lp * 100) / 100, noise: Math.round(c.pixel.hp * 100) / 100 } : null,
         description: c.method === 'keypoints' ? `Possible cloned area inside one panel (${c.inliers} matching points, ${describeTransform(c.transform)}; ${Math.round(c.pixel.lp * 100)}% similar, noise pattern ${c.pixel.hp.toFixed(2)})` : c.method === 'dense' ? `Possible cloned area inside one panel (an area of about ${toImage(P, c.regionA).w} x ${toImage(P, c.regionA).h} px repeated elsewhere in the panel; ${Math.round(c.pixel.lp * 100)}% similar, fine noise ${c.pixel.hp.toFixed(2)}) - found by the dense search, which also finds recompressed or brightened copies` : `Possible cloned area inside one panel (${c.blocks} matching blocks${c.pixel ? `, pixel match ${c.pixel.lp.toFixed(2)}, noise pattern ${c.pixel.hp.toFixed(2)}` : ''})` });

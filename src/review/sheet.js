@@ -102,11 +102,18 @@ const HEADINGS = {
 function headings(text) {
   const out = [];
   let pos = 0;
+  // a structured abstract ("ABSTRACT" / "Background" / "Aim of the study" / "Materials and Methods" / "Results" /
+  // "Conclusion"): its headings are the abstract's own, up to the keywords or the Introduction. Until 29 Nov 2026 its
+  // "Background" was taken for the Introduction, so the abstract was empty (report 319: "No abstract was found")
+  let absAt = -1, structured = false;
   for (const line of text.split('\n')) {
     const l = line.trim().replace(/^(?:\d+(?:\.\d+)*\.?|[IVX]+\.)\s*/, '').replace(/[*_]+/g, '').trim();
+    if (structured && (pos - absAt > 6000 || /^(?:key\s*words?|index terms|introduction)\b/i.test(l))) structured = false;
+    else if (absAt >= 0 && !structured && pos - absAt < 150 && /^(?:background|introduction|objectives?|aims?|purpose|context)\b(?: of the study)?\s*:?$/i.test(l) && out[out.length - 1]?.key === 'abstract') structured = true;
     // the abstract's heading may begin its paragraph ("Abstract: Background: ...")
-    if (/^(?:abstract|summary)\s*(?:[:.–-]|$)/i.test(l) && !out.some(h => h.key === 'abstract')) out.push({ key: 'abstract', heading: l.slice(0, 40), start: pos, line: l.slice(0, 40) });
+    if (/^(?:abstract|summary)\s*(?:[:.–-]|$)/i.test(l) && !out.some(h => h.key === 'abstract')) { out.push({ key: 'abstract', heading: l.slice(0, 40), start: pos, line: l.slice(0, 40) }); absAt = pos; }
     else if (/^(?:key\s*words?|index terms)\s*[:.–-]/i.test(l)) out.push({ key: 'keywords', heading: 'Keywords', start: pos, line: 'Keywords' });
+    else if (structured) { /* a heading inside the structured abstract */ }
     else if (l && l.length < 70) {
       for (const [key, re] of Object.entries(HEADINGS)) {
         if (key !== 'abstract' && re.test(l)) { out.push({ key, heading: l, start: pos, line: line.trim() }); break; }
@@ -124,17 +131,21 @@ function abstractOf(text, heads, meta) {
     const next = heads.find(x => x.start > h.start && x.key !== 'abstract');
     let body = text.slice(h.start, next ? next.start : Math.min(text.length, h.start + 6000));
     body = body.replace(/^\s*(?:abstract|summary)\s*[:.]?\s*/i, '');
-    return body.trim();
+    // a heading right after the abstract's own (read as a section) leaves it empty: the title page reader's abstract
+    if (body.trim().length >= 50 || !meta.abstract) return body.trim();
   }
   return String(meta.abstract || '').trim();
 }
 
+// a part's heading followed by ":" / "." / "-", or on a line of its own ("Background" / "Aim of the study": report 319 was
+// read as not structured)
+const absPart = words => new RegExp(String.raw`\b(?:${words})\s*[:.–-]|(?:^|\n)[ \t]*(?:${words})[ \t]*(?:\n|$)`, 'i');
 const ABSTRACT_PARTS = [
-  ['Background', /\b(?:background|introduction|context)\s*[:.–-]/i],
-  ['Objectives', /\b(?:objectives?|aims?(?: and objectives?)?|purpose|goals?)\s*[:.–-]/i],
-  ['Methods', /\b(?:methods?|materials? and methods?|methodology|design|study design)\s*[:.–-]/i],
-  ['Results', /\b(?:results?|findings)\s*[:.–-]/i],
-  ['Conclusion', /\b(?:conclusions?|interpretation)\s*[:.–-]/i]
+  ['Background', absPart('background|introduction|context')],
+  ['Objectives', absPart('objectives?|aims?(?: and objectives?| of the study)?|purpose|goals?')],
+  ['Methods', absPart('methods?|materials? and methods?|methodology|design|study design')],
+  ['Results', absPart('results?|findings')],
+  ['Conclusion', absPart('conclusions?|interpretation')]
 ];
 
 /** Article type from the title, abstract and methods (the strongest signal first) */

@@ -843,3 +843,13 @@ g[data-tip]:hover .dv-bar { fill: var(--brand-2, var(--brand)); opacity: .85; }
 .rs-opt input { margin: 0; }
 .rs-ev { color: var(--text-3); font-size: 12px; margin-top: 4px; }
 @media print { .rs-opt:not(.on) { display: none; } .rs-opt { border: 0; } }
+
+/* Galley Proof Checklist */
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.g-t tr.g-no td { background: var(--bad-bg); }
+.g-t tr.g-open td { background: var(--warn-bg); }
+.g-t .g-det { margin: 4px 0 0 16px; padding: 0; font-size: 12.5px; }
+.g-t .g-det li { margin: 2px 0; }
+.g-t .g-note { width: 100%; margin-top: 6px; font-size: 12.5px; padding: 4px 6px; }
+.print-only { display: none; }
+@media print { .print-only { display: block; } .g-t details > ul { display: block; } }

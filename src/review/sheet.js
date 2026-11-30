@@ -862,4 +862,4 @@ async function toDocx(sheet) {
   return z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
-module.exports = { measureFigures, OUTCOMES, decision, refreshSummary, analyse, applyEdits, finish, toDocx, imageInfo, headings, articleType, pjpsTitles, fromScreening, scope, upgradeScope, upgradeReport, reportText, summaryOf, TYPES, ITEMS, SCOPE_AREAS };
+module.exports = { measureFigures, OUTCOMES, decision, refreshSummary, analyse, applyEdits, finish, toDocx, imageInfo, headings, abstractOf, ABSTRACT_PARTS, embeddedPictures, articleType, aiArticleType, pjpsTitles, fromScreening, scope, upgradeScope, upgradeReport, reportText, summaryOf, TYPES, ITEMS, SCOPE_AREAS };

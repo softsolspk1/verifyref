@@ -1,0 +1,135 @@
+// test/galley.js - the Galley Proof Checklist end to end on the web edition (in-memory database): a Word manuscript with
+// planted faults (capital P, plain "et al.", back-to-back brackets, figures cited out of order, a missing declaration,
+// keywords out of order, a supplier without its country, software without its version) is uploaded; each fault must be
+// answered No with its place, the parts that are right Yes; the editor's change is saved and the Word form comes back
+// with the answers ticked. No AI and no paid service. Run: node test/galley.js
+process.env.PGLITE_DIR = 'memory://';
+process.env.ADMIN_EMAIL = 'admin@test.local';
+process.env.ADMIN_PASSWORD = 'admin-pass-123';
+process.env.PORT = '0';
+process.env.CLOUDFLARE_AI_TOKEN = ''; // the rules answer (empty, not deleted: .env would fill it back in)
+delete process.env.APP_MODE;
+delete process.env.DATABASE_URL;
+const assert = require('assert');
+const JSZip = require('jszip');
+const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell } = require('docx');
+
+const ok = m => console.log(`  ✓ ${m}`);
+const p = (...runs) => new Paragraph({ children: runs.map(r => (typeof r === 'string' ? new TextRun(r) : new TextRun(r))) });
+const cell = t => new TableCell({ children: [new Paragraph(t)] });
+
+async function manuscript() {
+  const doc = new Document({ sections: [{ children: [
+    p('Protective effect of Nigella sativa oil against paracetamol-induced liver injury in rats'),
+    p('Ayesha Khan1, Bilal Ahmed2'),
+    p('1Department of Pharmacology, Faculty of Pharmacy, University of Karachi, Karachi, Pakistan'),
+    p('2Department of Pharmaceutics, Faculty of Pharmacy, University of Karachi, Karachi, Pakistan'),
+    p('*Corresponding author: ayesha.khan@uok.edu.pk'),
+    p('Abstract'),
+    p('Background: Paracetamol overdose damages the liver. Objectives: To test Nigella sativa oil against this injury in rats. Methods: Rats received paracetamol with or without the oil for 14 days and liver enzymes were measured. Results: The oil lowered alanine aminotransferase to 45.2 U/L from 88.7 U/L and raised glutathione by 32.5%. Conclusion: Nigella sativa oil protected the rat liver against paracetamol.'),
+    p('Keywords: Nigella sativa; antioxidant; Paracetamol; Liver'),
+    p('Introduction'),
+    p('Paracetamol is a widely used analgesic, and its overdose causes liver injury through oxidative stress (Smith ', { text: 'et al.', italics: true }, ', 2020). However, the protective effect of Nigella sativa oil remains unclear in this model (Jones et al., 2021). The present study aimed to evaluate the hepatoprotective effect of the oil.'),
+    p('Materials and Methods'),
+    p('Paracetamol (purity 99%) was purchased from Sigma-Aldrich (St. Louis). Nigella sativa oil was obtained from a local market. Animals were treated as approved by the institutional ethics committee.'),
+    p('Data were analysed with SPSS (IBM Corp., Armonk, NY, USA) using one-way ANOVA followed by Tukey test.'),
+    p('Results'),
+    p('Alanine aminotransferase fell to 45.2 U/L (Table 1) (P < 0.05) and glutathione rose by 32.5% (Fig. 2). Liver sections are shown in Fig. 1. We observed less necrosis.'),
+    p('Table 1. Liver enzymes of the groups'),
+    new Table({ rows: [
+      new TableRow({ children: ['Parameter', 'Control', 'Paracetamol', 'Oil + paracetamol'].map(cell) }),
+      new TableRow({ children: ['ALT (U/L)', '40.12 ± 2.1', '88.7 ± 3.25', '45.2 ± 2.0'].map(cell) }),
+      new TableRow({ children: ['AST (U/L)', '60.1 ± 3.0', '120.5 ± 4.2', '70.3 ± 2.8*'].map(cell) })
+    ] }),
+    p('Values are mean ± SD (n = 6). *p < 0.05 compared with paracetamol (one-way ANOVA, Tukey test). ALT: alanine aminotransferase; AST: aspartate aminotransferase.'),
+    p('Fig. 1. Liver sections of the groups stained with H&E, magnification 400×, scale bar 50 µm.'),
+    p('Fig. 2. Glutathione levels of the groups; values are mean ± SD (n = 6); *p < 0.05 compared with paracetamol (one-way ANOVA, Tukey test).'),
+    p('Discussion'),
+    p('The oil protected the liver, as reported for other seed oils (Ali et al., 2019). A limitation of this study is the single dose; future studies should test several doses.'),
+    p('Acknowledgments'), p('We thank the animal house staff.'),
+    p('Authors’ contributions'), p('AK designed the study; BA did the experiments.'),
+    p('Funding'), p('None.'),
+    p('Data availability statement'), p('Data are available from the corresponding author.'),
+    p('Ethical approval'), p('Approved by the institutional ethics committee (No. 12/2024).'),
+    p('References'),
+    p('Ali A, Khan B and Raza C (2019). Seed oils and the liver. Journal of Ethnopharmacology, 230(2): 10-15.'),
+    p('Jones D, Smith E and Lee F (2021). Nigella sativa in liver disease. Pak. J. Pharm. Sci., 34(1): 100-106.'),
+    p('Smith G, Brown H and Green I (2020). Paracetamol hepatotoxicity. Toxicol. Lett., 320(4): 50-58.')
+  ] }] });
+  return Packer.toBuffer(doc);
+}
+
+(async () => {
+  const app = require('../server');
+  const port = await app.start({ port: 0 });
+  const base = `http://127.0.0.1:${port}`;
+  let cookie = '';
+  const call = async (method, path, body, form) => {
+    const r = await fetch(base + path, { method, headers: { ...(form ? {} : { 'Content-Type': 'application/json' }), ...(cookie ? { Cookie: cookie } : {}) }, body: form || (body ? JSON.stringify(body) : undefined) });
+    const c = r.headers.get('set-cookie');
+    if (c) cookie = c.split(';')[0];
+    return r;
+  };
+  assert.ok((await (await call('POST', '/api/auth/login', { email: 'admin@test.local', password: 'admin-pass-123' })).json()).success, 'login');
+
+  const fd = new FormData();
+  fd.append('file', new Blob([await manuscript()]), 'GP-16999 manuscript.docx');
+  fd.append('ai', '12'); fd.append('si', '21'); fd.append('single', '4');
+  fd.append('paperList', 'Ayesha Khan; Bilal Ahmad');
+  const t0 = Date.now();
+  const res = await (await call('POST', '/api/galley', null, fd)).json();
+  assert.ok(res.success, `checklist made: ${res.message}`);
+  const s = res.sheet, A = k => s.items[k];
+  ok(`40 points answered in ${Date.now() - t0} ms: ${JSON.stringify(s.summary)}, MS No ${s.msNo}`);
+  assert.strictEqual(s.msNo, '16999', 'MS No from the file name');
+  assert.strictEqual(Object.keys(s.items).length, 40, 'all 40 points');
+
+  const expect = {
+    email: 'yes', 'abs-headings': 'yes', 'abs-words': 'yes', 'abs-numbers': 'yes', 'p-values': 'no', keywords: 'no', 'intro-gap': 'yes',
+    chemicals: 'no', 'stat-software': 'no', brackets: 'no', 'fig-order': 'no', 'fig-scale': 'yes', 'table-order': 'yes', 'table-footnotes': 'yes',
+    decimals: 'no', limitations: 'yes', declarations: 'no', screening: 'no', 'paper-list': 'no', pronouns: 'no', 'et-al': 'no', 'results-tables': 'yes'
+  };
+  for (const [k, v] of Object.entries(expect)) assert.strictEqual(A(k).value, v, `${k}: expected ${v}, got ${A(k).value} – ${A(k).evidence} ${JSON.stringify(A(k).details)}`);
+  assert.ok(A('p-values').details.some(d => /Capital P/.test(d)), 'the capital P is named');
+  assert.ok(A('et-al').details.some(d => /Jones/.test(d)) && !A('et-al').details.some(d => /Smith/.test(d)), 'the plain "et al." is named, the italic one is not');
+  assert.ok(A('brackets').details.some(d => /Table 1\) \(P/.test(d)), 'the side-by-side brackets are quoted');
+  assert.ok(A('fig-order').details.some(d => /Fig\. 2 is first cited before Fig\. 1/.test(d)), 'Fig. 2 before Fig. 1');
+  assert.ok(A('declarations').evidence.includes('Conflict of interest') && !A('declarations').evidence.includes('Funding'), 'only the conflict of interest is missing');
+  assert.ok(A('keywords').details.some(d => /alphabetical/.test(d)) && A('keywords').details.some(d => /antioxidant/.test(d)), 'keywords: order and capital');
+  assert.ok(A('chemicals').details.some(d => /without country.*Sigma/.test(d)), 'Sigma-Aldrich without its country');
+  assert.ok(A('stat-software').details.some(d => /version/.test(d)), 'SPSS without its version');
+  assert.ok(A('decimals').details.some(d => /ALT/.test(d)), 'ALT values with 2 and 1 decimals');
+  assert.ok(A('screening').details.some(d => /21%/.test(d)) && !A('screening').details.some(d => /AI 12%/.test(d)), 'similarity above 19%, AI within 30%');
+  assert.ok(A('paper-list').details.some(d => /Bilal Ahmed/.test(d)), 'Ahmed against Ahmad');
+  assert.ok(A('pronouns').details.some(d => /We observed/.test(d)), 'the pronoun is quoted');
+  assert.strictEqual(A('results-figures').value, null, 'figure values are for the editor');
+  assert.strictEqual(s.outcome, 'corrections');
+  ok('planted faults answered No with their places; the correct parts Yes; figure values left to the editor');
+
+  // the editor's change
+  const put = await (await call('PUT', `/api/galley/${res.id}`, { items: { 'results-figures': 'yes', declarations: 'yes' }, notes: { declarations: 'COI added in proof' } })).json();
+  assert.strictEqual(put.sheet.items['results-figures'].value, 'yes');
+  assert.strictEqual(put.sheet.items.declarations.note, 'COI added in proof');
+  assert.strictEqual(put.sheet.summary.open, s.summary.open - 1, 'one point fewer to check');
+  ok('editor’s answers and notes saved');
+
+  const list = await (await call('GET', '/api/galleys')).json();
+  assert.ok(list.checklists.some(c => c.id === res.id), 'listed');
+  const one = await (await call('GET', `/api/galley/${res.id}`)).json();
+  assert.strictEqual(one.sections.length, 15, '15 sections of the form');
+
+  // the journal's Word form with the answers ticked and the findings after the table
+  const r = await call('GET', `/api/galley/${res.id}/docx`);
+  assert.strictEqual(r.status, 200);
+  const z = await JSZip.loadAsync(Buffer.from(await r.arrayBuffer()));
+  const xml = await z.file('word/document.xml').async('string');
+  const ticks = (xml.match(/✓/g) || []).length;
+  const answered = Object.values(put.sheet.items).filter(a => a.value).length;
+  assert.strictEqual(ticks, answered, `one tick per answered point (${ticks} of ${answered})`);
+  assert.ok(/Findings/.test(xml) && /COI added in proof/.test(xml) && /MS No: 16999/.test(xml), 'findings, the editor’s note and the MS No in the form');
+  ok(`Word form: ${ticks} answers ticked, findings and notes after the table`);
+
+  await call('DELETE', `/api/galley/${res.id}`);
+  console.log('galley proof checklist test passed');
+  process.exit(0);
+})().catch(e => { console.error(e); process.exit(1); });

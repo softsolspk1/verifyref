@@ -1,0 +1,89 @@
+// routes/galley.js - the Galley Proof Checklist: upload the accepted manuscript (with the figure files and the reporting
+// checklist the authors sent, if any), pick its Full Screening Report or type the screening scores, and the journal's
+// pre-typesetting checklist is answered from it (src/galley/checklist.js); the editor corrects any answer and downloads
+// the filled checklist as the journal's Word form. Web platform and desktop alike.
+const express = require('express');
+const db = require('../db');
+const auth = require('../auth');
+const P = require('../parse');
+const G = require('../galley/checklist');
+const { upload: uploader } = require('../uploads');
+
+const router = express.Router();
+const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const mod = auth.requireModule('galley');
+const upload = uploader({ files: 40 });
+const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+const out = r => r && { id: r.id, msNo: r.ms_no, title: r.title, filename: r.filename, outcome: r.outcome, createdAt: r.created_at, updatedAt: r.updated_at, sheet: typeof r.data === 'string' ? JSON.parse(r.data) : r.data };
+
+/** The user's Full Screening Report, with its id, or null */
+async function screeningOf(userId, id) {
+  if (!id) return null;
+  const c = await db.one("SELECT id, result FROM checks WHERE id = $1 AND user_id = $2 AND kind = 'manuscript'", [id, userId]).catch(() => null);
+  const r = c?.result ? await require('../reportStore').load(c.result).catch(() => null) : null;
+  return r && !r._unavailable ? { ...r, id: c.id } : null;
+}
+
+router.post('/galley', mod, upload.fields([{ name: 'file', maxCount: 1 }, { name: 'figures', maxCount: 30 }, { name: 'checklist', maxCount: 5 }]), wrap(async (req, res) => {
+  const f = req.files?.file?.[0];
+  if (!f) return res.status(400).json({ success: false, message: 'Choose the manuscript file (Word or PDF).' });
+  const text = (await P.extractDocument(f.buffer, f.originalname, f.mimetype)).text || '';
+  if (text.trim().length < 500) return res.status(400).json({ success: false, message: 'No text could be read from this file. Upload the manuscript as a Word file or a PDF with text.' });
+  const b = req.body || {};
+  const figures = (req.files?.figures || []).map(x => ({ name: x.originalname, buffer: x.buffer }));
+  const checklists = [];
+  for (const x of req.files?.checklist || []) {
+    const t = await P.extractDocument(x.buffer, x.originalname, x.mimetype).then(d => d.text || '').catch(() => '');
+    checklists.push({ name: x.originalname, text: t });
+  }
+  const sheet = await G.analyse(text, {
+    filename: f.originalname, buffer: f.buffer, figures, checklists,
+    screening: await screeningOf(req.user.id, b.screeningId),
+    scores: { ai: b.ai, si: b.si, single: b.single },
+    paperList: String(b.paperList || '').slice(0, 4000),
+    manuscriptNo: String(b.msNo || '').trim()
+  });
+  const row = await db.one('INSERT INTO galley_checklists(user_id, ms_no, title, filename, outcome, data) VALUES($1, $2, $3, $4, $5, $6) RETURNING *',
+    [req.user.id, sheet.msNo, sheet.title, f.originalname, sheet.outcome, JSON.stringify(sheet)]);
+  await auth.audit(req, 'galley', String(row.id), { msNo: sheet.msNo, outcome: sheet.outcome }).catch(() => null);
+  res.json({ success: true, ...out(row) });
+}));
+
+router.get('/galleys', mod, wrap(async (req, res) => {
+  const rows = await db.all('SELECT id, ms_no, title, filename, outcome, created_at, updated_at FROM galley_checklists WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 200', [req.user.id]);
+  res.json({ success: true, checklists: rows.map(r => ({ id: r.id, msNo: r.ms_no, title: r.title, filename: r.filename, outcome: r.outcome, createdAt: r.created_at, updatedAt: r.updated_at })) });
+}));
+
+const mine = (req, id) => db.one('SELECT * FROM galley_checklists WHERE id = $1 AND user_id = $2', [id, req.user.id]);
+
+router.get('/galley/:id', mod, wrap(async (req, res) => {
+  const r = await mine(req, req.params.id);
+  if (!r) return res.status(404).json({ success: false, message: 'Checklist not found.' });
+  res.json({ success: true, ...out(r), sections: G.SECTIONS.map(([key, label, items]) => ({ key, label, items: items.map(([k, q]) => ({ key: k, label: q })) })) });
+}));
+
+router.put('/galley/:id', mod, wrap(async (req, res) => {
+  const r = await mine(req, req.params.id);
+  if (!r) return res.status(404).json({ success: false, message: 'Checklist not found.' });
+  const sheet = G.applyEdits(out(r).sheet, req.body || {});
+  const row = await db.one('UPDATE galley_checklists SET ms_no = $3, title = $4, outcome = $5, data = $6, updated_at = now() WHERE id = $1 AND user_id = $2 RETURNING *',
+    [r.id, req.user.id, sheet.msNo, sheet.title, sheet.outcome, JSON.stringify(sheet)]);
+  res.json({ success: true, ...out(row) });
+}));
+
+router.get('/galley/:id/docx', mod, wrap(async (req, res) => {
+  const r = await mine(req, req.params.id);
+  if (!r) return res.status(404).json({ success: false, message: 'Checklist not found.' });
+  const buf = await G.toDocx(out(r).sheet);
+  res.setHeader('Content-Type', DOCX);
+  res.setHeader('Content-Disposition', `attachment; filename="${`Galley-Proof-Checklist-${r.ms_no || r.id}.docx`.replace(/[^\w.-]+/g, '_')}"`);
+  res.send(buf);
+}));
+
+router.delete('/galley/:id', mod, wrap(async (req, res) => {
+  await db.query('DELETE FROM galley_checklists WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
+  res.json({ success: true });
+}));
+
+module.exports = router;

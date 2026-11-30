@@ -65,6 +65,7 @@ app.use('/api', require('./src/routes/integrity'));
 app.use('/api', require('./src/routes/apiV1'));
 app.use('/api', require('./src/routes/language'));
 app.use('/api', require('./src/routes/reviewSheet'));
+app.use('/api', require('./src/routes/galley'));
 
 if (cfg.DESKTOP) {
   // ---------------------------------------------------------------- desktop edition (local only)

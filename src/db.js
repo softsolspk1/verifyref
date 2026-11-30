@@ -749,6 +749,20 @@ CREATE TABLE IF NOT EXISTS review_sheets (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_review_sheets_user ON review_sheets(user_id, updated_at DESC);
+
+-- Galley Proof Checklist: the journal's pre-typesetting checklist, answered from the accepted manuscript (src/galley/checklist.js)
+CREATE TABLE IF NOT EXISTS galley_checklists (
+  id SERIAL PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  ms_no TEXT,
+  title TEXT,
+  filename TEXT,
+  outcome TEXT,
+  data JSONB NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_galley_checklists_user ON galley_checklists(user_id, updated_at DESC);
 `;
 
 // One-off data migrations from the editor-approval model (v2) to Super Admin management (v3)

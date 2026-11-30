@@ -1,0 +1,127 @@
+// views/galley.js - the PJPS Galley Proof Checklist: upload the accepted manuscript (and the figure files and reporting
+// checklist the authors sent), pick its Full Screening Report or type the screening scores, and the journal's 40-point
+// checklist is answered, each answer with the evidence it was read from and the places to correct. The editor changes
+// any answer (saved at once) and downloads the checklist as the journal's Word form.
+import { api, esc, $, $$, toast, download, dropzone, fmtDate } from '../core.js';
+
+const OUTCOME = {
+  ready: ['Ready for typesetting', 'good', '✓'],
+  'to-check': ['Ready, once the editor has checked the open points', 'warn', '?'],
+  corrections: ['Corrections needed before typesetting', 'bad', '!']
+};
+const badgeOf = o => `<span class="badge b-${OUTCOME[o]?.[1] || 'neutral'}">${esc(o === 'ready' ? 'Ready' : o === 'to-check' ? 'Editor to check' : o === 'corrections' ? 'Corrections needed' : '—')}</span>`;
+
+export async function renderGalleys(view) {
+  view.innerHTML = `
+    <div class="page-head"><div><h1>Galley Proof Checklist</h1>
+      <p>Upload the accepted manuscript and the PJPS Galley Proof Checklist is answered from it: title page, structured abstract and its numbers, p-values in
+      lowercase italics, abbreviations, keywords, methods details (chemicals, criteria, cell lines, software versions), results against the tables, figures and
+      tables in order with complete legends and footnotes, figure files (TIFF, 600 dpi), declarations, screening scores, personal pronouns, repeated text and
+      placeholders, word limits, the reporting checklist, supplementary material, journal abbreviations and italic “et al.”. Each answer shows what it was read
+      from and where to correct; points that need the figures looked at are left for the editor. Download the result as the journal’s Word form.</p></div></div>
+    <div class="card">
+      <div class="dropzone" id="dz">
+        <input type="file" id="file" accept=".docx,.doc,.pdf,.odt,.rtf,.txt" hidden>
+        <div><strong>Upload the accepted manuscript</strong> — drag &amp; drop or click; fill in the options below first</div>
+        <div class="muted" style="margin-top:4px">A Word file (.docx) is best: italics, tables and figures are read from it. PDF, .doc, OpenDocument, RTF and text work with fewer checks.</div>
+      </div>
+      <div class="grid2" style="gap:14px;margin-top:14px">
+        <div class="field" style="margin:0"><label for="g-msno">MS No <span class="muted">(optional — read from the file name otherwise)</span></label><input id="g-msno" placeholder="e.g. 16692"></div>
+        <div class="field" style="margin:0"><label for="g-screen">Full Screening Report of this manuscript <span class="muted">(screening scores and integrity results)</span></label><select id="g-screen"><option value="">— none —</option></select></div>
+        <div class="field" style="margin:0"><label for="g-figs">Figure files sent by the authors <span class="muted">(optional: format and dpi)</span></label><input type="file" id="g-figs" multiple accept=".tif,.tiff,.jpg,.jpeg,.png"></div>
+        <div class="field" style="margin:0"><label for="g-check">Reporting checklist (CONSORT, STROBE, ARRIVE, PRISMA …) <span class="muted">(optional)</span></label><input type="file" id="g-check" multiple accept=".docx,.doc,.pdf,.odt,.rtf,.txt"></div>
+      </div>
+      <details style="margin-top:12px"><summary><b>Screening scores and Paper List</b> <span class="muted">(optional — when they were checked outside the portal)</span></summary>
+        <div class="row" style="gap:14px;margin-top:10px;flex-wrap:wrap">
+          <div class="field" style="margin:0;width:150px"><label for="g-ai">AI score %</label><input id="g-ai" type="number" min="0" max="100" step="0.1" placeholder="≤ 30"></div>
+          <div class="field" style="margin:0;width:170px"><label for="g-si">Overall similarity %</label><input id="g-si" type="number" min="0" max="100" step="0.1" placeholder="≤ 19"></div>
+          <div class="field" style="margin:0;width:170px"><label for="g-single">Largest single source %</label><input id="g-single" type="number" min="0" max="100" step="0.1" placeholder="≤ 5"></div>
+        </div>
+        <div class="field" style="margin:10px 0 0"><label for="g-plist">Authors as on the Paper List <span class="muted">(one per line or separated by “;”)</span></label><textarea id="g-plist" rows="3" placeholder="Sadia Suri Kashif; Saira Saeed Khan; …"></textarea></div>
+      </details>
+      <div id="g-busy" class="alert alert-info" hidden style="margin-top:12px"></div>
+    </div>
+    <div id="g-list"><div class="muted">Loading…</div></div>`;
+  const input = $('#file', view);
+  const busy = $('#g-busy', view);
+  api('/api/checks?kind=manuscript').then(d => { $('#g-screen', view).innerHTML += d.checks.slice(0, 80).map(c => `<option value="${c.id}">${esc(c.manuscript_code || '')} ${esc((c.title || '').slice(0, 70))} · ${fmtDate(c.created_at)}</option>`).join(''); }).catch(() => {});
+  dropzone($('#dz', view), input, async f => {
+    const fd = new FormData();
+    fd.append('file', f);
+    for (const g of $('#g-figs', view).files) fd.append('figures', g);
+    for (const g of $('#g-check', view).files) fd.append('checklist', g);
+    for (const [k, id] of [['msNo', 'g-msno'], ['screeningId', 'g-screen'], ['ai', 'g-ai'], ['si', 'g-si'], ['single', 'g-single'], ['paperList', 'g-plist']]) fd.append(k, $(`#${id}`, view).value.trim());
+    busy.hidden = false;
+    busy.textContent = `Reading ${f.name} and answering the 40 points of the checklist (about half a minute)…`;
+    try {
+      const d = await api('/api/galley', { form: fd });
+      location.hash = `#/galley/${d.id}`;
+    } catch (e) { busy.hidden = true; toast(e.message, 'error'); }
+  });
+
+  const d = await api('/api/galleys');
+  const box = $('#g-list', view);
+  if (!d.checklists.length) { box.innerHTML = '<div class="card empty">No galley proof checklists yet. Upload an accepted manuscript above.</div>'; return; }
+  box.innerHTML = `<div class="card"><h3>Galley proof checklists</h3><table class="t"><tr><th>MS No</th><th>Title</th><th>Result</th><th>Updated</th><th></th></tr>
+    ${d.checklists.map(s => `<tr><td><b>${esc(s.msNo || '—')}</b></td><td><a href="#/galley/${s.id}">${esc(s.title || s.filename || 'Manuscript')}</a><div class="muted" style="font-size:12px">${esc(s.filename || '')}</div></td>
+      <td>${badgeOf(s.outcome)}</td><td class="muted">${esc(fmtDate(s.updatedAt))}</td>
+      <td class="num"><button class="btn btn-sm" data-dl="${s.id}">Word</button> <button class="btn btn-sm btn-ghost" data-del="${s.id}" title="Delete">✕</button></td></tr>`).join('')}</table></div>`;
+  $$('[data-dl]', box).forEach(b => (b.onclick = () => download(`/api/galley/${b.dataset.dl}/docx`).catch(e => toast(e.message, 'error'))));
+  $$('[data-del]', box).forEach(b => (b.onclick = async () => {
+    await api(`/api/galley/${b.dataset.del}`, { method: 'DELETE' }).catch(e => toast(e.message, 'error'));
+    renderGalleys(view);
+  }));
+}
+
+export async function renderGalley(view, id) {
+  view.innerHTML = '<div class="muted">Loading…</div>';
+  let d = await api(`/api/galley/${id}`);
+  const sections = d.sections;
+  const save = async edits => {
+    try { const r = await api(`/api/galley/${id}`, { method: 'PUT', body: edits }); d = { ...d, ...r }; paint(); }
+    catch (e) { toast(e.message, 'error'); }
+  };
+  const VAL = { yes: ['Yes', 'good'], no: ['No', 'bad'], na: ['NA', 'neutral'] };
+  const choice = (key, a) => `<span class="rs-choice">${['yes', 'no', 'na'].map(o => `<label class="rs-opt ${a?.value === o ? 'on' : ''}"><input type="radio" name="g-${key}" value="${o}" ${a?.value === o ? 'checked' : ''}> ${VAL[o][0]}</label>`).join('')}${a && a.value !== a.auto ? ' <span class="badge b-info" title="Changed by the editor">edited</span>' : ''}${a?.value == null ? ' <span class="badge b-warn">to check</span>' : ''}</span>`;
+  const tag = a => (a?.how === 'ai' ? ' <span class="badge b-info" title="Read by an AI model; the editor confirms">AI</span>' : a?.how === 'manual' ? ' <span class="badge b-neutral" title="Needs the editor’s eye">editor</span>' : '');
+
+  function paint() {
+    const s = d.sheet;
+    const sm = s.summary;
+    const [olabel, otone, oicon] = OUTCOME[s.outcome] || ['—', 'neutral', '?'];
+    let n = 0;
+    view.innerHTML = `
+      <div class="page-head"><div><h1>Galley Proof Checklist</h1><p>${esc(d.filename || '')} · checked ${esc(fmtDate(d.createdAt))}${d.updatedAt !== d.createdAt ? ` · edited ${esc(fmtDate(d.updatedAt))}` : ''}</p></div>
+        <div class="row no-print" style="gap:8px"><a class="btn btn-sm" href="#/galley">← All checklists</a><button class="btn btn-sm" onclick="window.print()">Print</button><button class="btn btn-sm btn-primary" id="g-dl">Download Word form</button></div></div>
+      <div class="card rs-sheet">
+        <div class="rs-head"><b>PAKISTAN JOURNAL OF PHARMACEUTICAL SCIENCES</b><h2>GALLEY PROOF CHECKLIST</h2></div>
+        <div class="row" style="gap:12px;align-items:center;flex-wrap:wrap"><label for="g-ms"><b>MS No</b></label><input id="g-ms" value="${esc(s.msNo || '')}" style="max-width:180px"></div>
+        <textarea id="g-title" rows="2" class="rs-title" style="margin-top:8px">${esc(s.title || '')}</textarea>
+        <div class="risk-banner risk-${{ good: 'low', warn: 'medium', bad: 'high' }[otone] || 'medium'}" style="margin:14px 0"><div class="risk-level">${oicon}</div>
+          <div><b>${esc(olabel)}</b><div class="muted">${sm.yes} Yes · ${sm.no} No · ${sm.na} NA${sm.open ? ` · ${sm.open} for the editor to check` : ''} — of ${sm.total} points. Article type: ${esc(s.articleType?.kind || '—')}.
+          ${s.sources?.screeningId ? `Screening results from <a href="#/check/${s.sources.screeningId}">Full Screening Report #${s.sources.screeningId}</a>.` : ''}${s.sources && !s.sources.docx ? ' Not a Word file: italics, tables and embedded figures could not be read.' : ''}</div></div></div>
+        ${sections.map(sec => `
+          <h3>${esc(sec.label)}</h3>
+          <table class="t rs-t g-t"><tr><th style="width:32px">#</th><th>Item checklist</th><th style="width:190px">Yes / No / NA</th><th>Found in the manuscript</th></tr>
+          ${sec.items.map(it => {
+            n++;
+            const a = s.items[it.key] || {};
+            const tone = a.value === 'no' ? 'g-no' : a.value == null ? 'g-open' : '';
+            return `<tr class="${tone}"><td class="num">${n}</td><td>${esc(it.label)}${tag(a)}</td><td>${choice(it.key, a)}</td>
+              <td class="rs-ev">${esc(a.evidence || '')}${a.details?.length ? `<details ${a.value === 'no' ? 'open' : ''}><summary>${a.details.length} detail(s)</summary><ul class="g-det">${a.details.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
+                <input class="g-note no-print" data-note="${it.key}" value="${esc(a.note || '')}" placeholder="Editor’s note">${a.note ? `<div class="print-only">Editor: ${esc(a.note)}</div>` : ''}</td></tr>`;
+          }).join('')}</table>`).join('')}
+        <div class="field" style="margin-top:14px"><label for="g-comments">Comments (printed on the checklist)</label><textarea id="g-comments" rows="3" placeholder="Notes to the authors or the production team">${esc(s.comments || '')}</textarea></div>
+        <p class="muted" style="font-size:12px;margin:6px 0 0">Answered from the manuscript file: italics and tables are read from the Word file; references are checked with the PJPS style rules (Module 2) and the NLM / ISO journal abbreviations;
+        figure files are checked for TIFF at 600 dpi. Points marked <span class="badge b-info">AI</span> were read by an AI model and points marked <span class="badge b-neutral">editor</span> need the figures or the Paper List looked at — confirm them before signing off.</p>
+      </div>`;
+    $('#g-dl', view).onclick = () => download(`/api/galley/${id}/docx`).catch(e => toast(e.message, 'error'));
+    $$('input[type=radio]', view).forEach(r => (r.onchange = () => save({ items: { [r.name.slice(2)]: r.value } })));
+    $$('[data-note]', view).forEach(el => (el.onchange = () => save({ notes: { [el.dataset.note]: el.value } })));
+    const onBlur = (sel, key) => { const el = $(sel, view); if (el) el.onchange = () => save({ [key]: el.value }); };
+    onBlur('#g-ms', 'msNo');
+    onBlur('#g-title', 'title');
+    onBlur('#g-comments', 'comments');
+  }
+  paint();
+}

@@ -169,7 +169,8 @@ async function screening(result, { input, body, refs, meta, update, side, sideDo
   let imageReport = null;
   if (input.imagesCheckId && input.userId) {
     // a re-run started by a Super Admin keeps the figures report of the user who owns the original
-    const c = await loadCheck(input.recheckOwner || input.userId, input.imagesCheckId);
+    // the image report unreadable just now: the screening goes on and says the figures were not included
+    const c = await loadCheck(input.recheckOwner || input.userId, input.imagesCheckId).catch(e => { input.imagesNote = `Not included — the Module 5 report #${input.imagesCheckId} could not be read (${e.message}). Open it separately.`; return null; });
     if (c?.result?.summary) { imageReport = c.result; images = { findings: c.result.summary.byLevel || {}, categories: c.result.summary.byCategory || {}, level: c.result.summary.level, checkId: c.row.id, summary: c.result.summary }; }
   }
   const text = input.text || [input.bodyText || '', input.referencesText || ''].join('\n');
@@ -237,6 +238,16 @@ function sheetReasons(rs, published) {
 }
 
 /**
+ * The number in a manuscript ID ("G.P-16941" -> 16941, "PJPS-2026-0412" -> 0412), never its year: a PJPS DOI carries the
+ * year (10.36721/PJPS.2026.39.1...), so the year matched every article of that year as the manuscript's own published
+ * version (until 30 Nov 2026)
+ */
+function manuscriptNumber(code) {
+  const groups = String(code || '').match(/\d{4,6}/g) || [];
+  return groups.filter(g => !/^(?:19|20)\d\d$/.test(g)).pop() || null;
+}
+
+/**
  * The manuscript is already published by PJPS (pjps.pk, Article in Press or an issue): found by the similarity report
  * (its published full text) or by Module 5 (its own figures in the published PJPS papers). The report says so first; the
  * figures matching that published version and the same-title hit are evidence of it, not of duplication or a paper mill.
@@ -251,7 +262,7 @@ function markPublishedOnPjps(result) {
   if (before) result.papermill.signals = result.papermill.signals.filter(sg => sg !== before);
   delete result.publishedOnPjps;
   const title = result.meta?.title || '';
-  const num = (String(result.meta?.manuscriptCode || '').match(/\d{4,6}/) || [])[0];
+  const num = manuscriptNumber(result.meta?.manuscriptCode);
   const clean = t => String(t || '').replace(/\s+/g, ' ').trim();
   const same = x => (title && titleSimilarity(title, clean(x.title)) >= 0.85) || (num && new RegExp(`\\.${num}\\.`).test(x.doi || ''));
   const pjps = x => /pjps\.pk/i.test(x.url || '') || /^10\.36721\/PJPS/i.test(String(x.doi || '')) || /PJPS/.test(x.source || '');
@@ -459,14 +470,14 @@ function screeningSummary(r) {
       journals: journalsLine(r),
       style: r.noReferenceList ? 'not checked (no reference list)' : cp ? `${cp.score}% PJPS compliant (${cp.nonCompliant} reference(s) to fix${cp.inTextIssues ? `, ${cp.inTextIssues} in-text problem(s)` : ''})` : 'not checked',
       selfPjps: selfPjpsLine(r),
-      citations: c ? `${c.missing} missing, ${c.uncited} uncited, ${(c.yearMismatch || 0) + (c.etAlIssues || 0)} year / “et al.” problem(s)` : 'manuscript text not available',
+      citations: r.noReferenceList ? 'not checked (no reference list)' : c ? `${c.missing} missing, ${c.uncited} uncited, ${(c.yearMismatch || 0) + (c.etAlIssues || 0)} year / “et al.” problem(s)` : r.citations?.error || 'manuscript text not available',
       papermill: pm ? `${pm.level} (score ${pm.score})` : 'not checked',
       plagiarism: pl ? (pl.internet !== undefined
         ? `Similarity Index ${Math.round(pl.similarity)}% (internet ${Math.round(pl.internet)}%, publications ${Math.round(pl.publications)}%, submitted to PJPS ${Math.round(pl.submissions)}%; ${pl.sources} source(s)${pl.sources ? `, largest ${Math.round(pl.largestSource)}%` : ''})`
-        : `${pl.similarity}% overlap with ${pl.sources} published source(s)`) : 'not checked',
-      novelty: nv ? `Novelty ${nv.score}/100 (${nv.band}); ${nv.closeRecent} close work(s) in the last 5 years; 5-year citation outlook ${nv.outlook}${Number.isFinite(nv.fiveYearMedian) ? ` (median ${nv.fiveYearMedian})` : ''}` : 'not assessed',
+        : `${pl.similarity}% overlap with ${pl.sources} published source(s)`) : r.plagiarism?.error || 'not checked',
+      novelty: nv ? `Novelty ${nv.score}/100 (${nv.band}); ${nv.closeRecent} close work(s) in the last 5 years; 5-year citation outlook ${nv.outlook}${Number.isFinite(nv.fiveYearMedian) ? ` (median ${nv.fiveYearMedian})` : ''}` : r.novelty?.error || 'not assessed',
       records: rr ? `${rr.summary}${rr.flags?.length ? ` ${rr.flags.length} point(s) to check.` : ''}` : r.researchRecords?.error || 'not checked',
-      authors: ai ? `${ai.summary.verified} of ${ai.summary.authors} author(s) identified in ORCID${ai.summary.flags ? `; ${ai.summary.flags} problem(s)` : ''}` : 'not checked',
+      authors: ai ? `${ai.summary.verified} of ${ai.summary.authors} author(s) identified in ORCID${ai.summary.flags ? `; ${ai.summary.flags} problem(s)` : ''}` : r.authorIdentity?.error || 'not checked',
       language: lg ? `Language score ${lg.score}/100 (${lg.variant === 'en-GB' ? 'British' : 'American'} English); ${lg.total} suggestion(s): ${lg.spelling} misspelt word(s), ${lg.grammar} grammar / punctuation, ${lg.byArea.clarity} clarity, ${lg.byArea.style} academic style` : r.language?.error || 'not checked',
       published: pv ? `Already published on the PJPS website (${pv.where || 'Article in Press'}): “${pv.title}”${pv.doi ? `, DOI ${pv.doi}` : ''}${pv.percent != null ? `; ${pv.percent}% of the text matches it` : ''}${ownFigs ? `; ${ownFigs} figure panel(s) are its published figures` : ''}` : null,
       reviewSheet: r.reviewSheet ? reviewSheetLine(r.reviewSheet) : undefined,
@@ -565,6 +576,8 @@ async function loadCheck(userId, id) {
   const row = await db.one('SELECT * FROM checks WHERE id = $1 AND user_id = $2', [id, userId]);
   if (!row) return null;
   const result = row.result ? await require('./reportStore').load(row.result) : null;
+  // R2 did not answer (tried three times): said so, instead of showing or exporting an empty report and saving it back
+  if (result?._unavailable) throw Object.assign(new Error(`${result._unavailable} Try again in a moment; the report is not lost.`), { status: 503 });
   if (result) { result.id = row.id; result.createdAt = row.created_at; result.issueId = row.issue_id; }
   // similarity reports saved before 6 Nov 2026 named the search services behind them
   if (result?.plagiarism || result?.kind === 'plagiarism') require('./checks/plagiarism').hideServiceNames(result.plagiarism || result);
@@ -585,4 +598,4 @@ async function loadShared(user, id) {
   return shared ? loadCheck(row.user_id, id) : null;
 }
 
-module.exports = { imagesBlock, refreshScreeningImages, runCheck, saveCheck, saveResult, loadCheck, loadShared, prepare, normalizeMeta, screeningSummary, reviewSheetLine, journalsLine };
+module.exports = { imagesBlock, refreshScreeningImages, runCheck, saveCheck, saveResult, loadCheck, loadShared, prepare, normalizeMeta, screeningSummary, reviewSheetLine, journalsLine, manuscriptNumber };

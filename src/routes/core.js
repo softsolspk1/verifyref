@@ -121,7 +121,8 @@ defineJob('check', runAndSaveCheck);
 
 /** Module 1 re-check: what changed since the earlier run of the same reference list */
 async function changesSince(userId, prevId, result) {
-  const prev = await loadCheck(userId, prevId);
+  // the new report is already saved: an earlier report that cannot be read just now gives no comparison, not an error
+  const prev = await loadCheck(userId, prevId).catch(() => null);
   const before = new Map((prev?.result?.references?.results || []).map(r => [r.raw.trim(), r]));
   const rows = [];
   for (const r of result.references.results) {

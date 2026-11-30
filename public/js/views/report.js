@@ -77,19 +77,19 @@ export function renderReport(el, result, { kind, tab = null } = {}) {
   const tabs = [];
   if (result.screening) tabs.push(['summary', 'Screening summary', null]);
   if (kind !== 'citations') tabs.push(['references', 'References', s.total]);
-  if (result.compliance) tabs.push(['style', 'PJPS style', result.compliance.summary.nonCompliant]);
+  if (result.compliance) tabs.push(['style', 'PJPS style', result.compliance.summary?.nonCompliant]);
   if (result.citations) tabs.push(['citations', 'Citations', result.citations.summary ? (result.citations.summary.missing + result.citations.summary.uncited) : null]);
   if (result.journals) tabs.push(['journals', 'Journals', result.journals.summary?.journals]);
   if (result.pattern) tabs.push(['pattern', 'Citation pattern', result.pattern.flags?.length]);
-  if (result.papermill && hasModule('papermill')) tabs.push(['papermill', 'Paper mill', result.papermill.signals.length]);
-  if (result.images && hasModule('images')) tabs.push(['images', 'Images', result.images.summary.findings]);
+  if (result.papermill && hasModule('papermill')) tabs.push(['papermill', 'Paper mill', result.papermill.signals?.length]);
+  if (result.images && hasModule('images')) tabs.push(['images', 'Images', result.images.summary?.findings]);
   // a section still running (provisional report) is counted '…'
   const pend = x => x?.pending;
-  if (result.plagiarism) tabs.push(['plagiarism', 'Similarity report', pend(result.plagiarism) ? '…' : result.plagiarism.error ? null : `${Math.round(result.plagiarism.summary.similarity)}%`]);
-  if (result.novelty) tabs.push(['novelty', 'Novelty & outlook', pend(result.novelty) ? '…' : result.novelty.error ? null : result.novelty.summary.score]);
-  if (result.authorIdentity) tabs.push(['authors', 'Authors (ORCID)', pend(result.authorIdentity) ? '…' : result.authorIdentity.error ? null : `${result.authorIdentity.summary.verified}/${result.authorIdentity.summary.authors}`]);
-  if (result.language) tabs.push(['language', 'PJPS Scribe', pend(result.language) ? '…' : result.language.error ? null : result.language.summary.score]);
-  if (result.researchRecords) tabs.push(['records', 'Research records', pend(result.researchRecords) ? '…' : result.researchRecords.error ? null : result.researchRecords.datasets.filter(d => d.matches.some(m => !m.missing)).length]);
+  if (result.plagiarism) tabs.push(['plagiarism', 'Similarity report', pend(result.plagiarism) ? '…' : result.plagiarism.error || !result.plagiarism.summary ? null : `${Math.round(result.plagiarism.summary.similarity)}%`]);
+  if (result.novelty) tabs.push(['novelty', 'Novelty & outlook', pend(result.novelty) ? '…' : result.novelty.error ? null : result.novelty.summary?.score]);
+  if (result.authorIdentity) tabs.push(['authors', 'Authors (ORCID)', pend(result.authorIdentity) ? '…' : result.authorIdentity.error || !result.authorIdentity.summary ? null : `${result.authorIdentity.summary.verified}/${result.authorIdentity.summary.authors}`]);
+  if (result.language) tabs.push(['language', 'PJPS Scribe', pend(result.language) ? '…' : result.language.error ? null : result.language.summary?.score]);
+  if (result.researchRecords) tabs.push(['records', 'Research records', pend(result.researchRecords) ? '…' : result.researchRecords.error ? null : (result.researchRecords.datasets || []).filter(d => (d.matches || []).some(m => !m.missing)).length]);
   if (result.reviewSheet) tabs.push(['review-sheet', 'Review sheet', result.reviewSheet.error ? null : { 'peer-review': 'peer review', resubmit: 'resubmit', reject: result.reviewSheet.scope === 'yes' ? 'not suitable' : 'outside scope' }[result.reviewSheet.outcome] || null]);
   if (id && kind !== 'citations') tabs.push(['editor', 'Editor report', null]);
 
@@ -127,9 +127,16 @@ export function renderReport(el, result, { kind, tab = null } = {}) {
   const body = $('#tab-body', el);
   const show = k => {
     $$('.tab', el).forEach(t => t.classList.toggle('active', t.dataset.tab === k));
+    try { showTab(k); } catch (e) {
+      console.error(`[report] section ${k}:`, e);
+      body.innerHTML = `<div class="alert alert-warn">This section could not be shown (${esc(e.message)}). The other sections of the report are complete — use the tabs above, or export the report.</div>`;
+    }
+  };
+  const showTab = k => {
     if (k === 'summary') summaryTab(body, result);
     else if (k === 'style') styleTab(body, result.compliance);
-    else if (k === 'papermill') import('./papermill.js').then(m => { body.innerHTML = '<div id="pm"></div>'; m.renderPaperMillResult($('#pm', body), { ...result.papermill, id: null }); });
+    else if (k === 'papermill') import('./papermill.js').then(m => { body.innerHTML = '<div id="pm"></div>'; m.renderPaperMillResult($('#pm', body), { ...result.papermill, id: null }); })
+      .catch(e => { body.innerHTML = `<div class="alert alert-warn">The paper-mill section could not be shown (${esc(e.message)}).</div>`; });
     else if (k === 'images') {
       // the full Module 5 report (findings with the image pairs, database matches, method), loaded from its saved check
       body.innerHTML = `<div class="card"><h3>Image Integrity (Module 5)</h3><p>Image risk <b>${esc(result.images.summary.level)}</b> — ${result.images.summary.findings} finding(s) in ${result.images.summary.panels} panels. Loading the image report…</p></div>`;
@@ -255,7 +262,7 @@ const TYPE_LABEL = { internet: 'Internet source', publication: 'Publication', su
 function plagiarismTab(body, pl, checkId) {
   if (pl.error) { body.innerHTML = `<div class="card"><h3>Similarity report</h3><p class="muted">${esc(pl.error)}</p></div>`; return; }
   // version 3: the interactive report (side-by-side matches, exclusions, minimum match length, own Word / PDF)
-  if ((pl.version || 0) >= 3) { import('./similarity.js').then(m => m.renderSimilarity(body, pl, { checkId })); return; }
+  if ((pl.version || 0) >= 3) { import('./similarity.js').then(m => m.renderSimilarity(body, pl, { checkId })).catch(e => { body.innerHTML = `<div class="alert alert-warn">The similarity report could not be shown (${esc(e.message)}).</div>`; }); return; }
   const s = pl.summary;
   const tone = { ok: 'low', warn: 'medium', bad: 'high' }[s.level];
   // reports saved before version 2 (no primary-source attribution or highlighted text)

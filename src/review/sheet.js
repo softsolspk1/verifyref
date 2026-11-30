@@ -390,7 +390,7 @@ async function pjpsTitles() {
  */
 async function fromScreening(result, { text, userId = null, save = true, figureCheck = null } = {}) {
   const meta = result.meta || {};
-  const sheet = await analyse(text, { filename: meta.fileName || '', figureCheck: cleanFigureCheck(figureCheck), manuscriptNo: (String(meta.manuscriptCode || '').match(/\d{4,6}/) || [])[0] || '', pjpsTitles: await pjpsTitles(), screening: result });
+  const sheet = await analyse(text, { filename: meta.fileName || '', figureCheck: cleanFigureCheck(figureCheck), manuscriptNo: String(meta.manuscriptCode || '').trim().slice(0, 40), pjpsTitles: await pjpsTitles(), screening: result });
   if (meta.title && meta.title.length > 10) sheet.title = clip(meta.title, 400);
   let id = null;
   if (save && userId) {

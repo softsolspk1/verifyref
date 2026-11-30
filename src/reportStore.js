@@ -44,7 +44,11 @@ function stub(result, key) {
  * Returns the R2 key, or null when the result stays in the database.
  */
 async function offload(checkId, result) {
-  if (!checkId || !result || !onR2()) return null;
+  if (!checkId || !result) return null;
+  // a stub (the full report could not be read from R2) is never written over the full report: that lost the report for
+  // good when an editor saved a decision, a title or a shared link while R2 did not answer
+  if (result._r2 || result._unavailable) throw Object.assign(new Error('The full report could not be read from storage just now, so nothing was changed. Try again in a moment.'), { status: 503 });
+  if (!onR2()) return null;
   const full = { ...result };
   delete full.id; delete full.issueId;
   const key = keyOf(checkId);
@@ -59,14 +63,18 @@ async function load(result) {
   if (!result || typeof result !== 'object' || !result._r2) return result || null;
   const key = result._r2;
   if (cache.has(key)) return JSON.parse(JSON.stringify(cache.get(key)));
-  try {
-    const full = JSON.parse(zlib.gunzipSync(await U.getObject(key)).toString('utf8'));
-    remember(key, full);
-    return JSON.parse(JSON.stringify(full));
-  } catch (e) {
-    // R2 unreachable: the stub still carries the summary, marked so the caller can say the full report is unavailable
-    return { ...result, _unavailable: `The full report could not be read from storage (${e.message}).` };
+  let error;
+  // a read that fails (R2 slow to answer after a cold start, a dropped connection) is tried again before giving up
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await new Promise(r => setTimeout(r, attempt * 700));
+    try {
+      const full = JSON.parse(zlib.gunzipSync(await U.getObject(key)).toString('utf8'));
+      remember(key, full);
+      return JSON.parse(JSON.stringify(full));
+    } catch (e) { error = e; }
   }
+  // R2 unreachable: the stub still carries the summary, marked so the caller can say the full report is unavailable
+  return { ...result, _unavailable: `The full report could not be read from storage (${error.message}).` };
 }
 
 /** Fill the result column of rows (in place) from R2 */

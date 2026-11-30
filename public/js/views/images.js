@@ -303,12 +303,15 @@ function shareComparisons({ panels, shards }, main, keep) {
 
 // ------------------------------------------------------------------ thumbnails
 
-function thumb(im, box, marks = [], max = 360, quality = 0.78) {
+// upscale: an enlarged view (a cloned area or an overlap close up) is drawn up to 4x, with the pixels kept sharp; it was
+// saved at its own size (a 30 px area stayed 30 px) and blurred when the page stretched it (until 30 Nov 2026)
+function thumb(im, box, marks = [], max = 360, quality = 0.78, { upscale = false } = {}) {
   const b = box || { x: 0, y: 0, w: im.canvas.width, h: im.canvas.height };
-  const k = Math.min(1, max / Math.max(b.w, b.h));
+  const k = Math.min(upscale ? 4 : 1, max / Math.max(b.w, b.h));
   const c = document.createElement('canvas');
   c.width = Math.max(1, Math.round(b.w * k)); c.height = Math.max(1, Math.round(b.h * k));
   const ctx = c.getContext('2d');
+  if (k >= 1.5) ctx.imageSmoothingEnabled = false;
   ctx.drawImage(im.canvas, b.x, b.y, b.w, b.h, 0, 0, c.width, c.height);
   const colors = ['#ff1f5a', '#00b3ff'];
   marks.forEach((m, i) => {
@@ -400,11 +403,11 @@ function buildPayload(images, analysis, skipped, meta) {
         const e = enhanced(imA, A.box);
         Object.assign(out, { enhA: e.src, enhAW: e.w, enhAH: e.h });
         budget -= e.src.length;
-        if (f.a.box && f.a.box.w * f.a.box.h < 0.8 * A.box.w * A.box.h) { const z = thumb(imA, around(f.a.box, imA), [], 240); Object.assign(out, { zoomA: z.src, zoomAW: z.w, zoomAH: z.h }); budget -= z.src.length; }
+        if (f.a.box && f.a.box.w * f.a.box.h < 0.8 * A.box.w * A.box.h) { const z = thumb(imA, around(f.a.box, imA), [], 240, 0.85, { upscale: true }); Object.assign(out, { zoomA: z.src, zoomAW: z.w, zoomAH: z.h }); budget -= z.src.length; }
       }
       // cloned area / overlapping part: the original area and its copy enlarged side by side
       if ((f.kind === 'clone' || f.kind === 'partial') && f.a.box && f.b.box && budget > 300_000) {
-        const za = thumb(imA, around(f.a.box, imA), [], 240), zb = thumb(imB, around(f.b.box, imB), [], 240);
+        const za = thumb(imA, around(f.a.box, imA), [], 240, 0.85, { upscale: true }), zb = thumb(imB, around(f.b.box, imB), [], 240, 0.85, { upscale: true });
         Object.assign(out, { zoomA: za.src, zoomAW: za.w, zoomAH: za.h, zoomB: zb.src, zoomBW: zb.w, zoomBH: zb.h });
         budget -= za.src.length + zb.src.length;
       }
@@ -589,6 +592,13 @@ export function renderImagesResult(el, result, { live = null } = {}) {
     $$('.finding', body).forEach(card => {
       const f = result.findings.find(x => x.id === card.dataset.id);
       const openIt = () => {
+        // a saved report: the finding's own pictures (the original area and its copy enlarged, else the 360 px panels);
+        // the 150 px panel thumbnails showed a cloned area as the same small whole panel on both sides
+        const saved = !live && (f.zoomA && f.zoomB ? [f.zoomA, f.zoomB] : f.thumbA ? [f.thumbA, f.thumbB || f.thumbA] : null);
+        if (saved) {
+          const one = single(f) && f.kind !== 'clone' && !f.zoomB;
+          return openViewer({ title: `${KIND[f.kind]} — ${f.a.label}${!single(f) ? ' ↔ ' + f.b.label : ''}`, a: { src: saved[0], box: null, label: f.kind === 'clone' ? `${f.a.label} — original area` : f.a.label }, b: one ? null : { src: saved[1], box: null, label: f.kind === 'clone' ? `${f.b.label} — cloned copy` : f.b.label }, transform: f.transform });
+        }
         const A = srcOf(f.a.panel), B = srcOf(f.b.panel);
         if (!A.src) return toast('No image available for this finding', 'error');
         const pa = panelById.get(f.a.panel), pb = panelById.get(f.b.panel);

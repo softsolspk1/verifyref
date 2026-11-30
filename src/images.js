@@ -170,6 +170,10 @@ async function rereviewImageReport(saved) {
   return r;
 }
 
+// an area or a transformation sent by the browser, as numbers only (a malformed one stopped its finding being shown)
+const boxOf = b => (b && ['x', 'y', 'w', 'h'].every(k => Number.isFinite(Number(b[k]))) ? { x: Math.round(b.x), y: Math.round(b.y), w: Math.max(1, Math.round(b.w)), h: Math.max(1, Math.round(b.h)) } : null);
+const transformOf = t => (t && typeof t === 'object' ? { rotation: Number.isFinite(Number(t.rotation)) ? Number(t.rotation) : 0, flip: !!t.flip, scale: Number.isFinite(Number(t.scale)) && Number(t.scale) > 0 ? Number(t.scale) : 1 } : null);
+
 async function saveImageCheck(userId, input, { save = true } = {}) {
   const meta = { title: String(input.meta?.title || '').slice(0, 300), manuscriptCode: String(input.meta?.manuscriptCode || '').slice(0, 60), filename: String(input.meta?.filename || '').slice(0, 200), panelsAdjusted: Math.max(0, Number(input.meta?.panelsAdjusted) | 0) };
   const panels = (input.panels || []).slice(0, 400).map(p => ({
@@ -180,8 +184,8 @@ async function saveImageCheck(userId, input, { save = true } = {}) {
   // the review below drops figure-section repeats before the limit of 80 applies, so repeats cannot push real findings out
   const rawFindings = (input.findings || []).slice(0, 400).map((f, i) => ({
     id: String(f.id || `f${i + 1}`), kind: KINDS.includes(f.kind) ? f.kind : 'duplicate', category: CATEGORIES.includes(f.category) ? f.category : 'duplication', details: (Array.isArray(f.details) ? f.details : []).slice(0, 8).map(d => String(d).slice(0, 300)), level: f.level === 'high' ? 'high' : 'medium', description: String(f.description || '').slice(0, 400),
-    a: { panel: String(f.a?.panel), label: String(f.a?.label || '').slice(0, 120), box: f.a?.box || null }, b: { panel: String(f.b?.panel), label: String(f.b?.label || '').slice(0, 120), box: f.b?.box || null },
-    transform: f.transform || null, score: Number(f.score) || 0,
+    a: { panel: String(f.a?.panel), label: String(f.a?.label || '').slice(0, 120), box: boxOf(f.a?.box) }, b: { panel: String(f.b?.panel), label: String(f.b?.label || '').slice(0, 120), box: boxOf(f.b?.box) },
+    transform: transformOf(f.transform), score: Number(f.score) || 0,
     verification: f.verification && typeof f.verification === 'object' ? Object.fromEntries(['picture', 'noise', 'region', 'margin'].filter(k => Number.isFinite(f.verification[k])).map(k => [k, Math.round(f.verification[k] * 100) / 100])) : null,
     thumbA: cap(f.thumbA, 160000), thumbB: cap(f.thumbB, 160000), thumbAW: f.thumbAW | 0, thumbAH: f.thumbAH | 0, thumbBW: f.thumbBW | 0, thumbBH: f.thumbBH | 0,
     // enlarged original area and copy (cloned area, overlapping part)

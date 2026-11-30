@@ -1748,9 +1748,12 @@ export function findIssues(panels, progress = () => {}, { shard = 0, shards = 1 
           continue;
         }
       }
+      // size changes in the figure's own pixels: the keypoint and crop checks measure on the analysis copies, which are
+      // reduced by different amounts (a 2x crop was described as "resized x2.48" until 30 Nov 2026)
+      const own = t => (t && Number.isFinite(t.scale) ? { ...t, scale: t.scale * A.scale / B.scale } : t);
       const chart = chartPair(A, B);
       if (chart) {
-        const { part, pv } = chart;
+        const { pv } = chart, part = { ...chart.part, transform: own(chart.part.transform) };
         add({ kind: 'partial', code: 'chart', level: 'medium', verification: { region: Math.round(pv.picture * 100) / 100, noise: Math.round(pv.noise * 100) / 100 }, a: { panel: A.id, box: toImage(A, part.regionA) }, b: { panel: B.id, box: toImage(B, part.regionB) }, transform: part.transform, score: part.inliers,
           description: `The same chart content in both panels (${part.inliers} matching points, ${part.coverage}% of the panel; ${describeTransform(part.transform)}; matched areas ${Math.round(pv.picture * 100)}% similar, fine detail ${pv.noise.toFixed(2)}). Plots of different samples do not share their dots or marks: check that one chart is not shown for two experiments${channels ? CHANNEL_NOTE : ''}` });
         continue;
@@ -1761,7 +1764,7 @@ export function findIssues(panels, progress = () => {}, { shard = 0, shards = 1 
           description: `${reg.kind === 'duplicate' ? 'The same image appears twice' : 'Overlapping image content'} (pixel match ${reg.correlation}, noise pattern ${reg.noise}; ${describeTransform(reg.transform)})${channels ? CHANNEL_NOTE : ''}` });
         continue;
       }
-      const part = pairPartial(A, B);
+      const part0 = pairPartial(A, B), part = part0 && { ...part0, transform: own(part0.transform) };
       // the matched areas must be at least 80 % similar pixel by pixel, in whatever orientation, and share their noise:
       // shared labels, scale bars, instrument overlays or images of the same kind match as keypoints only
       const pv = part ? verifyMapped(A, B, part.ptsA, part.ptsB, part.regionA) : null;
@@ -1772,7 +1775,7 @@ export function findIssues(panels, progress = () => {}, { shard = 0, shards = 1 
         continue;
       }
       // one panel a crop of the other, where the keypoints found no common position
-      const crop = pairContained(A, B);
+      const crop0 = pairContained(A, B), crop = crop0 && { ...crop0, transform: own(crop0.transform) };
       if (crop && whiteEnough(A, B, crop.verification.picture, crop.verification.noise)) {
         const cv = crop.verification;
         add({ kind: 'partial', code: 'crop', level: cv.picture >= 0.9 && cv.noise >= 0.5 && !channels ? 'high' : 'medium', verification: { region: Math.round(cv.picture * 100) / 100, noise: Math.round(cv.noise * 100) / 100 }, a: { panel: A.id, box: toImage(A, crop.regionA) }, b: { panel: B.id, box: toImage(B, crop.regionB) }, transform: crop.transform, score: crop.correlation,
@@ -1782,9 +1785,12 @@ export function findIssues(panels, progress = () => {}, { shard = 0, shards = 1 
       // one panel a close-up of part of the other (another magnification, or an enlarged crop)
       const zoom = pairZoom(A, B);
       if (zoom) {
-        const wideA = zoom.wide === A, z = Math.round(zoom.zoom * 10) / 10;
+        // the magnification in the figure's own pixels: zoom.zoom is measured on the analysis copies, which are reduced by
+        // different amounts (a 1.5x close-up of a larger panel was reported as 1.9x until 30 Nov 2026)
+        const real = zoom.zoom * zoom.wide.scale / zoom.close.scale;
+        const wideA = zoom.wide === A, z = Math.round(real * 10) / 10;
         const regionWide = toImage(zoom.wide, zoom.region), wholeClose = zoom.close.box;
-        add({ kind: 'partial', code: 'zoom', level: zoom.c >= ZOOM_RULE.strongC && zoom.margin >= ZOOM_RULE.strongMargin && !channels ? 'high' : 'medium', verification: { region: Math.round(zoom.c * 100) / 100, margin: Math.round(zoom.margin * 100) / 100 }, a: { panel: A.id, box: wideA ? regionWide : wholeClose }, b: { panel: B.id, box: wideA ? wholeClose : regionWide }, transform: { rotation: 0, flip: false, scale: wideA ? zoom.zoom : 1 / zoom.zoom }, score: zoom.inliers,
+        add({ kind: 'partial', code: 'zoom', level: zoom.c >= ZOOM_RULE.strongC && zoom.margin >= ZOOM_RULE.strongMargin && !channels ? 'high' : 'medium', verification: { region: Math.round(zoom.c * 100) / 100, margin: Math.round(zoom.margin * 100) / 100 }, a: { panel: A.id, box: wideA ? regionWide : wholeClose }, b: { panel: B.id, box: wideA ? wholeClose : regionWide }, transform: { rotation: 0, flip: false, scale: wideA ? real : 1 / real }, score: zoom.inliers,
           description: `One panel looks like a ${z}x close-up of part of the other: the same field at another magnification, or an enlarged crop (${Math.round(zoom.c * 100)}% similar once the close-up is reduced to the size of that area, ${Math.round(zoom.margin * 100)} points better than anywhere else in the panel)${channels ? CHANNEL_NOTE : ''}. Check that the legend presents it as a close-up of the same sample, with the right magnification` });
       }
     }

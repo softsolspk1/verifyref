@@ -37,8 +37,9 @@ function baseUrl() {
 let refusedUntil = 0;
 const refused = () => refusedUntil > Date.now();
 const refuse = why => { refusedUntil = Date.now() + 86400000; console.warn(`External similarity service left out for 24 h: ${why}`); };
-// the text comparison needs COPYLEAKS_TEXT=on as well: without it the credits are spent by Module 5's figures only
-const enabled = () => !!(cfg.COPYLEAKS_TEXT && cfg.COPYLEAKS_EMAIL && cfg.COPYLEAKS_API_KEY && baseUrl() && !cfg.DESKTOP) && !refused();
+// PJPS decision (30 Nov 2026): the service's credits are spent by Module 5's figures only. The Similarity Report never
+// sends text to it - fixed in the code, no setting turns it on - so it is never started, whatever the editor asks
+const enabled = () => false;
 
 const sign = scanId => crypto.createHmac('sha256', `${cfg.COPYLEAKS_API_KEY}|callbacks`).update(String(scanId)).digest('hex').slice(0, 32);
 function verify(scanId, t) {

@@ -10,7 +10,6 @@ const {
 
 const FONT = 'Calibri';
 const NAVY = '1F3864';
-const GREY = 'F2F2F2';
 const PAGE_W = 11906, MARGIN = 1134, CONTENT = PAGE_W - 2 * MARGIN; // A4, 2 cm margins
 const TONE = { ok: 'E2EFDA', warn: 'FFF2CC', bad: 'FCE4D6', na: 'EDEDED' };
 
@@ -19,7 +18,6 @@ const p = (text, o = {}) => new Paragraph({ spacing: { after: o.after ?? 120, li
 const h1 = t => new Paragraph({ heading: HeadingLevel.HEADING_1, spacing: { before: 240, after: 140 }, children: [new TextRun({ text: t, font: FONT, size: 30, bold: true, color: NAVY })] });
 const h2 = t => new Paragraph({ heading: HeadingLevel.HEADING_2, spacing: { before: 200, after: 100 }, children: [new TextRun({ text: t, font: FONT, size: 25, bold: true, color: NAVY })] });
 const bullet = (text, level = 0) => new Paragraph({ numbering: { reference: 'bullets', level }, spacing: { after: 60, line: 264 }, children: Array.isArray(text) ? text : [run(text)] });
-const rich = parts => parts.map(x => (typeof x === 'string' ? run(x) : run(x[0], x[1])));
 
 const border = { style: BorderStyle.SINGLE, size: 4, color: 'BFBFBF' };
 const borders = { top: border, bottom: border, left: border, right: border };

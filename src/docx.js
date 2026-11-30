@@ -186,10 +186,16 @@ function referenceQualityBlocks(rq) {
 
 function referenceReportBlocks(result) {
   const s = result.references.summary;
+  const meta = result.meta || {};
+  const date = result.createdAt && !isNaN(new Date(result.createdAt)) ? new Date(result.createdAt).toISOString().slice(0, 10) : null;
   return [
     { h1: 'Reference Check Report' },
-    { kv: [['Manuscript', result.meta?.title || '—'], ['References', String(s.total)], ['Verified', String(s.verified)], ['Miscited', String(s.miscited)], ['Unverified', String(s.unverified)], ['Suspicious', String(s.suspicious)], ['Retracted', String(s.retracted)]] },
+    { kv: [['Manuscript', `${meta.manuscriptCode ? `${meta.manuscriptCode} — ` : ''}${meta.title || '—'}`], ...(meta.manuscriptCode ? [['Version', String(meta.version || 1)]] : []), ...(date ? [['Date', date]] : []),
+      ['References', String(s.total || 0)], ['Verified', String(s.verified || 0)], ['Miscited', String(s.miscited || 0)], ['Unverified', String(s.unverified || 0)], ['Suspicious', String(s.suspicious || 0)], ['Retracted', String(s.retracted || 0)], ...(s.pending ? [['Pending (checked when online)', String(s.pending)]] : [])] },
+    ...(result.truncated ? [{ p: `Only the first ${result.references.results.length} of ${result.totalFound} references were checked.`, bold: true, color: '8A5300' }] : []),
+    ...(result.indicators?.flags?.length ? [{ bullets: result.indicators.flags.map(f => f.message) }] : []),
     ...referenceQualityBlocks(result.indicators?.referenceQuality),
+    ...journalsBlocks(result.journals).map(b => (b.h3 ? { h2: 'Cited journals' } : b)),
     { h2: 'Every reference' },
     { table: { headers: ['#', 'Status', 'Confidence', 'Reference', 'Finding', 'Suggested correction'], rows: result.references.results.map(r => [String(r.index), r.statusLabel, String(r.confidence), r.raw, [r.reason, ...r.issues.filter(i => i.severity !== 'info').map(i => i.message)].filter((v, i, a) => a.indexOf(v) === i).join('; '), r.suggestion || '']) } }
   ];
@@ -646,6 +652,7 @@ function screeningScorecard(r) {
   const rows = [
     ...(sc.lines.published ? [{ module: 'Published version', result: sc.lines.published, level: 'bad' }] : []),
     { module: '1. Bibliography (references)', result: sc.lines.bibliography || `${s.verified} verified of ${s.total}`, level: s.suspicious >= 3 || s.retracted ? 'bad' : s.suspicious || s.miscited >= 5 || s.unverified >= Math.max(5, s.total * 0.2) ? 'warn' : 'ok' },
+    ...(r.journals || r.noReferenceList ? [{ module: '1. Cited journals', result: sc.lines.journals || require('./pipeline').journalsLine(r), level: !r.journals?.summary?.journals ? 'na' : r.journals.summary.highRisk ? 'bad' : r.journals.summary.caution ? 'warn' : 'ok' }] : []),
     { module: '2. Reference style (PJPS)', result: sc.lines.style || 'not checked', level: !cp ? 'na' : cp.score >= 80 ? 'ok' : cp.score >= 60 ? 'warn' : 'bad' },
     { module: '3. In-text citations', result: sc.lines.citations || 'not checked', level: !c ? 'na' : c.missing >= 3 || c.uncited >= 5 ? 'bad' : c.missing || c.uncited || c.yearMismatch ? 'warn' : 'ok' },
     ...(sc.lines.selfPjps ? [{ module: '3. Self-citation & PJPS citations', result: sc.lines.selfPjps, level: selfPjpsLevel(r.pattern) }] : []),
@@ -859,10 +866,12 @@ function screeningBlocks(r, version = 'editor') {
   } else {
     blocks.push({ p: `Before peer review your manuscript was checked: references against international scholarly databases, the journal's reference style, and in-text citations against the reference list. Please correct the items below and resubmit with a point-by-point response.` });
   }
-  blocks.push({ h2: '1. References' }, { kv: [['Checked', String(s.total)], ['Verified', String(s.verified)], ['Wrong details', String(s.miscited)], ['Not found in any database', String(s.suspicious)], ['Retracted', String(s.retracted)]] });
+  // every status counted, so the parts add up to the number checked (as on the front page)
+  blocks.push({ h2: '1. References' }, { kv: [['Checked', String(s.total || 0)], ['Verified', String(s.verified || 0)], ['Wrong details', String(s.miscited || 0)], ['Not confirmed (found only in part)', String(s.unverified || 0)], ['Not found in any database', String(s.suspicious || 0)], ['Retracted', String(s.retracted || 0)], ...(s.pending ? [['Pending (checked when online)', String(s.pending)]] : [])] });
   if (problemRefs.length) blocks.push({ table: { headers: ['#', 'Reference', 'Problem', 'Suggested correction'], rows: problemRefs.map(x => [String(x.index), x.raw, `${x.statusLabel}: ${x.reason}`, x.suggestion || '']) } });
   if (r.indicators?.flags?.length) blocks.push({ bullets: r.indicators.flags.map(f => f.message) });
   blocks.push(...referenceQualityBlocks(r.indicators?.referenceQuality).map(b => (b.h2 ? { h3: b.h2 } : b.h3 ? { p: b.h3, bold: true } : b)));
+  if (version === 'editor' && r.journals) blocks.push(...journalsBlocks(r.journals));
   if (r.compliance) blocks.push(...complianceBlocks(r.compliance).map(b => (b.h2 ? { h2: '2. Reference style (PJPS)' } : b)));
   blocks.push({ h2: '3. In-text citations' });
   if (c) {
@@ -886,12 +895,44 @@ function screeningBlocks(r, version = 'editor') {
     if (r.novelty) blocks.push(...noveltyBlocks(r.novelty));
     if (r.authorIdentity) blocks.push(...authorIdentityBlocks(r.authorIdentity));
     if (r.reviewSheet) blocks.push(...reviewSheetBlocks(r.reviewSheet));
+    if (r.researchRecords) blocks.push(...researchRecordsBlocks(r.researchRecords));
   }
   return blocks;
 }
 
+/** Module 1 Journal Check: each cited journal, its indexing and the predatory / hijacked lists (Full Screening, editor version) */
+function journalsBlocks(j) {
+  const s = j?.summary;
+  if (!s) return [];
+  const blocks = [{ h3: 'Cited journals' }, { kv: [['Cited journals', String(s.journals)], ['High-risk', `${s.highRisk}${s.refsInHighRisk ? ` (${s.refsInHighRisk} reference(s))` : ''}`], ['Caution', String(s.caution)],
+    ['Indexed', `Scopus ${s.scopus}, Web of Science ${s.wos}, MEDLINE ${s.medline}`]] }];
+  const verdict = { 'high-risk': 'High risk', caution: 'Caution', ok: 'OK' };
+  if ((j.journals || []).length) blocks.push({ table: { headers: ['Journal', 'References', 'Indexing', 'Quartile', 'Verdict', 'Flags'], rows: j.journals.map(x => {
+    const ix = x.indexing || {};
+    return [`${x.title || x.citedName || '—'}${x.citedName && x.title && x.citedName !== x.title ? ` (cited as “${x.citedName}”)` : ''}${(x.issns || []).length ? ` · ${x.issns.join(', ')}` : ''}`,
+      (x.refs || []).map(n => `[${n}]`).join(' '), (x.indexed || []).join(', ') || 'Not found in major indexes',
+      [ix.scopus?.quartile ? `SJR ${ix.scopus.quartile}` : '', ix.wos?.jcrQuartile ? `JCR ${ix.wos.jcrQuartile}` : ''].filter(Boolean).join(', ') || '—',
+      verdict[x.verdict] || 'Unknown', (x.flags || []).map(f => f.message).join('; ') || (x.error ? `not checked: ${x.error}` : '—')];
+  }) } });
+  return blocks;
+}
+
+/** Section 11: the research-record datasets (theses, preprints, trials, patents, grants ...) searched for the title and identifiers */
+function researchRecordsBlocks(rr) {
+  const blocks = [{ h2: '11. Research-record datasets' }];
+  if (!rr || rr.error) return [...blocks, { p: rr?.error || 'Not checked.' }];
+  blocks.push({ callout: { level: rr.level || 'na', title: rr.summary || '', text: `The title and the identifiers written in the text were searched in ${(rr.datasets || []).length || rr.searched || 0} datasets${rr.online ? ', stored and live at the sources' : ' (stored records only: offline)'}. A registered trial or a funded grant with the same title is expected.` } });
+  if (rr.flags?.length) blocks.push({ p: 'To check', bold: true }, { bullets: rr.flags.map(f => f.text) });
+  const rows = (rr.datasets || []).flatMap(d => (d.matches || []).map(m => (m.missing
+    ? [d.label, `not found: ${m.note || ''}`, '', '', '']
+    : [d.label, `${m.title || ''}${m.authors ? ` - ${m.authors}` : ''}`, m.identifier || m.record_id || '', String(m.year || ''), m.basis === 'identifier' ? 'same identifier' : `title ${Math.round((m.score || 0) * 100)}%`])));
+  blocks.push(rows.length ? { table: { headers: ['Dataset', 'Record', 'Identifier', 'Year', 'Match'], rows } } : { p: 'No dataset holds a record with this title or these identifiers.' });
+  if ((rr.datasets || []).length) blocks.push({ p: `Datasets searched: ${rr.datasets.map(d => d.label).join(' · ')}`, italics: true });
+  return blocks;
+}
+
 module.exports = {
-  complianceBlocks, citationsBlocks, papermillBlocks, papermillCoverage, imagesBlocks, screeningBlocks, plagiarismBlocks, similarityReportBlocks, noveltyBlocks, authorIdentityBlocks, languageBlocks, reviewSheetBlocks,
+  complianceBlocks, citationsBlocks, journalsBlocks, researchRecordsBlocks, papermillBlocks, papermillCoverage, imagesBlocks, screeningBlocks, plagiarismBlocks, similarityReportBlocks, noveltyBlocks, authorIdentityBlocks, languageBlocks, reviewSheetBlocks,
   buildDocx, decisionSummaryBlocks, referenceQualityBlocks, letterBlocks, issueReportBlocks, reviewersBlocks, referenceReportBlocks, revisionBlocks,
   verifyBlocks, evidenceBlocks, assistantBlocks, journalFinderBlocks, conferenceBlocks, restyleBlocks, formatBlocks, authorBlocks
 };

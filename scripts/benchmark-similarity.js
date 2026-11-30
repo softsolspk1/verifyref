@@ -40,8 +40,6 @@ const ORIGINAL = [
   'We conclude that a guar and silicone matrix is a practical vehicle for zyxomirol, although the goat skin model may overstate permeation compared with the thicker skin of cattle, which we intend to examine in a follow-up study at the Larkana veterinary campus.'
 ];
 const words = t => String(t).trim().split(/\s+/).length;
-let seed = 7;
-const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
 
 async function match(prep, text) {
   return EXACT ? P.overlap(prep, text) : P.match(prep, text);

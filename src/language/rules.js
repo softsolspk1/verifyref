@@ -66,7 +66,7 @@ const correctness = [
   regexRule('a-an', 'correctness', 'Article', /\b(a|an|A|An)\s+([A-Za-z][\w-]*)/g, (m, p) => {
     const art = m[1].toLowerCase(), w = m[2];
     // a figure panel ("(A and C) Examples of", "A, B and C show") is a letter, not the article
-    if (m[1] === 'A' && (/[(\[]\s*$/.test(p.slice(Math.max(0, m.index - 2), m.index)) || /^(?:and|or|to)$/.test(w) && /^\s+[A-Z]\b/.test(p.slice(m.index + m[0].length)))) return null;
+    if (m[1] === 'A' && (/[([]\s*$/.test(p.slice(Math.max(0, m.index - 2), m.index)) || /^(?:and|or|to)$/.test(w) && /^\s+[A-Z]\b/.test(p.slice(m.index + m[0].length)))) return null;
     if (/^[A-Z]{2,}/.test(w)) {
       const needAn = ACRONYM_AN.test(w);
       if (needAn && art === 'a') return { end: m.index + m[1].length, message: `Use "an" before "${w}": it is read letter by letter and starts with a vowel sound.`, replacements: [keepCase(m[1], 'an')] };

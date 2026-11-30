@@ -738,7 +738,7 @@ function typoList() {
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const firstAlt = s => String(s).split('|')[0].replace(/\\(.)/g, '$1');
 /** The words of a phrase as the in-house matcher sees them: letters, digits and the signs inside terms */
-const tokens = s => s.match(/[A-Za-z0-9µ°º±²³+\/'’-]+|[^\sA-Za-z0-9µ°º±²³+\/'’-]/g) || [];
+const tokens = s => s.match(/[A-Za-z0-9µ°º±²³+/'’-]+|[^\sA-Za-z0-9µ°º±²³+/'’-]/g) || [];
 
 let compiled = null;
 /** [{ id, rule, category, title, find, to, before, after, cs, message, example: { bad, good, offset } }] */

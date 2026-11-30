@@ -265,7 +265,7 @@ const HAND_TYPOS = {
   accomodation: 'accommodation', aquire: 'acquire', aquired: 'acquired', adress: 'address', adressed: 'addressed', apparant: 'apparent', concensus: 'consensus',
   critisism: 'criticism', excercise: 'exercise', excercises: 'exercises', foward: 'forward', grammer: 'grammar', harrass: 'harass', immediatly: 'immediately', interupt: 'interrupt',
   mantain: 'maintain', mantained: 'maintained', maintainance: 'maintenance', nieghbour: 'neighbour', occassionally: 'occasionally', paralell: 'parallel', parralel: 'parallel',
-  perfomance: 'performance', perfomed: 'performed', posible: 'possible', prefered: 'preferred', presense: 'presence', responsibilty: 'responsibility',
+  perfomance: 'performance', perfomed: 'performed', posible: 'possible', presense: 'presence', responsibilty: 'responsibility',
   succesive: 'successive', suprise: 'surprise', tendancy: 'tendency', therefor: 'therefore', thershold: 'threshold', threshhold: 'threshold', usefull: 'useful', vaccum: 'vacuum', withold: 'withhold'
 };
 // with the slips found in published papers and drug names in another language's form (scripts/build-scribe-rules.js)

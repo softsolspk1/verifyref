@@ -9,10 +9,10 @@ const assert = require('assert');
 const http = require('../src/http');
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-let wikiAsked = 0, litAsked = 0;
+let wikiAsked = 0;
 // Europe PMC is slow and finds nothing; Wikipedia finds nothing either but is counted
 http.getJson = async url => {
-  if (/europepmc/.test(url)) { litAsked++; await sleep(500); return { ok: true, status: 200, data: { hitCount: 0, resultList: { result: [] } } }; }
+  if (/europepmc/.test(url)) { await sleep(500); return { ok: true, status: 200, data: { hitCount: 0, resultList: { result: [] } } }; }
   if (/wikipedia/.test(url)) { wikiAsked++; return { ok: true, status: 200, data: { query: { search: [], searchinfo: { totalhits: 0 } } } }; }
   return { ok: false, status: 404 };
 };
@@ -34,7 +34,7 @@ const body = require('fs').readFileSync(require('path').join(__dirname, '..', 'd
   console.log(`  ok - last run: literature ${c.passagesSearched} of ${c.passages} passages, then Wikipedia ${c.wikiSearches} passages in the time kept`);
 
   // a run that hands over to the next keeps the whole time for the literature search, as before
-  litAsked = 0; wikiAsked = 0;
+  wikiAsked = 0;
   const h = await checkPlagiarism({ body, deadline: Date.now() + 1500, canResume: true });
   assert.ok(h.unfinished, 'hands over to the next run');
   assert.strictEqual(wikiAsked, 0, 'no Wikipedia search before the literature search is complete');

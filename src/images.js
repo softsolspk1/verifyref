@@ -224,7 +224,6 @@ async function saveImageCheck(userId, input, { save = true } = {}) {
   earlier = earlier.filter(e => !isOwn(e));
   earlierCharts = earlierCharts.filter(e => !isOwn(e));
   const { byLevel, level } = imageLevel(findings, earlier, earlierCharts, refs.matches, refs.charts);
-  const refCount = refs.matches.length + refs.charts.length;
   const result = {
     kind: 'images', module: 5, meta, createdAt: new Date().toISOString(),
     summary: {

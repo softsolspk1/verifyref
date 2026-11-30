@@ -131,7 +131,7 @@ const CATEGORY = {
  *  and so does a hyphen that does not join two words ("mean+/-SD" is mean + / - SD on the server) */
 const ltTokens = s => {
   const out = [];
-  for (const m of s.matchAll(/'s\b|’s\b|[.\/+(),;:±'’]|[^\s.\/+(),;:±'’]+/g)) {
+  for (const m of s.matchAll(/'s\b|’s\b|[./+(),;:±'’]|[^\s./+(),;:±'’]+/g)) {
     const space = m.index > 0 && /\s/.test(s[m.index - 1]);
     const lead = m[0].match(/^-+(?=[^-])/);
     if (!lead) { out.push({ t: m[0], space }); continue; }

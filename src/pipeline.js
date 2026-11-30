@@ -74,6 +74,10 @@ async function runCheck(input, update, ctx = {}) {
   const meta = normalizeMeta(input.meta);
   update('Reading the reference list', 2);
   const { body, refs, truncated, totalFound, noList } = prepare({ ...input, kind });
+  // no title typed (pasted text, or none read from the file): the title page of the text, else the file name, so the
+  // report, its Word / PDF and My Activity are headed by the manuscript's title
+  if (!meta.title && String(body || '').split(/\s+/).length >= 300) meta.title = (P.extractManuscriptMeta(body).title || '').slice(0, 300);
+  if (!meta.title && meta.fileName) meta.title = meta.fileName.replace(/\.[^.]{1,5}$/, '');
   // a Full Screening without a reference list still reviews the text (similarity, paper mill, images, authors)
   const textOnly = !refs.length && kind === 'manuscript' && String(body || '').split(/\s+/).length >= 300;
   if (!refs.length && !textOnly) throw new Error('No references were found. Paste the reference list, or upload the full manuscript (Word or PDF) - the list is found with or without a "References" heading.');
@@ -239,6 +243,13 @@ function sheetReasons(rs, published) {
  */
 function markPublishedOnPjps(result) {
   const { titleSimilarity } = require('./text');
+  // marked before (a report brought up to date with its re-reviewed image report): marked again from scratch, keeping the
+  // earlier screenings of this same manuscript it named (their duplicate signal was replaced by it), so the signal is not
+  // listed twice
+  const before = (result.papermill?.signals || []).find(sg => sg.code === 'published-pjps');
+  const earlierRuns = (before?.evidence || []).filter(e => /earlier screening\(s\) of this same manuscript/.test(e.text || ''));
+  if (before) result.papermill.signals = result.papermill.signals.filter(sg => sg !== before);
+  delete result.publishedOnPjps;
   const title = result.meta?.title || '';
   const num = (String(result.meta?.manuscriptCode || '').match(/\d{4,6}/) || [])[0];
   const clean = t => String(t || '').replace(/\s+/g, ' ').trim();
@@ -246,7 +257,17 @@ function markPublishedOnPjps(result) {
   const pjps = x => /pjps\.pk/i.test(x.url || '') || /^10\.36721\/PJPS/i.test(String(x.doi || '')) || /PJPS/.test(x.source || '');
   const text = (result.plagiarism?.publishedOnPjps || [])[0] || null;
   const figs = (result.images?.references || []).filter(m => pjps(m) && same(m));
-  if (!text && !figs.length) return;
+  if (!text && !figs.length) {
+    // no longer found: the assessment and the query letter without the published version
+    if (before) {
+      const A = require('./papermill/assessment');
+      const pm = result.papermill;
+      pm.risk = require('./papermill').riskLevel(pm.signals);
+      pm.assessment = A.assess(pm);
+      pm.assessment.letter = A.queryLetter(pm, pm.assessment);
+    }
+    return;
+  }
   const any = text || figs[0];
   const doi = any.doi || figs.find(m => m.doi)?.doi || null;
   // Article in Press, or the issue it appeared in (from the repository copy's journal line, src/imageRefs.js pjpsText)
@@ -257,7 +278,8 @@ function markPublishedOnPjps(result) {
   const evidence = [
     { text: `Published version: “${pv.title}”, Pakistan Journal of Pharmaceutical Sciences${doi ? `, DOI ${doi}` : ''} (${where})`, link: pv.url },
     ...(pv.percent != null ? [{ text: `Similarity report: ${pv.percent}% of the manuscript's words are in this published version (full text compared word for word)` }] : []),
-    ...(figs.length ? [{ text: `Module 5: ${figs.length} figure panel(s) of the manuscript are the same figures as in the published version (${[...new Set(figs.map(m => m.figure).filter(Boolean))].slice(0, 8).join(', ')})` }] : [])
+    ...(figs.length ? [{ text: `Module 5: ${figs.length} figure panel(s) of the manuscript are the same figures as in the published version (${[...new Set(figs.map(m => m.figure).filter(Boolean))].slice(0, 8).join(', ')})` }] : []),
+    ...earlierRuns
   ];
   const pm = result.papermill;
   if (pm?.signals) {
@@ -374,7 +396,13 @@ function refreshScreeningImages(result, imageReport, checkId) {
     const PM = require('./papermill');
     const sig = PM.imagesSignal({ findings: imageReport.summary.byLevel || {}, categories: imageReport.summary.byCategory || {} });
     r.papermill.signals = r.papermill.signals.filter(s => s.code !== 'images').concat(sig ? [sig] : []);
-    r.papermill.risk = PM.riskLevel(r.papermill.signals);
+    // the published-version signal (weight 0) is not counted; markPublishedOnPjps below adds it again when it still holds
+    r.papermill.risk = PM.riskLevel(r.papermill.signals.filter(s => s.code !== 'published-pjps'));
+    // the written assessment and the query letter follow the new image signal (they kept the earlier one)
+    const A = require('./papermill/assessment');
+    const rest = { ...r.papermill, signals: r.papermill.signals.filter(s => s.code !== 'published-pjps') };
+    r.papermill.assessment = A.assess(rest);
+    r.papermill.assessment.letter = A.queryLetter(rest, r.papermill.assessment);
   }
   markPublishedOnPjps(r);
   r.screening = screeningSummary(r);
@@ -428,6 +456,7 @@ function screeningSummary(r) {
     lines: {
       // every status counted, so the parts add up to the total (unverified and pending were left out until 29 Nov 2026)
       bibliography: r.noReferenceList ? 'No reference list found in the document - not checked' : `${s.verified} verified, ${s.miscited} miscited, ${s.unverified || 0} unverified, ${s.suspicious} suspicious, ${s.retracted} retracted${s.pending ? `, ${s.pending} pending` : ''} (of ${s.total})`,
+      journals: journalsLine(r),
       style: r.noReferenceList ? 'not checked (no reference list)' : cp ? `${cp.score}% PJPS compliant (${cp.nonCompliant} reference(s) to fix${cp.inTextIssues ? `, ${cp.inTextIssues} in-text problem(s)` : ''})` : 'not checked',
       selfPjps: selfPjpsLine(r),
       citations: c ? `${c.missing} missing, ${c.uncited} uncited, ${(c.yearMismatch || 0) + (c.etAlIssues || 0)} year / “et al.” problem(s)` : 'manuscript text not available',
@@ -468,6 +497,15 @@ function provisional(result, done) {
   r.screening.recommendationLabel = `Provisional: ${r.screening.recommendationLabel}`;
   r.preview = { pending: pending.map(k => PENDING[k]) };
   return r;
+}
+
+/** Front-page line: the cited journals (Module 1 Journal Check: indexing and predatory / hijacked lists) */
+function journalsLine(r) {
+  if (r.noReferenceList) return 'not checked (no reference list)';
+  const j = r.journals?.summary;
+  if (!j) return 'not checked';
+  if (!j.journals) return 'no journal could be read from the references';
+  return `${j.journals} cited journal(s): ${j.highRisk} high-risk${j.refsInHighRisk ? ` (${j.refsInHighRisk} reference(s))` : ''}, ${j.caution} caution${j.predatory ? `, ${j.predatory} on a predatory list` : ''}${j.hijackedClones ? `, ${j.hijackedClones} hijacked clone(s)` : ''}${j.scopusDiscontinued ? `, ${j.scopusDiscontinued} discontinued by Scopus` : ''}; indexed in Scopus ${j.scopus}, Web of Science ${j.wos}, MEDLINE ${j.medline}`;
 }
 
 /** Front-page line: self-citation and citations of earlier PJPS articles (Module 1 / 3) */
@@ -547,4 +585,4 @@ async function loadShared(user, id) {
   return shared ? loadCheck(row.user_id, id) : null;
 }
 
-module.exports = { imagesBlock, refreshScreeningImages, runCheck, saveCheck, saveResult, loadCheck, loadShared, prepare, normalizeMeta, screeningSummary, reviewSheetLine };
+module.exports = { imagesBlock, refreshScreeningImages, runCheck, saveCheck, saveResult, loadCheck, loadShared, prepare, normalizeMeta, screeningSummary, reviewSheetLine, journalsLine };

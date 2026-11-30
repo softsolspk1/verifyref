@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const {
   Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, HeadingLevel, AlignmentType, WidthType, ShadingType,
-  BorderStyle, LevelFormat, Footer, PageNumber, PageBreak
+  BorderStyle, LevelFormat, Footer, PageNumber
 } = require('docx');
 
 const FONT = 'Calibri';

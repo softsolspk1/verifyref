@@ -208,6 +208,15 @@ const selfPjpsTone = p => {
   return p.manuscriptAuthors?.length ? 'good' : '';
 };
 
+// reports saved before 30 Nov 2026 have no cited-journals line on the front page (as src/pipeline.js journalsLine)
+function journalsLine(r) {
+  if (r.noReferenceList) return 'not checked (no reference list)';
+  const j = r.journals?.summary;
+  if (!j) return 'not checked';
+  if (!j.journals) return 'no journal could be read from the references';
+  return `${j.journals} cited journal(s): ${j.highRisk} high-risk, ${j.caution} caution; indexed in Scopus ${j.scopus}, Web of Science ${j.wos}, MEDLINE ${j.medline}`;
+}
+
 function summaryTab(body, r) {
   const sc = r.screening;
   const row = (n, label, line, tone) => `<tr><td class="num">${n}</td><td><b>${label}</b></td><td>${badge(tone === 'good' ? 'OK' : tone === 'bad' ? 'Problem' : tone === 'warn' ? 'Check' : '—', tone || 'neutral')}</td><td>${esc(line)}</td></tr>`;
@@ -218,6 +227,7 @@ function summaryTab(body, r) {
     <div class="card"><table class="t"><tr><th>#</th><th>Module</th><th>Status</th><th>Summary</th></tr>
       ${sc.lines.published ? row('★', 'Published version', sc.lines.published, 'bad') : ''}
       ${row(1, 'Check Bibliography', sc.lines.bibliography, s.suspicious || s.retracted ? 'bad' : s.miscited ? 'warn' : 'good')}
+      ${r.journals || r.noReferenceList ? row(1, 'Cited journals', sc.lines.journals || journalsLine(r), !r.journals?.summary?.journals ? '' : r.journals.summary.highRisk ? 'bad' : r.journals.summary.caution ? 'warn' : 'good') : ''}
       ${row(2, 'PJPS style', sc.lines.style, !cp ? '' : cp.score >= 90 ? 'good' : cp.score >= 60 ? 'warn' : 'bad')}
       ${row(3, 'Citations', sc.lines.citations, !c ? '' : c.missing || c.uncited > 3 ? 'warn' : 'good')}
       ${sc.lines.selfPjps ? row(3, 'Self-citation &amp; PJPS citations', sc.lines.selfPjps, selfPjpsTone(r.pattern)) : ''}
@@ -227,8 +237,8 @@ function summaryTab(body, r) {
       ${r.plagiarism ? row(7, 'Plagiarism', r.plagiarism.error || sc.lines.plagiarism || '', r.plagiarism.error || r.plagiarism.pending ? '' : { ok: 'good', warn: 'warn', bad: 'bad' }[r.plagiarism.summary.level]) : ''}
       ${r.novelty ? row(8, 'Novelty &amp; citation outlook', r.novelty.error || sc.lines.novelty || '', r.novelty.error || r.novelty.pending ? '' : r.novelty.summary.band === 'low' ? 'warn' : 'good') : ''}
       ${r.authorIdentity ? row(9, 'Author identity (ORCID)', r.authorIdentity.error || sc.lines.authors || '', r.authorIdentity.error || r.authorIdentity.pending ? '' : { ok: 'good', warn: 'warn', bad: 'bad' }[r.authorIdentity.summary.level]) : ''}
-      ${r.researchRecords ? row(11, 'Research-record datasets', r.researchRecords.error || sc.lines.records || '', r.researchRecords.error || r.researchRecords.pending ? '' : { ok: 'good', warn: 'warn', bad: 'bad' }[r.researchRecords.level]) : ''}
       ${r.reviewSheet ? row(10, 'Preliminary Review Sheet', sc.lines.reviewSheet || r.reviewSheet.error || '', r.reviewSheet.error ? '' : { 'peer-review': 'good', resubmit: 'warn', reject: 'bad' }[r.reviewSheet.outcome]) : ''}
+      ${r.researchRecords ? row(11, 'Research-record datasets', r.researchRecords.error || sc.lines.records || '', r.researchRecords.error || r.researchRecords.pending ? '' : { ok: 'good', warn: 'warn', bad: 'bad' }[r.researchRecords.level]) : ''}
     </table>
     <p class="muted" style="margin:10px 0 0">Author version: Modules 1–3 only, after your approval. Editor version: all modules. Claim support (does each source support its claim?) is checked in Module 3.</p></div>
     ${r.indicators?.flags?.length ? `<div class="card"><h3>Bibliography indicators</h3>${r.indicators.flags.map(f => `<div class="flag ${f.severity}"><div class="msg">${esc(f.message)}</div></div>`).join('')}</div>` : ''}

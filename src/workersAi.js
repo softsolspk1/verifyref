@@ -2,6 +2,12 @@
 // language-model checks that can run on it instead of a paid per-token provider. Needs CLOUDFLARE_ACCOUNT_ID and
 // CLOUDFLARE_AI_TOKEN (an API token with Workers AI permission). Models are named "@cf/...". Some models need the
 // Workers Paid plan; a model the plan does not allow, or a refused token, is left out for a day.
+/**
+ * A Workers AI model name from a setting: "@cf/..." or the same without the "@" ("cf/zai-org/glm-5.3"), since Vercel
+ * may read a value starting with "@" as a reference to a stored secret. -> "@cf/..." or '' when it is not one.
+ */
+const modelName = v => { const s = String(v || '').trim(); return /^@?cf\//.test(s) ? s.replace(/^@?/, '@') : ''; };
+
 const BASE = id => `https://api.cloudflare.com/client/v4/accounts/${id}/ai`;
 const enabled = () => !!(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_AI_TOKEN);
 
@@ -84,4 +90,4 @@ async function embed(model, texts, { timeout = 60000 } = {}) {
   return r.result?.data || r.result?.response || [];
 }
 
-module.exports = { enabled, chat, embed, jsonOf, totals };
+module.exports = { enabled, chat, embed, jsonOf, modelName, totals };

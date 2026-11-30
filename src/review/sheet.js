@@ -204,9 +204,9 @@ Answer with JSON only: {"type": "<one key>", "specify": "<text>", "reason": "<te
 
 /** The article type read by a Workers AI model (REVIEW_AI_MODEL), or null: { key, specify, evidence } */
 async function aiArticleType(title, abstract, body) {
-  const model = process.env.REVIEW_AI_MODEL || '';
   const W = require('../workersAi');
-  if (!model.startsWith('@cf/') || !W.enabled()) return null;
+  const model = W.modelName(process.env.REVIEW_AI_MODEL);
+  if (!model || !W.enabled()) return null;
   const methods = (body.match(/(?:materials and methods|methods)s([sS]{0,3000})/i) || [])[1] || body.slice(0, 2000);
   const keys = TYPES.map(t => t.key);
   const schema = { type: 'object', properties: { type: { type: 'string', enum: keys }, specify: { type: 'string' }, reason: { type: 'string' } }, required: ['type', 'specify', 'reason'], additionalProperties: false };

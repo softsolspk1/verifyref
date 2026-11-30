@@ -239,7 +239,7 @@ const PARA = { min: 6, shared: 4, length: 0.6, accept: 0.6, agree: 0.7, meaning:
 // the sentence model that confirms reworded sentences: the local one (PARA above), or a Workers AI model
 // (PJPS_PARA_EMBED_MODEL) with its own cosines - the same precision on the MRPC paraphrase pairs as the local model's
 // 0.7 / 0.8 (scripts/benchmark-paraphrase.js --calibrate 0.7,0.8, 30 Nov 2026: paraphrases found 85 -> 93% and 63 -> 84%)
-const PARA_MODEL = process.env.PJPS_PARA_EMBED_MODEL || '';
+const PARA_MODEL = require('../workersAi').modelName(process.env.PJPS_PARA_EMBED_MODEL);
 const PARA_COSINES = { '@cf/baai/bge-large-en-v1.5': { agree: 0.795, cosine: 0.841 } };
 
 /** Sentences of a word list, as [from, to) word positions; long ones are cut in pieces of about 40 words */

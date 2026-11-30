@@ -9,6 +9,7 @@ process.env.PORT = '0';
 delete process.env.APP_MODE;
 delete process.env.DATABASE_URL;
 process.env.ANTHROPIC_API_KEY = ''; // empty, not deleted: .env would fill a missing variable back in
+process.env.LANGUAGE_AI_MODEL = ''; // the Claude path with a test client below, not a Workers AI model from .env
 process.env.LANGUAGETOOL_URL = '';
 const assert = require('assert');
 

@@ -7,7 +7,7 @@
 const cfg = require('../config');
 const WAI = require('../workersAi');
 
-const MODEL = process.env.PJPS_CLAIM_LLM_MODEL || 'claude-opus-5-5';
+const MODEL = require('../workersAi').modelName(process.env.PJPS_CLAIM_LLM_MODEL) || process.env.PJPS_CLAIM_LLM_MODEL || 'claude-opus-5-5';
 // longest wait for one answer (ms); benchmarks allow more
 const WAIT = parseInt(process.env.PJPS_CLAIM_LLM_TIMEOUT_MS || '45000', 10);
 // a refused key (invalid, expired, no credit left) switches the AI off for a day instead of failing on every request

@@ -9,7 +9,7 @@ const cfg = require('../config');
 const db = require('../db');
 const WAI = require('../workersAi');
 
-const MODEL = process.env.LANGUAGE_AI_MODEL || 'claude-opus-5-5';
+const MODEL = require('../workersAi').modelName(process.env.LANGUAGE_AI_MODEL) || process.env.LANGUAGE_AI_MODEL || 'claude-opus-5-5';
 const EFFORT = process.env.LANGUAGE_AI_EFFORT || 'low';
 const DAILY = parseInt(process.env.LANGUAGE_AI_DAILY_LIMIT || '300', 10);
 // longest wait for one answer (ms); benchmarks allow more

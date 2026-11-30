@@ -1,7 +1,8 @@
 // images.js - Module 5 Image Integrity, server side. The analysis itself runs in the editor's browser
 // (public/js/images/engine.js), so manuscripts with large figures never have to be uploaded. The server stores the
-// result, keeps a fingerprint (perceptual hash + small thumbnail) of every figure panel, and compares new panels
-// with all earlier PJPS manuscripts to find re-used figures.
+// result, keeps a fingerprint (perceptual hash + small thumbnail) of every figure panel, and - only with
+// COMPARE_EARLIER_MANUSCRIPTS=on - compares new panels with all earlier PJPS manuscripts to find re-used figures.
+// Otherwise every manuscript, a repeat upload too, is analysed as a new one (no "matches earlier PJPS manuscript").
 const db = require('./db');
 const { saveResult } = require('./pipeline');
 const KB = require('./imageKnowledge');
@@ -11,6 +12,7 @@ const SCORE = require('./imageScore');
 const VERSION = require('../package.json').version;
 const { titleSimilarity } = require('./text');
 
+const earlierOn = () => !!cfg.COMPARE_EARLIER_MANUSCRIPTS;
 const COVERAGE = {
   duplication: { done: true, note: 'Whole, partial, rotated, mirrored, resized, cropped copies - inside the manuscript, against earlier PJPS manuscripts, published PJPS papers and papers retracted for image problems' },
   manipulation: { done: true, note: 'Cloned areas, pasted patches (noise, JPEG grid), erasure, joined blot lanes, stretched contrast' },
@@ -20,17 +22,25 @@ const COVERAGE = {
   published: { done: false, note: 'Commercial databases of all published figures (ImageTwin, Proofig) are not searched: by PJPS policy figures never leave the PJPS system' }
 };
 /** The coverage notes, with the external image service when it checked the figures (it is not named) */
-function coverageOf(externalChecked) {
-  if (!externalChecked) return COVERAGE;
-  const f = `${externalChecked} figure(s)`;
-  return {
+function coverageOf(externalChecked, notSent = 0) {
+  const base = earlierOn() ? COVERAGE : {
     ...COVERAGE,
-    duplication: { done: true, note: `${COVERAGE.duplication.note}; and on the open web (${f} searched by an external reverse image search: exact, cropped, resized and recoloured copies)` },
+    duplication: { done: true, note: 'Whole, partial, rotated, mirrored, resized, cropped copies - inside the manuscript, against published PJPS papers and papers retracted for image problems (analysed as a new manuscript: earlier screening reports are not compared)' },
+    chart: { done: true, note: 'Bar heights and curves read from graphs and compared with other graphs and the reference databases' }
+  };
+  if (!externalChecked) return base;
+  const f = `${externalChecked} figure(s)${notSent ? `; ${notSent} graph(s), chart(s), table(s) or repeated picture(s) not sent` : ''}`;
+  return {
+    ...base,
+    duplication: { done: true, note: `${base.duplication.note}; and on the open web (${f} searched by an external reverse image search: exact, cropped, resized and recoloured copies)` },
     ai: { done: true, note: `File markers (C2PA, generator tags) + statistical traces, and an external AI-generated image detector (${f}); estimates, not proof` },
     published: { done: false, note: 'Commercial databases of all published figures (ImageTwin, Proofig) are not searched; figures behind publisher paywalls that are not on the open web are not found' }
   };
 }
-const METHOD = 'Analysed in the editor browser. (a) Duplication: figures were split into panels; every pair was compared with perceptual hashes in 8 orientations and ORB keypoint matching with RANSAC (rotated, mirrored, resized, cropped or partly overlapping copies), and with the figures of all earlier PJPS manuscripts. (b) Alteration / manipulation: cloned areas (keypoint self-matching and DCT block matching), noise-level and JPEG-grid inconsistency, noise-free retouched areas, sharp background steps between blot lanes, combed histograms and saturated bands. (c) AI-generated images: provenance markers in the image files (C2PA / IPTC, generator names, generation parameters) and statistical traces (spectral peaks, missing or uniform sensor noise); statistics alone are shown only as indicators to check. (d) Graphs and charts: bar heights and curves were read from the pixels and compared across charts - also re-coloured, re-scaled or reversed - and with earlier manuscripts. (e) Reference databases: every panel and chart was also compared - in all orientations, as a crop and as an enlargement - with the figures of published PJPS papers, of open-access papers retracted or corrected for image problems and of the reference figures held by the editorial office; each candidate was verified by correlating the aligned thumbnails.';
+const METHOD_EARLIER = 'Analysed in the editor browser. (a) Duplication: figures were split into panels; every pair was compared with perceptual hashes in 8 orientations and ORB keypoint matching with RANSAC (rotated, mirrored, resized, cropped or partly overlapping copies), and with the figures of all earlier PJPS manuscripts. (b) Alteration / manipulation: cloned areas (keypoint self-matching and DCT block matching), noise-level and JPEG-grid inconsistency, noise-free retouched areas, sharp background steps between blot lanes, combed histograms and saturated bands. (c) AI-generated images: provenance markers in the image files (C2PA / IPTC, generator names, generation parameters) and statistical traces (spectral peaks, missing or uniform sensor noise); statistics alone are shown only as indicators to check. (d) Graphs and charts: bar heights and curves were read from the pixels and compared across charts - also re-coloured, re-scaled or reversed - and with earlier manuscripts. (e) Reference databases: every panel and chart was also compared - in all orientations, as a crop and as an enlargement - with the figures of published PJPS papers, of open-access papers retracted or corrected for image problems and of the reference figures held by the editorial office; each candidate was verified by correlating the aligned thumbnails.';
+const method = () => (earlierOn() ? METHOD_EARLIER : METHOD_EARLIER
+  .replace(', and with the figures of all earlier PJPS manuscripts.', '. The manuscript was analysed as a new one: earlier screening reports were not compared.')
+  .replace(' - also re-coloured, re-scaled or reversed - and with earlier manuscripts.', ' - also re-coloured, re-scaled or reversed.'));
 
 const MATCH_DISTANCE = 6; // max differing bits (of 64) for "same figure"
 
@@ -44,6 +54,7 @@ const isHex = h => typeof h === 'string' && /^[0-9a-f]{16}$/.test(h);
  * (upright) hashes of earlier manuscripts.
  */
 async function compareWithEarlier(panels, { excludeCode = null, excludeCheck = null } = {}) {
+  if (!earlierOn()) return [];
   const mine = panels.filter(p => Array.isArray(p.hashes) && p.hashes.every(isHex)).map(p => ({ ...p, hv: p.hashes.map(parse), wv: (p.windows || []).filter(isHex).map(parse) }));
   if (!mine.length) return [];
   const rows = await db.all("SELECT id, check_id, manuscript_code, title, data, created_at FROM fingerprints WHERE kind = 'image' ORDER BY created_at DESC LIMIT 5000");
@@ -92,7 +103,7 @@ const cap = (s, n) => (typeof s === 'string' && s.length <= n ? s : null);
 const { sameSeries, cleanSeries } = REFS;
 
 async function compareChartsWithEarlier(charts, { excludeCode = null, excludeCheck = null } = {}) {
-  if (!charts.length) return [];
+  if (!earlierOn() || !charts.length) return [];
   const rows = await db.all("SELECT check_id, manuscript_code, title, data, created_at FROM fingerprints WHERE kind = 'image' ORDER BY created_at DESC LIMIT 5000");
   const out = [];
   for (const r of rows) {
@@ -238,11 +249,11 @@ async function saveImageCheck(userId, input, { save = true } = {}) {
       referencesRetracted: refs.matches.filter(m => m.source === 'retracted').length + refs.charts.filter(m => m.source === 'retracted').length, level
     },
     images: imageList, reviewNotes: review.notes,
-    panels, findings, earlier, earlierCharts, ownEarlier: ownEarlier.slice(0, 30), references: refs.matches, referenceCharts: refs.charts, referencesSearched: refs.searched, referencesError: refs.error || null, coverage: coverageOf(Number(input.externalChecked) || 0), provenanceChecked: Number(input.provenance) || 0, externalChecked: Number(input.externalChecked) || 0, externalErrors: (Array.isArray(input.externalErrors) ? input.externalErrors : []).slice(0, 5).map(e => String(e).slice(0, 200)),
+    panels, findings, earlier, earlierCharts, ownEarlier: ownEarlier.slice(0, 30), references: refs.matches, referenceCharts: refs.charts, referencesSearched: refs.searched, referencesError: refs.error || null, coverage: coverageOf(Number(input.externalChecked) || 0, Number(input.externalNotSent) || 0), provenanceChecked: Number(input.provenance) || 0, externalChecked: Number(input.externalChecked) || 0, externalErrors: (Array.isArray(input.externalErrors) ? input.externalErrors : []).slice(0, 5).map(e => String(e).slice(0, 200)),
     skipped: (input.skipped || []).slice(0, 100).map(s => ({ name: String(s.name || '').slice(0, 160), reason: String(s.reason || '').slice(0, 200) })),
     vendor: await vendorStatus(),
     guidance: KB.guidance(level),
-    method: METHOD,
+    method: method(), earlierCompared: earlierOn(),
     analysisVersion: VERSION,
     disclaimer: 'Screening aid only. Repeated textures (cells, tissue, gel background), legitimately re-used control images and heavily processed or denoised pictures can look like copies, edits or AI images; AI-image statistics are indicators only, and a missing marker does not prove an image is genuine; every finding must be checked by the editor, and original images requested where needed. Confidential — not for authors or reviewers.'
   };
@@ -270,14 +281,14 @@ async function vendorStatus() {
       vendor: null,
       inHouseOnly: false,
       external: true,
-      note: 'Each whole figure is also sent to an external image-checking service: AI-generated image detection and a reverse image search of the web (exact copies and cropped, resized or recoloured versions). Duplication, manipulation and chart checks run within the PJPS system, and every figure is compared with all earlier PJPS manuscripts and the PJPS image databases (published PJPS papers, papers retracted for image problems, PubMed Central open-access figures). Figures behind publisher paywalls that are not on the open web are not searched.'
+      note: `Each scientific image and diagram (histology, micrographs, photographs, blots, schematic diagrams; not graphs, charts or tables) is also sent to an external image-checking service: AI-generated image detection and a reverse image search of the web (exact copies and cropped, resized or recoloured versions). Duplication, manipulation and chart checks run within the PJPS system, and every figure is compared with ${earlierOn() ? 'all earlier PJPS manuscripts and ' : ''}the PJPS image databases (published PJPS papers, papers retracted for image problems, PubMed Central open-access figures). Figures behind publisher paywalls that are not on the open web are not searched.`
     };
   }
   return {
     connected: false,
     vendor: null,
     inHouseOnly: true,
-    note: 'PJPS policy: figures are checked within the PJPS system only and are never sent to an outside service (ImageTwin, Proofig). Duplication, manipulation, AI-image indicators and chart duplication are checked here, and every figure is compared with all earlier PJPS manuscripts and the PJPS image databases (published PJPS papers, papers retracted for image problems, PubMed Central open-access figures, reference figures). Commercial databases of all published figures are therefore not searched.'
+    note: `PJPS policy: figures are checked within the PJPS system only and are never sent to an outside service (ImageTwin, Proofig). Duplication, manipulation, AI-image indicators and chart duplication are checked here, and every figure is compared with ${earlierOn() ? 'all earlier PJPS manuscripts and ' : ''}the PJPS image databases (published PJPS papers, papers retracted for image problems, PubMed Central open-access figures, reference figures). Commercial databases of all published figures are therefore not searched.`
   };
 }
 

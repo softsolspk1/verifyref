@@ -450,6 +450,9 @@ function templateSimilarity(a, b) {
 async function duplicateSubmissions({ body, meta, excludeCode, excludeCheckIds = [] }) {
   const skip = new Set(excludeCheckIds.map(Number).filter(Boolean));
   const mine = new Set(shingles(body));
+  // every manuscript, a repeat upload too, is analysed as a new one unless COMPARE_EARLIER_MANUSCRIPTS=on (the
+  // fingerprint is still stored, so the comparison can be turned back on)
+  if (!require('../config').COMPARE_EARLIER_MANUSCRIPTS) return { compared: 0, matches: [], waves: [], shingles: [...mine], off: true };
   const waves = [];
   const myFamilies = new Set((meta.authors || []).map(a => String(a.family || a.name || '').trim().split(/\s+/).pop().toLowerCase()).filter(Boolean));
   const rows = await db.all("SELECT id, check_id, manuscript_code, title, data, created_at FROM fingerprints WHERE kind = 'text' ORDER BY created_at DESC LIMIT 3000");
@@ -480,7 +483,7 @@ async function duplicateSubmissions({ body, meta, excludeCode, excludeCheckIds =
 }
 
 async function previousAuthors(code, version) {
-  if (!code) return null;
+  if (!code || !require('../config').COMPARE_EARLIER_MANUSCRIPTS) return null;
   const row = await db.one("SELECT data FROM fingerprints WHERE kind = 'text' AND manuscript_code = $1 ORDER BY created_at DESC LIMIT 1", [code]);
   return row?.data?.authors || null;
 }
@@ -996,7 +999,7 @@ async function detectPaperMill(input, update = () => {}) {
     },
     checked: {
       text: true, statistics: stats.checked.pTests + stats.checked.percentages, primers: primers.length, primersBlasted: blast.filter(b => b.checked).length, references: refs.length > 0, authors: authors.length > 0, orcid: orcids.length > 0, reviewers: !!revText.trim(),
-      previousVersion: !!prev, images: !!input.images, earlierSubmissions: dup.compared, watchlist: watchEntries.length, aiWriting: !!aiWriting?.checked,
+      previousVersion: !!prev, images: !!input.images, earlierSubmissions: dup.compared, earlierOff: !!dup.off, watchlist: watchEntries.length, aiWriting: !!aiWriting?.checked,
       millLookalike: !!meta.title && input.millLookalike !== false, coverLetter: letter.trim().length >= 40
     },
     disclaimer: 'Screening aid only. The risk level shows where to look closer; it is not proof of misconduct and never rejects a paper by itself. The editor decides. Confidential — not for authors or reviewers.',

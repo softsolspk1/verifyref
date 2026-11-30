@@ -351,8 +351,8 @@ function papermillCoverage(r) {
     ['Suggested reviewers', c.reviewers ? 'Checked' : no('none given')],
     ['Statistics recalculated (p-values, percentages)', c.statistics ? `${c.statistics} value(s), ${(d.statistics?.findings || []).length} inconsistent` : no('no test statistics found')],
     ['Primer sequences (NCBI BLAST)', c.primers ? `${c.primers} found${c.primersBlasted ? `, ${c.primersBlasted} checked in BLAST` : ', BLAST not run'}` : no('no primer sequences')],
-    ['Earlier version of this manuscript (author changes)', c.previousVersion ? 'Compared' : no('no earlier version with this manuscript ID')],
-    ['Earlier PJPS submissions (text overlap)', `${c.earlierSubmissions || 0} compared`],
+    ['Earlier version of this manuscript (author changes)', c.previousVersion ? 'Compared' : c.earlierOff ? no('not compared: each manuscript is analysed as a new one') : no('no earlier version with this manuscript ID')],
+    ['Earlier PJPS submissions (text overlap)', c.earlierOff ? 'Not compared: each manuscript is analysed as a new one' : `${c.earlierSubmissions || 0} compared`],
     ['Image Integrity (Module 5)', c.images ? 'Included' : no('no Module 5 report attached')]
   ];
 }

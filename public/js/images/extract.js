@@ -70,6 +70,8 @@ async function decodeBitmap(blob, name) {
 }
 
 const FIG_RE = /^\s*(fig(?:ure)?\.?\s*[\dIVX]+[a-z]?)/i;
+// a figure or table caption paragraph (its whole text says what the picture shows: images/webCheck.js)
+const CAPTION_RE = /^\s*(?:fig(?:ure)?\.?|table)\s*[\dIVX]+/i;
 
 // ------------------------------------------------------------------ Word
 
@@ -108,7 +110,21 @@ export function docxPictureUses(xml) {
       const m = t.match(FIG_RE);
       if (m) { caption = m[1].replace(/^fig(?:ure)?\.?\s*/i, 'Fig. '); break; }
     }
-    ids.forEach((id, k) => uses.push({ id, caption, sub: ids.length > 1 ? k + 1 : 0 }));
+    // the whole caption: the nearest "Fig. n" / "Table n" paragraph, or - for a group of pictures sharing one caption
+    // (Fig. 7g-12l) - the caption after the last of them, past short panel letters; else the picture's own legend
+    let captionText = '';
+    for (const j of [i, i + 1, i + 2, i + 3, i - 1]) {
+      const t = paras[j] ? textOf(paras[j]).trim() : '';
+      if (CAPTION_RE.test(t)) { captionText = t; break; }
+    }
+    for (let j = i + 4; !captionText && j < Math.min(paras.length, i + 16); j++) {
+      const t = textOf(paras[j]).trim();
+      if (CAPTION_RE.test(t)) captionText = t;
+      else if (t.length > 40) break;
+    }
+    if (!captionText) captionText = [i, i + 1].map(j => (paras[j] ? textOf(paras[j]).trim() : '')).filter(t => t && t.length <= 300).join(' ');
+    captionText = captionText.slice(0, 400);
+    ids.forEach((id, k) => uses.push({ id, caption, captionText, sub: ids.length > 1 ? k + 1 : 0 }));
   });
   return uses;
 }
@@ -137,7 +153,7 @@ async function fromDocx(file, onStep) {
     if (!f) continue;
     n++;
     const label = `${u.caption || `Image ${n}`}${u.sub ? ` (part ${u.sub})` : ''}`;
-    if (seen.has(path)) { images.push({ ...seen.get(path), id: `img${n}`, label, reusedFile: seen.get(path).label }); continue; }
+    if (seen.has(path)) { images.push({ ...seen.get(path), id: `img${n}`, label, captionText: u.captionText, reusedFile: seen.get(path).label }); continue; }
     onStep(`Reading figure ${n} of ${uses.length}`);
     if (/\.(emf|wmf)$/i.test(path)) { skipped.push({ name: `${label} (${path.split('/').pop()})`, reason: 'Vector drawing (EMF/WMF) — not a photograph, not analysed' }); continue; }
     try {
@@ -146,7 +162,7 @@ async function fromDocx(file, onStep) {
       const bmp = await decodeBitmap(blob, path);
       if (bmp.width < MIN || bmp.height < MIN) continue;
       const { canvas, scale } = toCanvas(bmp, bmp.width, bmp.height);
-      const im = { id: `img${n}`, label, source: 'docx', width: bmp.width, height: bmp.height, canvas, scale, provenance };
+      const im = { id: `img${n}`, label, captionText: u.captionText, source: 'docx', width: bmp.width, height: bmp.height, canvas, scale, provenance };
       seen.set(path, im);
       images.push(im);
     } catch (e) {
@@ -294,7 +310,10 @@ async function fromPdf(file, onStep) {
     }
     if (!placed.length && paths < VECTOR_PATHS) { page.cleanup(); continue; }
     const text = await page.getTextContent();
-    const captions = text.items.map(t => t.str).filter(s => FIG_RE.test(s)).map(s => s.match(FIG_RE)[1].replace(/^fig(?:ure)?\.?\s*/i, 'Fig. '));
+    const capAt = text.items.map((t, i) => (FIG_RE.test(t.str) ? i : -1)).filter(i => i >= 0);
+    const captions = capAt.map(i => text.items[i].str.match(FIG_RE)[1].replace(/^fig(?:ure)?\.?\s*/i, 'Fig. '));
+    // the caption line and the next few: what the figure shows (images/webCheck.js)
+    const captionTexts = capAt.map(i => text.items.slice(i, i + 4).map(t => t.str).join(' ').replace(/\s+/g, ' ').trim().slice(0, 400));
     const pieces = [];
     for (const t of placed) {
       const obj = typeof t.ref === 'string' ? await objGet(page, t.ref) : t.ref;
@@ -313,15 +332,16 @@ async function fromPdf(file, onStep) {
     const all = figures.length;
     for (const f of figures) {
       k++;
-      const cap = captions.length === all ? captions[k - 1] : captions.length === 1 ? captions[0] : '';
-      images.push({ id: `p${p}i${k}`, label: `${cap ? cap + ' — ' : ''}page ${p}${all > 1 ? `, image ${k}` : ''}`, source: 'pdf', width: f.width, height: f.height, canvas: f.canvas, scale: f.scale, ...(f.pieces > 1 ? { pieces: f.pieces } : {}) });
+      const ci = captions.length === all ? k - 1 : captions.length === 1 ? 0 : -1;
+      const cap = ci >= 0 ? captions[ci] : '';
+      images.push({ id: `p${p}i${k}`, label: `${cap ? cap + ' — ' : ''}page ${p}${all > 1 ? `, image ${k}` : ''}`, captionText: ci >= 0 ? captionTexts[ci] : '', source: 'pdf', width: f.width, height: f.height, canvas: f.canvas, scale: f.scale, ...(f.pieces > 1 ? { pieces: f.pieces } : {}) });
     }
     // no picture on the page but a figure caption and a drawing: charts printed to PDF as vector graphics (published
     // articles). The page is rendered and each captioned figure cut out of it (images/vectorFigures.js)
     if (!k && captions.length && paths >= VECTOR_PATHS) {
       onStep(`Reading the drawn figures on page ${p} of ${pdf.numPages}`);
       const got = await vectorFigures(page, text).catch(() => []);
-      got.forEach((f, i) => images.push({ id: `p${p}v${i + 1}`, label: `${f.caption} — page ${p} (drawn figure)`, source: 'pdf', vector: true, width: f.width, height: f.height, canvas: f.canvas, scale: f.scale }));
+      got.forEach((f, i) => images.push({ id: `p${p}v${i + 1}`, label: `${f.caption} — page ${p} (drawn figure)`, captionText: f.caption, source: 'pdf', vector: true, width: f.width, height: f.height, canvas: f.canvas, scale: f.scale }));
     }
     page.cleanup();
   }

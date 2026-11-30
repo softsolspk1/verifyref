@@ -343,8 +343,9 @@ async function textModules({ input, body, refs, meta, update, stage, deadline, a
     if (!(body && body.trim().length > 1500)) return { kind: 'plagiarism', error: 'Upload the full manuscript text to check for plagiarism (only a reference list was provided).' };
     const PL = require('./checks/plagiarism');
     update('Similarity report: comparing the text with published papers, the web and earlier PJPS submissions');
-    // "Submitted works" (opt-in): earlier PJPS submissions sharing text, other versions of this manuscript left out
-    const submissions = input.compareSubmissions ? await PL.earlierSubmissions(body, { meta, excludeCode: meta.manuscriptCode || null, excludeCheckIds: recheckIds(input) }).catch(() => []) : null;
+    // "Submitted works" (opt-in): earlier PJPS submissions sharing text, other versions of this manuscript left out.
+    // Only with COMPARE_EARLIER_MANUSCRIPTS=on: otherwise every manuscript (a repeat upload too) is analysed as a new one
+    const submissions = input.compareSubmissions && cfg.COMPARE_EARLIER_MANUSCRIPTS ? await PL.earlierSubmissions(body, { meta, excludeCode: meta.manuscriptCode || null, excludeCheckIds: recheckIds(input) }).catch(() => []) : null;
     // the similarity search stops in time for the rest of the report to be saved within this run
     const out = await PL.checkPlagiarism({ body, bibliography: refs.map(r => r.raw).join('\n'), meta, submissions, external: !!input.externalCompare, deadline: deadline - 30000, canResume }, s => update(`Similarity: ${s}`))
       .catch(e => ({ kind: 'plagiarism', error: `The plagiarism check could not be completed: ${e.message}` }));

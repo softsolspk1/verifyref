@@ -103,11 +103,18 @@ const assert = require('assert');
   assert.ok(['MEDIUM', 'HIGH'].includes(j.result.risk.level), 'paper mill risk level');
   const pmId = j.result.id;
   console.log('  ✓ Module 4:', j.result.risk.level, codes.join(', '));
-  // Second submission with the same text under another ID -> duplicate submission signal
+  // Second submission with the same text under another ID: analysed as a new manuscript by default
+  // (COMPARE_EARLIER_MANUSCRIPTS off); with the comparison on -> duplicate submission signal
   r = await call('admin', 'POST', '/api/papermill', { text: ms, manuscriptCode: 'PJPS-TEST-2' });
   j = await wait(r.data.jobId);
+  assert.ok(!j.result.signals.some(x => x.code === 'duplicate') && j.result.checked.earlierOff, 'repeat upload analysed as a new manuscript');
+  console.log('  ✓ Module 4: repeat upload analysed as a new manuscript (earlier reports not compared)');
+  require('../src/config').COMPARE_EARLIER_MANUSCRIPTS = true;
+  r = await call('admin', 'POST', '/api/papermill', { text: ms, manuscriptCode: 'PJPS-TEST-3' });
+  j = await wait(r.data.jobId);
+  require('../src/config').COMPARE_EARLIER_MANUSCRIPTS = false;
   assert.ok(j.result.signals.some(x => x.code === 'duplicate'), 'duplicate submission detected');
-  console.log('  ✓ Module 4: duplicate submission found');
+  console.log('  ✓ Module 4: duplicate submission found (COMPARE_EARLIER_MANUSCRIPTS=on)');
   // Editorial watchlist (STM Integrity Hub style) and the traffic-light overview
   r = await call('admin', 'POST', '/api/settings/watchlist', { type: 'email', value: 'ahmad@gmail.com', severity: 'high', note: 'case 12' });
   assert.ok(r.data.success && r.data.list.length === 1, 'watchlist entry added');
@@ -134,8 +141,13 @@ const assert = require('assert');
   assert.deepStrictEqual(r.data.result.panels[0].box, { x: 0, y: 0, w: 120, h: 90 }, 'panel position kept (forensic viewer crops to it)');
   assert.ok(Array.isArray(r.data.result.references) && r.data.result.referencesSearched, 'compared with the image reference databases');
   const imgId = r.data.id;
+  // by default a manuscript sharing that figure is analysed as a new one; with COMPARE_EARLIER_MANUSCRIPTS on it is matched
   r = await call('admin', 'POST', '/api/images', { result: { meta: { manuscriptCode: 'PJPS-IMG-2' }, summary: { images: 1 }, panels: [panel('q1', '0f0f0f0f12345679')], findings: [] } });
-  assert.ok(r.data.earlier.length === 1 && r.data.earlier[0].manuscriptCode === 'PJPS-IMG-1', 'figure re-used from an earlier manuscript');
+  assert.ok(r.data.earlier.length === 0 && r.data.result.earlierCompared === false, 'earlier screening reports not compared by default');
+  require('../src/config').COMPARE_EARLIER_MANUSCRIPTS = true;
+  r = await call('admin', 'POST', '/api/images', { result: { meta: { manuscriptCode: 'PJPS-IMG-3' }, summary: { images: 1 }, panels: [panel('q1', '0f0f0f0f12345679')], findings: [] } });
+  require('../src/config').COMPARE_EARLIER_MANUSCRIPTS = false;
+  assert.ok(r.data.earlier.some(e => e.manuscriptCode === 'PJPS-IMG-1'), 'figure re-used from an earlier manuscript');
   resp = await fetch(base + `/api/checks/${imgId}/confidential`, { headers: { Cookie: jar.admin } });
   assert.strictEqual(resp.status, 200, 'image report Word export with images');
   console.log('  ✓ Module 5: saved, earlier-manuscript match, confidential export');
@@ -163,8 +175,12 @@ const assert = require('assert');
   const altFinding = { id: 'f2', kind: 'alteration', category: 'manipulation', level: 'high', score: 3, description: 'smooth patch', details: [], a: { panel: 'x', label: 'Fig. 5', box: { x: 1, y: 1, w: 5, h: 5 } }, b: { panel: 'x', label: 'Fig. 5', box: { x: 1, y: 1, w: 5, h: 5 } } };
   r = await call('admin', 'POST', '/api/images', mk('PJPS-CH-1', [bars(0, 'Fig. 3 left', [62, 118, 87, 154, 121, 176])], [aiFinding, altFinding]));
   assert.ok(r.data.result.summary.byCategory.ai === 1 && r.data.result.summary.byCategory.manipulation === 1 && r.data.result.coverage.chart.done, 'categories counted');
+  r = await call('admin', 'POST', '/api/images', mk('PJPS-CH-0', [bars(0, 'Fig. 2 right', [70, 133, 97, 172, 136, 197])], []));
+  assert.strictEqual(r.data.result.earlierCharts.length, 0, 'chart data not compared with earlier reports by default');
+  require('../src/config').COMPARE_EARLIER_MANUSCRIPTS = true;
   r = await call('admin', 'POST', '/api/images', mk('PJPS-CH-2', [bars(0, 'Fig. 2 right', [70, 133, 97, 172, 136, 197])], []));
-  assert.ok(r.data.result.earlierCharts.length === 1 && r.data.result.earlierCharts[0].manuscriptCode === 'PJPS-CH-1', 'same chart data in an earlier manuscript');
+  require('../src/config').COMPARE_EARLIER_MANUSCRIPTS = false;
+  assert.ok(r.data.result.earlierCharts.some(e => e.manuscriptCode === 'PJPS-CH-1'), 'same chart data in an earlier manuscript');
   assert.ok(r.data.result.summary.level === 'HIGH', 'chart reuse raises the image risk');
   console.log('  ✓ Module 5: alteration / AI / chart findings and chart reuse across manuscripts');
 

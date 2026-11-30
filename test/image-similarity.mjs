@@ -8,6 +8,7 @@ import { createRequire } from 'module';
 import * as E from '../public/js/images/engine.js';
 const require = createRequire(import.meta.url);
 process.env.PGLITE_DIR = 'memory://';
+process.env.COMPARE_EARLIER_MANUSCRIPTS = 'on'; // these checks compare with earlier screening reports (off by default)
 delete process.env.DATABASE_URL;
 
 let seed = 7;
@@ -68,5 +69,16 @@ const earlier = await IMG.compareWithEarlier([myPanel]);
 assert.deepStrictEqual(earlier.map(e => e.manuscriptCode), ['PJPS-OLD-1'], 'only the same picture is an earlier-manuscript match');
 assert.ok(earlier[0].similarity >= 80, `similarity reported: ${earlier[0].similarity} %`);
 ok(`earlier manuscripts: same picture kept (${earlier[0].similarity} % similar), same fingerprint with a different picture rejected`);
+// by default (COMPARE_EARLIER_MANUSCRIPTS off) every manuscript is analysed as a new one: a repeat upload of the same
+// figure is not a "matches earlier PJPS manuscript" finding, and the report says the comparison was not made
+const cfg = require('../src/config');
+cfg.COMPARE_EARLIER_MANUSCRIPTS = false;
+assert.deepStrictEqual(await IMG.compareWithEarlier([myPanel]), [], 'off: no earlier-manuscript match');
+assert.deepStrictEqual(await IMG.compareChartsWithEarlier([{ label: 'Fig. 4', values: [1, 2, 3, 4] }]), [], 'off: no earlier chart match');
+const saved = await IMG.saveImageCheck(null, { findings: [], panels: [{ ...myPanel, windows: [] }], meta: { title: 'Repeat upload' } }, { save: false });
+assert.deepStrictEqual(saved.result.earlier, [], 'off: the saved report has no earlier matches');
+assert.ok(saved.result.earlierCompared === false && /analysed as a new one/.test(saved.result.method) && !/earlier PJPS manuscripts/.test(saved.result.method), 'off: the method says so');
+cfg.COMPARE_EARLIER_MANUSCRIPTS = true;
+ok('earlier screening reports not compared by default: a repeat upload is analysed as a new manuscript');
 console.log('image similarity test passed');
 process.exit(0);

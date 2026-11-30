@@ -37,7 +37,8 @@ function baseUrl() {
 let refusedUntil = 0;
 const refused = () => refusedUntil > Date.now();
 const refuse = why => { refusedUntil = Date.now() + 86400000; console.warn(`External similarity service left out for 24 h: ${why}`); };
-const enabled = () => !!(cfg.COPYLEAKS_EMAIL && cfg.COPYLEAKS_API_KEY && baseUrl() && !cfg.DESKTOP) && !refused();
+// the text comparison needs COPYLEAKS_TEXT=on as well: without it the credits are spent by Module 5's figures only
+const enabled = () => !!(cfg.COPYLEAKS_TEXT && cfg.COPYLEAKS_EMAIL && cfg.COPYLEAKS_API_KEY && baseUrl() && !cfg.DESKTOP) && !refused();
 
 const sign = scanId => crypto.createHmac('sha256', `${cfg.COPYLEAKS_API_KEY}|callbacks`).update(String(scanId)).digest('hex').slice(0, 32);
 function verify(scanId, t) {

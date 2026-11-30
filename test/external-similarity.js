@@ -103,6 +103,17 @@ const ok = m => console.log(`  ✓ ${m}`);
   assert.ok(P.externalPlan(doc, { inHouse: 2, min: 101, requested: true }).text, "run when the editor asks for it, whatever the index");
   assert.ok(!P.externalPlan(doc, { inHouse: 50, min: 15 }).skipped && P.externalPlan('no list here '.repeat(50), { inHouse: 50, min: 0 }).text.length > 0, 'a text without a reference list is sent whole');
   assert.deepStrictEqual(P.externalPlan(doc, { inHouse: 50, enabled: false }), { text: null, skipped: null }, 'not set up: nothing said');
+  // the credits are for Module 5: with the login set but COPYLEAKS_TEXT off, no text is ever sent, the figures still are
+  const cfg = require('../src/config');
+  const saved = { email: cfg.COPYLEAKS_EMAIL, text: cfg.COPYLEAKS_TEXT, url: cfg.PUBLIC_URL };
+  Object.assign(cfg, { COPYLEAKS_EMAIL: 'editor@example.org', COPYLEAKS_TEXT: false, PUBLIC_URL: 'https://portal.example.org' });
+  assert.strictEqual(X.enabled(), false, 'text comparison off without COPYLEAKS_TEXT');
+  assert.strictEqual(await X.scanText(doc), null, 'no text scan without COPYLEAKS_TEXT');
+  assert.strictEqual(X.imagesEnabled(), true, 'image checks on with the login alone');
+  cfg.COPYLEAKS_TEXT = true;
+  assert.strictEqual(X.enabled(), true, 'text comparison on with COPYLEAKS_TEXT=on');
+  Object.assign(cfg, { COPYLEAKS_EMAIL: saved.email, COPYLEAKS_TEXT: saved.text, PUBLIC_URL: saved.url });
+  ok('credits kept for Module 5: text comparison only with COPYLEAKS_TEXT=on');
   ok('external comparison only on request or from the threshold, without the reference list');
   // an in-house search stopped by the time limit: not decided on its (too low) index, whatever the index
   const cut = P.externalPlan(doc, { inHouse: 40, min: 15, incomplete: { searched: 210, windows: 629 } });

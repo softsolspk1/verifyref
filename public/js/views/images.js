@@ -2,6 +2,7 @@
 // is uploaded); the result, small thumbnails and figure fingerprints are saved to the PJPS server.
 import { api, esc, $, $$, toast, badge, download, fmtDate, ICONS, state, runJob } from '../core.js';
 import { extractFigures, imageDataOf } from '../images/extract.js';
+import { webCheckKind } from '../images/webCheck.js';
 import { openViewer } from '../images/viewer.js';
 import { editPanels } from '../images/panelEditor.js';
 import { decisionCard } from './decision.js';
@@ -195,7 +196,7 @@ export async function analyseAndSave(files, meta, set = () => {}, { extracted = 
   }
   set(`${images.length} figure(s) found — starting the analysis`, 10);
   const analysis = await analyse(images, set, panelBoxes);
-  const external = await externalFigureChecks(images, set).catch(() => null);
+  const external = await externalFigureChecks(images, analysis.panels, set).catch(() => null);
   set('Preparing thumbnails and saving', 97);
   const panelsAdjusted = panelBoxes ? Object.keys(panelBoxes).length : 0;
   const payload = buildPayload(images, analysis, skipped, { ...meta, panelsAdjusted });
@@ -208,15 +209,22 @@ export async function analyseAndSave(files, meta, set = () => {}, { extracted = 
 }
 
 /**
- * Each whole figure checked by the external image service (when the server has it set up): AI-generated image
- * detection and copies of the figure on the web. -> [{ imageId, label, ai, web, errors }] or null
+ * The scientific images and diagrams checked by the external image service (when the server has it set up):
+ * AI-generated image detection and copies of the figure on the web. Its checks are paid per figure, so graphs, charts
+ * and tables are never sent, nor a picture used twice in the document (images/webCheck.js).
+ * -> [{ imageId, label, ai, web, errors }] with .notSent (figures left out), or null
  */
-async function externalFigureChecks(images, set) {
+async function externalFigureChecks(images, panels, set) {
   const status = await api('/api/images/vendor').catch(() => null);
   if (!status?.external) return null;
+  const chosen = images.filter(im => {
+    if (im.reusedFile) return false;
+    try { return webCheckKind(imageDataOf(im), panels.filter(p => p.imageId === im.id), im.captionText || '').send; } catch (e) { return false; }
+  });
   const out = [];
-  for (const [i, im] of images.entries()) {
-    set(`Checking figure ${i + 1} of ${images.length} for AI generation and copies on the web`, 90 + Math.round(i / images.length * 6));
+  out.notSent = images.length - chosen.length;
+  for (const [i, im] of chosen.entries()) {
+    set(`Checking scientific image ${i + 1} of ${chosen.length} for AI generation and copies on the web`, 90 + Math.round(i / chosen.length * 6));
     // the figure as a JPEG of at most 2000 px on its longer side
     const k = Math.min(1, 2000 / Math.max(im.canvas.width, im.canvas.height));
     const c = document.createElement('canvas');
@@ -249,6 +257,7 @@ function addExternalFindings(payload, external) {
     }
   }
   payload.externalChecked = external.filter(x => x.ai || x.web).length;
+  payload.externalNotSent = external.notSent || 0;
   payload.externalErrors = [...new Set(external.flatMap(x => x.errors || []))];
 }
 
@@ -655,7 +664,7 @@ export function renderImagesResult(el, result, { live = null } = {}) {
         <div class="ref-meta"><b>Earlier manuscript:</b> ${code(x)} <span class="muted">· ${esc(x.title || '')} · ${fmtDate(x.date)}</span></div>
         <div class="pair">${pic(viewOf(x.panel), '', `<span class="tagline">This manuscript:</span>${esc(x.panelLabel)}`)}<figure>${x.thumb ? `<img src="${x.thumb}" alt="" style="${alignCss(x.k)}">` : '<div class="muted">no picture</div>'}<figcaption><span class="tagline">Earlier manuscript:</span>${esc(x.label || '')}${alignNote(x.k)}</figcaption></figure></div>
         <table class="facts"><tr><td>Similarity</td><td>${Number.isFinite(x.similarity) ? `<b>${x.similarity}%</b> pixel similarity of the aligned images` : 'fingerprints near-identical (no picture to compare pixel by pixel)'}</td></tr><tr><td>Fingerprint</td><td>distance ${x.distance} of 64${x.how && x.how !== 'whole' ? ` (${x.how === 'crop' ? 'a crop of the earlier figure' : 'contains the earlier figure'})` : ''}</td></tr></table></div>`).join('')
-      : (ec.length ? '' : '<div class="alert alert-good">No figure or chart matches an earlier PJPS manuscript screened in this system.</div>');
+      : (ec.length ? '' : result.earlierCompared === false ? '<div class="alert">Not compared: this manuscript was analysed as a new one, without the earlier screening reports (a repeat upload is a new article). Published PJPS papers are compared under “Published &amp; reference figures”.</div>' : '<div class="alert alert-good">No figure or chart matches an earlier PJPS manuscript screened in this system.</div>');
     body.innerHTML += chartsTable;
   };
   // PJPS image databases: published PJPS papers, retracted papers, PubMed Central, reference library

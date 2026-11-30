@@ -22,7 +22,7 @@ const CHECKS = [
   ['Cell lines (ICLAC, Cellosaurus)', ['cell-lines', 'cellosaurus-problematic', 'cellosaurus-misclassified', 'cellosaurus-unknown'], () => true, r => `${(r.details?.cellLines || []).length} misidentified line(s) named`],
   ['microRNAs (miRBase)', ['mirna-species', 'mirna-unknown'], () => true, () => 'Checked'],
   ['Earlier version of this manuscript (author changes)', ['authorship-change'], r => !!r.checked?.previousVersion, r => (r.checked?.previousVersion ? 'Compared' : 'Not checked — no earlier version with this manuscript ID')],
-  ['Duplicate submission (earlier PJPS submissions: title and text) and prior publication', ['duplicate', 'duplicate-partial', 'published', 'submission-wave'], () => true, r => `${r.checked?.earlierSubmissions || 0} earlier submission(s) compared${(r.details?.waves || []).length ? `; ${r.details.waves.length} similar recent submission(s) by other authors` : ''}`],
+  ['Duplicate submission (earlier PJPS submissions: title and text) and prior publication', ['duplicate', 'duplicate-partial', 'published', 'submission-wave'], () => true, r => `${r.checked?.earlierOff ? 'earlier submissions not compared (each manuscript is analysed as a new one)' : `${r.checked?.earlierSubmissions || 0} earlier submission(s) compared`}${(r.details?.waves || []).length ? `; ${r.details.waves.length} similar recent submission(s) by other authors` : ''}`],
   ['Image Integrity (Module 5)', ['images'], r => !!r.checked?.images, r => (r.checked?.images ? 'Included' : 'Not checked — no Module 5 report attached')]
 ];
 

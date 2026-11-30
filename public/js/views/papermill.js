@@ -89,8 +89,8 @@ function coverage(r) {
     ['Suggested reviewers', c.reviewers ? 'Checked' : 'None given', !!c.reviewers],
     ['Statistics recalculated (p-values, percentages)', c.statistics ? `${c.statistics} value(s), ${(d.statistics?.findings || []).length} inconsistent` : 'No test statistics found', !!c.statistics],
     ['Primer sequences (NCBI BLAST)', c.primers ? `${c.primers} found${c.primersBlasted ? `, ${c.primersBlasted} checked in BLAST` : ', BLAST not run'}` : 'No primer sequences', !!c.primers],
-    ['Earlier version of this manuscript (author changes)', c.previousVersion ? 'Compared' : 'No earlier version with this manuscript ID', !!c.previousVersion],
-    ['Earlier PJPS submissions (text overlap)', `${c.earlierSubmissions || 0} compared`, true],
+    ['Earlier version of this manuscript (author changes)', c.previousVersion ? 'Compared' : c.earlierOff ? 'Not compared: each manuscript is analysed as a new one' : 'No earlier version with this manuscript ID', !!c.previousVersion],
+    ['Earlier PJPS submissions (text overlap)', c.earlierOff ? 'Not compared: each manuscript is analysed as a new one' : `${c.earlierSubmissions || 0} compared`, !c.earlierOff],
     ['Image Integrity (Module 5)', c.images ? 'Included' : 'No Module 5 report attached', !!c.images]
   ];
 }

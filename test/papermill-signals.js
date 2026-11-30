@@ -2,6 +2,7 @@
 // many paper-mill retractions (full and abbreviated names) and retracted papers on the authors' ORCID records (exact DOI,
 // not counted twice by the name match). In-memory database, ORCID API stubbed. Run: node test/papermill-signals.js
 process.env.PGLITE_DIR = 'memory://';
+process.env.COMPARE_EARLIER_MANUSCRIPTS = 'on'; // these checks compare with earlier screening reports (off by default)
 delete process.env.DATABASE_URL;
 delete process.env.APP_MODE;
 for (const k of ['R2_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_BUCKET']) process.env[k] = '';
@@ -155,6 +156,12 @@ const ok = (c, m) => { assert.ok(c, m); n++; };
   ok(ws && ws.evidence.length === 2 && ws.weight === 1, 'wave of two same-template submissions by other authors');
   const own = await detectPaperMill({ ...base, text: 'Manuscript text.', meta: { title: 'LncRNA SNHG16 promotes proliferation and invasion of bladder cancer cells by sponging miR-200 to regulate ZEB2', authors: [{ given: 'Wei', family: 'Zhang' }, { given: 'Hao', family: 'Chen' }] } });
   ok(!own.signals.some(x => x.code === 'submission-wave'), "the same research group's own series is not a wave");
+  // by default (COMPARE_EARLIER_MANUSCRIPTS off) every manuscript, a repeat upload too, is analysed as a new one
+  const cfg = require('../src/config');
+  cfg.COMPARE_EARLIER_MANUSCRIPTS = false;
+  const fresh = await detectPaperMill({ ...base, text: 'Manuscript text.', meta: { title: 'LncRNA SNHG16 promotes proliferation and invasion of bladder cancer cells by sponging miR-200 to regulate ZEB2', authors: [{ given: 'Amir', family: 'Raza' }] } });
+  ok(!fresh.signals.some(x => ['duplicate', 'duplicate-partial', 'submission-wave', 'authorship-change'].includes(x.code)) && fresh.checked.earlierOff === true && fresh.checked.earlierSubmissions === 0, 'off: no comparison with earlier screening reports');
+  cfg.COMPARE_EARLIER_MANUSCRIPTS = true;
 
   console.log(`papermill-signals: ${n} checks passed`);
   await db.close?.();

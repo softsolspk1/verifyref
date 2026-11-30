@@ -41,9 +41,16 @@ module.exports = {
   COPYLEAKS_EMAIL: env.COPYLEAKS_EMAIL || '',
   COPYLEAKS_API_KEY: env.COPYLEAKS_API_KEY || '',
   COPYLEAKS_SANDBOX: /^(1|true|yes)$/i.test(env.COPYLEAKS_SANDBOX || ''),
+  // the credits are for Module 5 (AI-generated image detection, reverse image search): the text comparison of the
+  // Similarity Report runs only with COPYLEAKS_TEXT=on, even when the editor asks for it
+  COPYLEAKS_TEXT: /^(1|true|yes|on)$/i.test(env.COPYLEAKS_TEXT || ''),
   // the external full-text comparison runs by itself only when the in-house Similarity Index reaches this percentage
   // (0 = every report, 101 = only when the editor asks for it on the Full Screening page)
   EXTERNAL_SIMILARITY_MIN: (v => (Number.isFinite(v) && v >= 0 ? v : 15))(parseFloat(env.EXTERNAL_SIMILARITY_MIN)),
+  // every manuscript is analysed as a new one: Module 5 does not compare its figures and charts with earlier screening
+  // reports, and Module 4 does not look for duplicate submissions, submission waves or author changes among them.
+  // COMPARE_EARLIER_MANUSCRIPTS=on brings these comparisons back (published PJPS papers are compared either way)
+  COMPARE_EARLIER_MANUSCRIPTS: /^(1|true|yes|on)$/i.test(env.COMPARE_EARLIER_MANUSCRIPTS || ''),
   S2_API_KEY: env.S2_API_KEY || '',
   NCBI_API_KEY: env.NCBI_API_KEY || '',
   GOOGLE_BOOKS_API_KEY: env.GOOGLE_BOOKS_API_KEY || '',

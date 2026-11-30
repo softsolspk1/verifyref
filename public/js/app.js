@@ -1,40 +1,48 @@
 // app.js - router and navigation for the workspace (web and desktop)
 import { api, state, $, esc, ICONS, toast, loadIssues, hasModule, shareManuscript } from './core.js';
-import { renderCheckForm } from './views/check.js';
-import { renderSavedReport } from './views/report.js';
-import { renderJournalCheck } from './views/journal.js';
-import { renderReviewers } from './views/reviewers.js';
-import { renderReviewerReport } from './views/reviewerReport.js';
-import { renderIssues } from './views/issues.js';
-import { renderAccount } from './views/account.js';
-import { renderRestyle } from './views/restyle.js';
-import { renderVerify } from './views/verify.js';
-import { renderEvidence } from './views/evidence.js';
-import { renderFormat } from './views/format.js';
-import { renderJournalFinder } from './views/journalFinder.js';
-import { renderConferences } from './views/conferences.js';
-import { renderAssistant } from './views/assistant.js';
-import { renderAuthors } from './views/authors.js';
-import { renderActivity } from './views/activity.js';
-import { renderAlerts } from './views/alerts.js';
-import { renderUsers } from './views/users.js';
-import { renderAdmin, renderAudit } from './views/admin.js';
-import { renderDesktop } from './views/desktop.js';
-import { renderGetDesktop } from './views/getDesktop.js';
-import { renderHome } from './views/home.js';
-import { renderCitations } from './views/citations.js';
-import { renderImages } from './views/images.js';
-import { renderDemo } from './views/demo.js';
-import { renderIntegrity } from './views/integrity.js';
-import { renderPeerReview } from './views/peerReview.js';
-import { renderMonitoring } from './views/monitoring.js';
-import { renderCases, renderCase } from './views/cases.js';
-import { renderApiKeys } from './views/apiKeys.js';
-import { renderDashboard } from './views/dashboard.js';
-import { renderReports } from './views/reports.js';
-import { renderLanguage, renderLanguageEditor } from './views/language.js';
-import { renderReviewSheets, renderReviewSheet } from './views/reviewSheet.js';
-import { renderGalleys, renderGalley } from './views/galley.js';
+
+// Each page's code is loaded when the page is first opened (until 1 Dec 2026 all 35 pages, about 690 KB, were loaded and
+// checked with the server on every visit before anything was shown)
+function page(file, names) {
+  let mod = null;
+  const load = () => (mod = mod || import(`./views/${file}.js`).catch(e => { mod = null; throw e; }));
+  return Object.fromEntries(names.map(name => [name, (...args) => load().then(m => m[name](...args))]));
+}
+const { renderCheckForm } = page('check', ['renderCheckForm']);
+const { renderSavedReport } = page('report', ['renderSavedReport']);
+const { renderJournalCheck } = page('journal', ['renderJournalCheck']);
+const { renderReviewers } = page('reviewers', ['renderReviewers']);
+const { renderReviewerReport } = page('reviewerReport', ['renderReviewerReport']);
+const { renderIssues } = page('issues', ['renderIssues']);
+const { renderAccount } = page('account', ['renderAccount']);
+const { renderRestyle } = page('restyle', ['renderRestyle']);
+const { renderVerify } = page('verify', ['renderVerify']);
+const { renderEvidence } = page('evidence', ['renderEvidence']);
+const { renderFormat } = page('format', ['renderFormat']);
+const { renderJournalFinder } = page('journalFinder', ['renderJournalFinder']);
+const { renderConferences } = page('conferences', ['renderConferences']);
+const { renderAssistant } = page('assistant', ['renderAssistant']);
+const { renderAuthors } = page('authors', ['renderAuthors']);
+const { renderActivity } = page('activity', ['renderActivity']);
+const { renderAlerts } = page('alerts', ['renderAlerts']);
+const { renderUsers } = page('users', ['renderUsers']);
+const { renderAdmin, renderAudit } = page('admin', ['renderAdmin','renderAudit']);
+const { renderDesktop } = page('desktop', ['renderDesktop']);
+const { renderGetDesktop } = page('getDesktop', ['renderGetDesktop']);
+const { renderHome } = page('home', ['renderHome']);
+const { renderCitations } = page('citations', ['renderCitations']);
+const { renderImages } = page('images', ['renderImages']);
+const { renderDemo } = page('demo', ['renderDemo']);
+const { renderIntegrity } = page('integrity', ['renderIntegrity']);
+const { renderPeerReview } = page('peerReview', ['renderPeerReview']);
+const { renderMonitoring } = page('monitoring', ['renderMonitoring']);
+const { renderCases, renderCase } = page('cases', ['renderCases','renderCase']);
+const { renderApiKeys } = page('apiKeys', ['renderApiKeys']);
+const { renderDashboard } = page('dashboard', ['renderDashboard']);
+const { renderReports } = page('reports', ['renderReports']);
+const { renderLanguage, renderLanguageEditor } = page('language', ['renderLanguage','renderLanguageEditor']);
+const { renderReviewSheets, renderReviewSheet } = page('reviewSheet', ['renderReviewSheets','renderReviewSheet']);
+const { renderGalleys, renderGalley } = page('galley', ['renderGalleys','renderGalley']);
 
 // PJPS v4: the six modules and the Full Screening Report. The earlier tools stay in the code (routes below) but are
 // switched off in src/modules.js, so they are not shown and their routes refuse access.

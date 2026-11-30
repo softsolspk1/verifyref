@@ -50,4 +50,25 @@ async function embed(texts, { batch = 16 } = {}) {
 
 const dot = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += a[i] * b[i]; return s; };
 
-module.exports = { embed, dot, load, MODEL };
+/**
+ * Unit vectors from a Cloudflare Workers AI embedding model ("@cf/baai/bge-large-en-v1.5"), in order, or null when it
+ * is not set up or does not answer. Unlike embed(), the texts leave the server (Cloudflare does not keep or train on them).
+ */
+async function embedWith(model, texts, { batch = 50 } = {}) {
+  const W = require('../workersAi');
+  if (!W.enabled() || cfg.DESKTOP) return null;
+  const out = [];
+  try {
+    for (let i = 0; i < texts.length; i += batch) {
+      const got = await W.embed(model, texts.slice(i, i + batch).map(t => String(t || '').slice(0, 2000)));
+      if (!Array.isArray(got) || got.length !== Math.min(batch, texts.length - i)) return null;
+      for (const v of got) { let s = 0; for (const x of v) s += x * x; s = Math.sqrt(s) || 1; out.push(Float32Array.from(v, x => x / s)); }
+    }
+  } catch (e) {
+    console.warn(`[embed] ${model} unavailable, the local model is used: ${e.message.slice(0, 160)}`);
+    return null;
+  }
+  return out;
+}
+
+module.exports = { embed, embedWith, dot, load, MODEL };

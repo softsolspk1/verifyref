@@ -2,14 +2,19 @@
 // abstract) and decides whether the source supports, partly supports, contradicts or does not address the claim, naming
 // the passage it relied on. Used by tools/match.js judge() before the local language model (tools/nli.js); any error,
 // timeout or refusal returns null and the local model decides as before. On only with ANTHROPIC_API_KEY set and
-// PJPS_CLAIM_LLM=on (adopted after the SciFact benchmark, scripts/benchmark-claims.js --llm).
+// PJPS_CLAIM_LLM=on (adopted after the SciFact benchmark, scripts/benchmark-claims.js --llm). A model named "@cf/..."
+// (PJPS_CLAIM_LLM_MODEL) runs on Cloudflare Workers AI instead (src/workersAi.js, CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_TOKEN).
 const cfg = require('../config');
+const WAI = require('../workersAi');
 
 const MODEL = process.env.PJPS_CLAIM_LLM_MODEL || 'claude-opus-5-5';
+// longest wait for one answer (ms); benchmarks allow more
+const WAIT = parseInt(process.env.PJPS_CLAIM_LLM_TIMEOUT_MS || '45000', 10);
 // a refused key (invalid, expired, no credit left) switches the AI off for a day instead of failing on every request
 let refusedUntil = 0;
 const keyRefused = e => e?.status === 401 || e?.status === 403 || /credit balance|billing|api key/i.test(String(e?.message || ''));
-const enabled = () => !!process.env.ANTHROPIC_API_KEY && process.env.PJPS_CLAIM_LLM === 'on' && !cfg.DESKTOP && refusedUntil <= Date.now();
+const onWorkers = () => MODEL.startsWith('@cf/');
+const enabled = () => (onWorkers() ? WAI.enabled() : !!process.env.ANTHROPIC_API_KEY) && process.env.PJPS_CLAIM_LLM === 'on' && !cfg.DESKTOP && refusedUntil <= Date.now();
 
 let client = null;
 const clientOf = () => {
@@ -55,18 +60,28 @@ const DECISION = { SUPPORTS: 'full', PARTLY_SUPPORTS: 'partial', CONTRADICTS: 'c
  */
 async function decide(claim, passages, { whole = '', deadline } = {}) {
   if (!enabled() || !passages?.length) return null;
-  const left = deadline ? deadline - Date.now() : 45000;
+  const left = deadline ? deadline - Date.now() : WAIT;
   if (left < 8000) return null;
   const list = passages.map((p, i) => `[${i + 1}] ${p.modelText || p.text}`).join('\n\n');
   const content = `Claim: ${claim}\n\nPassages from the cited source:\n${list}${whole ? `\n\nThe whole abstract of the source:\n${whole}` : ''}`;
   try {
+    if (onWorkers()) {
+      const r = await WAI.chat({ model: MODEL, system: `${SYSTEM}
+Answer with JSON only: {"verdict": "SUPPORTS" | "PARTLY_SUPPORTS" | "CONTRADICTS" | "NOT_ADDRESSED", "passage": <number>, "reason": "<one sentence>"}`,
+        user: content, schema: SCHEMA, maxTokens: 2500, timeout: Math.min(left - 2000, WAIT) });
+      totals.calls++; totals.input += r.usage.input; totals.output += r.usage.output;
+      const out = r.json;
+      if (!out || !DECISION[out.verdict]) return null;
+      const k = out.passage >= 1 && out.passage <= passages.length ? out.passage - 1 : 0;
+      return { decision: DECISION[out.verdict], passage: passages[k], reason: String(out.reason || '').slice(0, 300), usage: r.usage };
+    }
     const r = await clientOf().messages.create({
       model: MODEL,
       max_tokens: 4000,
       system: SYSTEM,
       output_config: { effort: process.env.PJPS_CLAIM_LLM_EFFORT || 'low', format: { type: 'json_schema', schema: SCHEMA } },
       messages: [{ role: 'user', content }]
-    }, { timeout: Math.min(left - 2000, 45000) });
+    }, { timeout: Math.min(left - 2000, WAIT) });
     totals.calls++; totals.input += r.usage?.input_tokens || 0; totals.output += r.usage?.output_tokens || 0;
     if (r.stop_reason !== 'end_turn') return null;
     const text = r.content.find(b => b.type === 'text')?.text;
@@ -78,7 +93,7 @@ async function decide(claim, passages, { whole = '', deadline } = {}) {
     // one line per kind of failure (no credit, bad key, rate limit), then the local model decides
     const why = `${e.status || ''} ${String(e.message || e).slice(0, 160)}`;
     if (!warned.has(why)) { warned.add(why); console.warn(`[claimJudge] ${why}`); }
-    if (keyRefused(e)) refusedUntil = Date.now() + 86400000;
+    if (keyRefused(e) || e.planRefused) refusedUntil = Date.now() + 86400000;
     return null;
   }
 }

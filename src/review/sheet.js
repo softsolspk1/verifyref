@@ -3,7 +3,10 @@
 // of the Authors' Instructions (structured abstract of at most 300 words, separate headings, trial registration,
 // ethical approval, PJPS reference format, figures as separate 600 dpi TIFF files), and the outcome: peer review, or
 // resubmission after correction. Every answer carries the evidence it was read from; the editor can change any of
-// them. Written back into the journal's own Word form (preliminary-review-sheet.docx). In-house only: no paid service.
+// them. Written back into the journal's own Word form (preliminary-review-sheet.docx). The article type is read by a
+// Cloudflare Workers AI model when REVIEW_AI_MODEL is set ("@cf/..."; 30 Nov 2026, 80 published articles: about 77
+// right against 49 for the rules below, which took cell-line studies and reviews mentioning rats or "in vivo" for
+// animal studies); the rules decide when it is not set or does not answer.
 const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
@@ -181,6 +184,44 @@ function articleType(title, abstract, body) {
     [/\bin vitro\b|\bcell lines?\b|\bantimicrobial\b|\bantioxidant\b|\bextracts?\b|\bphytochemical\b/i, 'In vitro / laboratory study']
   ].find(([re]) => re.test(head));
   return { key: 'other', specify: other ? other[1] : 'Laboratory / other study', evidence: other ? ev(other[0], head) : null };
+}
+
+const AI_TYPE_SYSTEM = `You classify manuscripts for a pharmaceutical sciences journal's preliminary review sheet. Choose the ONE
+article type that decides which reporting guideline applies:
+- rct: randomized trial or randomized interventional study in humans (CONSORT)
+- observational: cohort, case-control or cross-sectional study in humans, surveys (STROBE)
+- case-report: one or a few patients described (CARE)
+- retrospective: retrospective analysis of human records or patients (STROBE)
+- systematic-review: systematic review or meta-analysis (PRISMA)
+- scoping-review: scoping review (PRISMA-ScR)
+- animal: the main experiments are on live animals (ARRIVE), including studies that combine cell work with animal models
+- nonrandomized: non-randomized or quasi-experimental intervention in humans (TREND)
+- other: anything else - in vitro / cell-line studies, chemistry, formulation, analytical methods, bioinformatics,
+  narrative reviews, economic models
+"specify": for "other", the kind of study in 2-5 words (e.g. "In vitro / laboratory study", "Narrative review"); else "".
+"reason": one short sentence naming what in the text decided it.
+Answer with JSON only: {"type": "<one key>", "specify": "<text>", "reason": "<text>"}`;
+
+/** The article type read by a Workers AI model (REVIEW_AI_MODEL), or null: { key, specify, evidence } */
+async function aiArticleType(title, abstract, body) {
+  const model = process.env.REVIEW_AI_MODEL || '';
+  const W = require('../workersAi');
+  if (!model.startsWith('@cf/') || !W.enabled()) return null;
+  const methods = (body.match(/(?:materials and methods|methods)s([sS]{0,3000})/i) || [])[1] || body.slice(0, 2000);
+  const keys = TYPES.map(t => t.key);
+  const schema = { type: 'object', properties: { type: { type: 'string', enum: keys }, specify: { type: 'string' }, reason: { type: 'string' } }, required: ['type', 'specify', 'reason'], additionalProperties: false };
+  try {
+    const r = await W.chat({ model, system: AI_TYPE_SYSTEM, user: `Title: ${title}
+
+Abstract: ${abstract}
+
+Methods (start): ${methods}`.slice(0, 12000), schema, maxTokens: 1500, timeout: 45000 });
+    if (!keys.includes(r.json?.type)) return null;
+    return { key: r.json.type, specify: r.json.type === 'other' ? clip(r.json.specify || '', 60) : undefined, evidence: clip(`${r.json.reason || ''} (read by AI)`, 220) };
+  } catch (e) {
+    console.warn(`[review sheet] article type by AI unavailable: ${e.message.slice(0, 160)}`);
+    return null;
+  }
 }
 
 // the journal's scope as pjps.pk/aims-scope lists it (read 29 Nov 2026; the 18 areas used until then were not the
@@ -470,7 +511,9 @@ async function analyse(text, { filename = '', buffer = null, figures = [], figur
   // scope, novelty, suitability
   const sc = scope(title, abstract, meta.keywords, body);
   const samePjps = pjpsTitles.map(t => ({ t, s: titleSimilarity(title, t) })).filter(x => x.s >= 0.85).sort((a, b) => b.s - a.s)[0] || null;
-  const type = articleType(title, abstract, body);
+  const own = articleType(title, abstract, body);
+  const ai = await aiArticleType(title, abstract, body);
+  const type = ai ? { ...ai, specify: ai.key === 'other' ? ai.specify || own.specify || 'Laboratory / other study' : undefined } : own;
   const T = TYPES.find(t => t.key === type.key);
 
   // reporting guideline: named, its checklist, its flow diagram

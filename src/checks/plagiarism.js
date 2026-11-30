@@ -236,6 +236,11 @@ const SUFFIX = /(?:ational|izations?|isations?|ations?|ements?|ments?|ities|ity|
 const stem = n => { if (n.length <= 4) return n; const s = n.replace(SUFFIX, ''); return s.length >= 3 ? s : n; };
 const contentWord = n => n.length >= 3 && !STOP.has(n) && !/^\d+$/.test(n);
 const PARA = { min: 6, shared: 4, length: 0.6, accept: 0.6, agree: 0.7, meaning: 0.3, cosine: 0.8 }; // see scripts/benchmark-similarity.js
+// the sentence model that confirms reworded sentences: the local one (PARA above), or a Workers AI model
+// (PJPS_PARA_EMBED_MODEL) with its own cosines - the same precision on the MRPC paraphrase pairs as the local model's
+// 0.7 / 0.8 (scripts/benchmark-paraphrase.js --calibrate 0.7,0.8, 30 Nov 2026: paraphrases found 85 -> 93% and 63 -> 84%)
+const PARA_MODEL = process.env.PJPS_PARA_EMBED_MODEL || '';
+const PARA_COSINES = { '@cf/baai/bge-large-en-v1.5': { agree: 0.795, cosine: 0.841 } };
 
 /** Sentences of a word list, as [from, to) word positions; long ones are cut in pieces of about 40 words */
 function sentencesOf(words) {
@@ -298,10 +303,14 @@ async function rewordedSentences(prep, tw, hit, { meaning = true, trace = null }
   if (meaning && cands.length) {
     const E = require('../tools/embed');
     const text = (words, p, q) => words.slice(p, q).map(w => w.raw).join(' ');
-    const vecs = await E.embed(cands.flatMap(c => [text(mine, c.u.p, c.u.q), text(tw, c.s.p, c.s.q)])).catch(() => null);
+    const texts = cands.flatMap(c => [text(mine, c.u.p, c.u.q), text(tw, c.s.p, c.s.q)]);
+    let th = PARA;
+    let vecs = PARA_MODEL && PARA_COSINES[PARA_MODEL] ? await E.embedWith(PARA_MODEL, texts) : null;
+    if (vecs) th = { ...PARA, ...PARA_COSINES[PARA_MODEL] };
+    else vecs = await E.embed(texts).catch(() => null);
     if (vecs) {
       cands.forEach((c, k) => { c.cosine = E.dot(vecs[2 * k], vecs[2 * k + 1]); });
-      sure = cands.filter(c => (c.score >= PARA.accept && c.cosine >= PARA.agree) || c.cosine >= PARA.cosine);
+      sure = cands.filter(c => (c.score >= th.accept && c.cosine >= th.agree) || c.cosine >= th.cosine);
     }
   }
   if (trace) for (const c of cands) trace.push({ from: c.u.p, to: c.u.q, score: c.score, cosine: c.cosine ?? null });

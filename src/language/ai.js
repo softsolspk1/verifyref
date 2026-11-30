@@ -3,17 +3,22 @@
 // On only with ANTHROPIC_API_KEY on the web platform (LANGUAGE_AI=off turns it off); the desktop asks the web platform.
 // Every call is counted per user per day (LANGUAGE_AI_DAILY_LIMIT) and identical requests are answered from the cache, so
 // the same text is never paid for twice. Any error returns null and the in-house checks stand on their own.
+// A model named "@cf/..." (LANGUAGE_AI_MODEL) runs on Cloudflare Workers AI instead (src/workersAi.js).
 const crypto = require('crypto');
 const cfg = require('../config');
 const db = require('../db');
+const WAI = require('../workersAi');
 
 const MODEL = process.env.LANGUAGE_AI_MODEL || 'claude-opus-5-5';
 const EFFORT = process.env.LANGUAGE_AI_EFFORT || 'low';
 const DAILY = parseInt(process.env.LANGUAGE_AI_DAILY_LIMIT || '300', 10);
+// longest wait for one answer (ms); benchmarks allow more
+const WAIT = parseInt(process.env.LANGUAGE_AI_TIMEOUT_MS || '40000', 10);
 // a refused key (invalid, expired, no credit left) switches the AI off for a day instead of failing on every request
 let refusedUntil = 0;
 const keyRefused = e => e?.status === 401 || e?.status === 403 || /credit balance|billing|api key/i.test(String(e?.message || ''));
-const enabled = () => !!process.env.ANTHROPIC_API_KEY && process.env.LANGUAGE_AI !== 'off' && !cfg.DESKTOP && refusedUntil <= Date.now();
+const onWorkers = () => MODEL.startsWith('@cf/');
+const enabled = () => (onWorkers() ? WAI.enabled() : !!process.env.ANTHROPIC_API_KEY) && process.env.LANGUAGE_AI !== 'off' && !cfg.DESKTOP && refusedUntil <= Date.now();
 
 let client = null;
 const clientOf = () => {
@@ -60,13 +65,21 @@ const warned = new Set();
 class LimitError extends Error { constructor() { super(`The daily limit of ${DAILY} AI writing requests has been reached. It resets tomorrow; the grammar and style checks keep working.`); this.status = 429; } }
 
 /** One structured call: { system, content, schema, maxTokens } -> parsed JSON or null */
-async function call(userId, cacheParts, { system, content, schema, maxTokens = 4000, timeout = 40000 }) {
+async function call(userId, cacheParts, { system, content, schema, maxTokens = 4000, timeout = WAIT }) {
   if (!enabled()) return null;
   const key = keyOf(cacheParts);
   const hit = await cached(key);
   if (hit) return hit;
   if (!(await allowance(userId))) throw new LimitError();
   try {
+    if (onWorkers() && !testClient) {
+      const r = await WAI.chat({ model: MODEL, system: `${system}
+Answer with one JSON object only, following this JSON schema: ${JSON.stringify(schema)}`, user: content, schema, maxTokens, timeout });
+      await count(userId, { input_tokens: r.usage.input, output_tokens: r.usage.output });
+      if (!r.json) return null;
+      await remember(key, r.json);
+      return r.json;
+    }
     const r = await clientOf().beta.messages.create({
       model: MODEL,
       max_tokens: maxTokens,
@@ -85,7 +98,7 @@ async function call(userId, cacheParts, { system, content, schema, maxTokens = 4
   } catch (e) {
     const why = `${e.status || ''} ${String(e.message || e).slice(0, 160)}`;
     if (!warned.has(why)) { warned.add(why); console.warn(`[language ai] ${why}`); }
-    if (keyRefused(e)) refusedUntil = Date.now() + 86400000;
+    if (keyRefused(e) || e.planRefused) refusedUntil = Date.now() + 86400000;
     return null;
   }
 }

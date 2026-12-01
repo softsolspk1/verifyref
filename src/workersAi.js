@@ -9,7 +9,9 @@
 const modelName = v => { const s = String(v || '').trim(); return /^@?cf\//.test(s) ? s.replace(/^@?/, '@') : ''; };
 
 const BASE = id => `https://api.cloudflare.com/client/v4/accounts/${id}/ai`;
-const enabled = () => !!(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_AI_TOKEN);
+// tests on the throw-away in-memory database never call it (no cost, the same answers every run) unless they ask with
+// WORKERS_AI_TEST=1, as the AI benchmarks do
+const enabled = () => !!(process.env.CLOUDFLARE_ACCOUNT_ID && process.env.CLOUDFLARE_AI_TOKEN) && (process.env.PGLITE_DIR !== 'memory://' || process.env.WORKERS_AI_TEST === '1');
 
 // usage in this process (benchmarks): calls, prompt and completion tokens, per model
 const totals = { calls: 0, input: 0, output: 0, byModel: {} };

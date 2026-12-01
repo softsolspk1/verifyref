@@ -622,6 +622,8 @@ async function detectPaperMill(input, update = () => {}) {
   const lookalikes = lookOn ? MI.titleLookalikes(meta.title, { doi: meta.doi }).catch(() => []) : Promise.resolve([]);
   const absLookalikes = lookOn ? MI.abstractLookalikes(meta.title, MI.abstractOf(meta, text), { doi: meta.doi }).catch(() => null) : Promise.resolve(null);
   const millScore = lookOn ? MI.millModelScore(meta.title, MI.abstractOf(meta, text)).catch(() => null) : Promise.resolve(null);
+  // a Workers AI model reads the manuscript while the other checks run (papermill/aiReading.js)
+  const aiReading = input.aiReading === false ? Promise.resolve(null) : require('./aiReading').readManuscript({ title: meta.title || '', abstract: MI.abstractOf(meta, text), body }).catch(() => null);
   await D.warmEmailDomains();
   update('Searching for tortured phrases and AI-text leftovers', 2);
   const textSigs = await textSignals(text, body, await customPhrases(), { title: meta.title });
@@ -980,6 +982,9 @@ async function detectPaperMill(input, update = () => {}) {
   const imgSig = imagesSignal(input.images);
   if (imgSig) signals.push(imgSig);
 
+  const reading = await aiReading;
+  if (reading?.flagged) sig('text', 'ai-reading', `An AI reading of the text rates it ${reading.score}/100 for paper-mill production`, 'medium', 4, reading.signs.map(s => ({ text: s })),
+    'A language model read the title, abstract, methods and results. On 150 retracted paper-mill papers and 126 ordinary papers this rating caught extra mill papers without more false alarms; it is a reason to look closer, not proof.');
   const risk = riskLevel(signals);
   const groups = ['text', 'references', 'authors', 'data'];
   const out = {
@@ -992,7 +997,7 @@ async function detectPaperMill(input, update = () => {}) {
     signals: signals.sort((a, b) => groups.indexOf(a.group) - groups.indexOf(b.group) || b.weight - a.weight),
     details: {
       tortured, aiLeftovers: ai, templates: tmpl, methods, cellLines: cells, statistics: { findings: stats.findings.slice(0, 30), checked: stats.checked }, primers: { found: primers.length, issues: primerIssues.length, blast: blast.map(b => ({ gene: b.primer.gene, direction: b.primer.direction, sequence: b.primer.sequence, checked: b.checked, matches: b.matches ?? null, hits: b.hits || [], error: b.error || null })) }, affiliationSpread: spread, emails, freeMail: free, orcids: orcidResults,
-      watchlist: { entries: watchEntries.length, matches: watch.length }, aiWriting: aiWriting?.details ? { score: aiWriting.details.score, parts: aiWriting.details.parts } : null,
+      watchlist: { entries: watchEntries.length, matches: watch.length }, aiWriting: aiWriting?.details ? { score: aiWriting.details.score, parts: aiWriting.details.parts } : null, aiReading: reading ? { score: reading.score, flagged: reading.flagged, model: reading.model, signs: reading.signs } : null,
       authorRetractions: retr, orcidRetractions: orcidRetr, millJournals: millJ.map(j => ({ name: j.name, refs: j.refs, mill: j.mill })), duplicates: { compared: dup.compared, matches: dup.matches }, publishedElsewhere: pub, hiddenText: hid,
       millLookalikes: look, abstractLookalikes: absLook || [], abstractIndex: absLook !== null, scope: { subjects: scope.subjects, inScope: scope.inScope }, waves: dup.waves || [],
       references: { total: refs.length, fabricated: fake.length, retracted: refs.filter(r => r.status === 'retracted').length, millRetracted: millRetracted.length, riskyJournals: risky }

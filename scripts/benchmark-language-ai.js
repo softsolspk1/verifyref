@@ -11,6 +11,7 @@
 //   LANGUAGE_AI_MODEL=@cf/qwen/qwen3.8-27b node scripts/benchmark-language-ai.js [--n 40] [--json out.json] [--show]
 // Workers AI models need CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_TOKEN. Only published, open-access text is sent.
 process.env.PGLITE_DIR = 'memory://';   // the AI cache goes to a throw-away database, never the live one
+process.env.WORKERS_AI_TEST = '1';      // ... and Workers AI is still called
 delete process.env.DATABASE_URL;
 require('../src/config');
 const fs = require('fs');

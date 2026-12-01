@@ -103,6 +103,14 @@ async function analyzePeerReview(input, { online = isOnline() } = {}) {
       const coerce = rep.match(COERCE);
       const cited = (rep.match(/\b10\.\d{4,9}\/[^\s"<>,;]+/g) || []).length + (rep.match(/\(\s*[A-Z][a-z]+(?: et al\.?)?,? \d{4}\s*\)/g) || []).length;
       if (coerce && cited >= 2) add('coercive-citation', `${label}: asks the authors to cite ${cited} specific paper(s)`, cited >= 4 ? 'high' : 'medium', cited >= 4 ? 4 : 2, 'Check whether the requested papers are the reviewer\'s own or from one group (citation coercion, COPE).');
+      // the AI reading (integrity/reportReading.js): a template report or a coercive request the rules above missed
+      const reading = await require('./reportReading').readReport({ report: rep, title: input.title, abstract: input.abstract || String(input.manuscriptText || '').slice(0, 3000) }).catch(() => null);
+      if (reading) {
+        r.aiReading = reading;
+        if (reading.generic && !r.findings.some(f => f.code === 'generic')) add('generic', `${label}: generic report that could fit any paper (AI reading)`, 'medium', 2, reading.genericReason || 'Template reports that could fit any paper are a sign of a fake or careless review.');
+        const c = reading.coercion[0];
+        if (c && !r.findings.some(f => f.code === 'coercive-citation')) add('coercive-citation', `${label}: coercive citation request (AI reading)`, c.severity, c.severity === 'high' ? 4 : 2, `“${c.quote}” - ${c.reason}`);
+      }
       const lo = aiLeftovers(rep);
       const ai = wc >= 300 ? analyzeAiWriting(rep) : null;
       if (lo.length) add('ai-report', `${label}: chatbot text left in the report`, 'high', 3, 'Uploading a confidential manuscript into a public AI tool breaches reviewer confidentiality.');

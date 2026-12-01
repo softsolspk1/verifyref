@@ -96,6 +96,8 @@ async function checkReviewerReport(input, { onProgress } = {}) {
   const reviewer = input.reviewer?.name ? { ...splitName(input.reviewer.name), orcid: (input.reviewer.orcid || '').replace(/[^\dX-]/gi, '') || null, name: input.reviewer.name } : null;
   const ms = input.manuscript || {};
   const topic = [ms.title, ms.abstract, (ms.keywords || []).join(' ')].filter(Boolean).join('. ');
+  // the AI reading of the report (integrity/reportReading.js) runs while the requested works are looked up
+  const reading = require('../integrity/reportReading').readReport({ report: input.text, title: ms.title, abstract: ms.abstract }).catch(() => null);
 
   // Turn each request into a parsed reference and verify
   for (const m of requests.filter(r => r.kind === 'mention')) {
@@ -190,6 +192,14 @@ async function checkReviewerReport(input, { onProgress } = {}) {
   if (unver) flags.push({ severity: 'high', message: `${unver} requested reference(s) could not be verified` });
   for (const p of phrases) flags.push({ severity: 'medium', message: p.message, quote: p.quote });
   if (items.length >= 6) flags.push({ severity: 'low', message: `Large number of citation requests (${items.length})` });
+  // coercion the AI reading finds in a request the rules did not quote
+  const ai = await reading;
+  const quoted = phrases.map(p => p.quote.toLowerCase());
+  for (const c of ai?.coercion || []) {
+    const q = c.quote.toLowerCase().replace(/\s+/g, ' ').slice(0, 40);
+    if (quoted.some(x => x.includes(q))) continue;
+    flags.push({ severity: c.severity, message: `Coercive citation request (AI reading): ${c.reason}`, quote: c.quote, ai: true });
+  }
 
   const risk = flags.some(f => f.severity === 'high') ? 'high' : flags.filter(f => f.severity === 'medium').length >= 2 ? 'medium' : flags.length ? 'low' : 'none';
   const flaggedItems = items.filter(i => i.flags.length).map(i => i.index);
@@ -198,7 +208,8 @@ async function checkReviewerReport(input, { onProgress } = {}) {
 
   return {
     reviewer: reviewer ? { name: reviewer.name, orcid: reviewer.orcid, openalexId: reviewerAuthorId } : null,
-    summary: { requests: items.length, ownWork: ownCount, singleJournal: journalGroups.length, weakRelevance: weak, unverifiable: unver, genericRequests: generic.length, risk },
+    summary: { requests: items.length, ownWork: ownCount, singleJournal: journalGroups.length, weakRelevance: weak, unverifiable: unver, genericRequests: generic.length, aiCoercion: (ai?.coercion || []).length, risk },
+    aiReading: ai,
     items,
     genericRequests: generic,
     phrases,

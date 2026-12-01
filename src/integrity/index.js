@@ -4,7 +4,7 @@
 const db = require('../db');
 const { prepare } = require('../pipeline');
 const { checkReferences } = require('../checks/reference');
-const { analyzeCitationPattern } = require('../editor/pattern');
+const { analyzeCitationPatternAi } = require('../editor/pattern');
 const { detectPaperMill, storeFingerprint } = require('../papermill');
 const { isOnline } = require('../http');
 const { analyzeSimilarity } = require('./similarity');
@@ -78,7 +78,7 @@ async function runIntegrity(input, update = () => {}) {
       const rc = await checkReferences(refs, { checkLinks: false, onProgress: (k, n) => update(`Verifying references (${k}/${n})`, 56 + k / n * 28) });
       references = rc.results;
       refSummary = rc.summary;
-      pattern = analyzeCitationPattern(meta, references, { body });
+      pattern = await analyzeCitationPatternAi(meta, references, { body });
     }
   }
   update('Paper-mill signals', 86);

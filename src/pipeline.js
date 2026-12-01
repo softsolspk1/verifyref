@@ -7,7 +7,7 @@ const P = require('./parse');
 const { checkReferences } = require('./checks/reference');
 const { checkCitations } = require('./checks/citation');
 const { checkCitedJournals } = require('./checks/journal');
-const { analyzeCitationPattern } = require('./editor/pattern');
+const { analyzeCitationPatternAi } = require('./editor/pattern');
 const { problemsOf } = require('./editor/reports');
 const { splitName } = require('./text');
 
@@ -137,7 +137,7 @@ async function runCheck(input, update, ctx = {}) {
 
   if (opts.pattern) {
     say('Analysing the citation pattern', 96);
-    result.pattern = analyzeCitationPattern(meta, result.references.results, { body });
+    result.pattern = await analyzeCitationPatternAi(meta, result.references.results, { body });
   }
   say('Bibliography quality indicators', 96);
   const { bibliographyIndicators } = require('./checks/indicators');

@@ -4,7 +4,7 @@
 //   C. citation pattern flags (self-citation, stacking on one journal/author group, citation blocks)
 const { prepare } = require('../pipeline');
 const { checkCitations } = require('../checks/citation');
-const { analyzeCitationPattern } = require('../editor/pattern');
+const { analyzeCitationPatternAi } = require('../editor/pattern');
 const { verifyCitations } = require('./verify');
 
 async function runCitationsModule(input, files = [], update = () => {}) {
@@ -29,7 +29,7 @@ async function runCitationsModule(input, files = [], update = () => {}) {
   }
   update('Analysing the citation pattern', 96);
   const results = refResults || refs.map(r => ({ index: r.index, raw: r.raw, parsed: r, record: null }));
-  const pattern = analyzeCitationPattern(meta, results, { body });
+  const pattern = await analyzeCitationPatternAi(meta, results, { body });
   if (consistency.blocks?.length) {
     pattern.flags.push({ severity: consistency.blocks.length >= 3 ? 'high' : 'medium', code: 'citation-blocks', message: `${consistency.blocks.length} citation block(s): many references cited at once with no claim for each`, guidance: 'Large groups such as [1–25] often pad the reference list. Ask the authors to cite each source where its specific finding is used.' });
   }

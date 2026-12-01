@@ -75,7 +75,8 @@ function median(arr) {
 /**
  * meta: { title, abstract, keywords[], authors:[{name, given, family, orcid}] }
  * results: Reference Check results
- * opts: { homeJournal: { name, issn[] }, body: the manuscript text (relevance is then judged against the whole paper) }
+ * opts: { homeJournal: { name, issn[] }, body: the manuscript text (relevance is then judged against the whole paper),
+ *   ai: Map(index -> { verdict, reason }) - the AI second opinion on the references the word test calls unrelated }
  */
 function analyzeCitationPattern(meta, results, opts = {}) {
   const home = opts.homeJournal || cfg.HOME_JOURNAL;
@@ -122,7 +123,12 @@ function analyzeCitationPattern(meta, results, opts = {}) {
     const level = scores[i] === null || !judgeable ? 'unknown'
       : hasBody ? (coverage < 0.25 && !topicHits ? 'weak' : coverage < 0.5 && topicHits < 2 ? 'moderate' : 'strong')
         : scores[i] < lowCut && coverage < 0.25 && !topicHits ? 'weak' : scores[i] < med * 0.6 && coverage < 0.5 ? 'moderate' : 'strong';
-    return { index: r.index, score: scores[i] === null ? null : Math.round(scores[i] * 1000) / 1000, coverage: Math.round(coverage * 100) / 100, level };
+    // the AI second opinion (editor/offTopicAi.js) on the weak and moderate ones: a weak source it finds legitimately
+    // used is not counted as unrelated, a moderate one it finds on another subject is
+    const ai = level === 'weak' || level === 'moderate' ? opts.ai?.get(r.index) : null;
+    const judged = !ai ? level : level === 'weak' && ai.verdict === 'related' ? 'moderate' : level === 'moderate' && ai.verdict === 'unrelated' ? 'weak' : level;
+    return { index: r.index, score: scores[i] === null ? null : Math.round(scores[i] * 1000) / 1000, coverage: Math.round(coverage * 100) / 100,
+      level: judged, ...(ai ? { ai: ai.verdict, aiReason: ai.reason } : {}) };
   });
   const relOf = idx => relevance.find(x => x.index === idx);
 
@@ -203,7 +209,7 @@ function analyzeCitationPattern(meta, results, opts = {}) {
 
   const offTopic = relevance.filter(x => x.level === 'weak').map(x => {
     const r = results.find(y => y.index === x.index);
-    return { index: x.index, title: r.record?.title || r.parsed?.title || r.raw.slice(0, 160), score: x.score, isSelf: selfRefs.some(s => s.index === x.index) };
+    return { index: x.index, title: r.record?.title || r.parsed?.title || r.raw.slice(0, 160), score: x.score, isSelf: selfRefs.some(s => s.index === x.index), ...(x.aiReason ? { aiReason: x.aiReason } : {}) };
   });
 
   // ---- flags with guidance
@@ -229,7 +235,7 @@ function analyzeCitationPattern(meta, results, opts = {}) {
   const offTopicFlag = hasBody ? offTopic.length >= 2 : offTopic.length >= Math.max(3, total * 0.2);
   // exactly two with the text: a low note (on 200 published PJPS articles two came up in 14, mostly honest background
   // sources; three or more in 8). Noting from two on still finds 152 of 198 articles given three planted unrelated sources
-  if (offTopicFlag && basis) flags.push({ severity: hasBody && offTopic.length >= Math.max(5, total * 0.15) ? 'high' : hasBody && offTopic.length < 3 ? 'low' : 'medium', code: 'off-topic', message: `${offTopic.length} references look unrelated to the manuscript topic: ${offTopic.slice(0, 6).map(o => `[${o.index}]`).join(', ')}${offTopic.length > 6 ? ' ...' : ''}`, guidance: hasBody ? 'Fewer than a quarter of the words of these reference titles occur anywhere in the manuscript. Ask the authors what each one supports; a source that supports no statement pads the reference list.' : 'Weak relevance is estimated from the title, abstract and keywords only (the manuscript text was not available); a methods or statistics reference can be legitimately “off-topic”.' });
+  if (offTopicFlag && basis) flags.push({ severity: hasBody && offTopic.length >= Math.max(5, total * 0.15) ? 'high' : hasBody && offTopic.length < 3 ? 'low' : 'medium', code: 'off-topic', message: `${offTopic.length} references look unrelated to the manuscript topic: ${offTopic.slice(0, 6).map(o => `[${o.index}]`).join(', ')}${offTopic.length > 6 ? ' ...' : ''}`, guidance: opts.ai ? 'An AI reading of these references and the sentences that cite them found them on another subject than the manuscript. Ask the authors what each one supports; a source that supports no statement pads the reference list.' : hasBody ? 'Fewer than a quarter of the words of these reference titles occur anywhere in the manuscript. Ask the authors what each one supports; a source that supports no statement pads the reference list.' : 'Weak relevance is estimated from the title, abstract and keywords only (the manuscript text was not available); a methods or statistics reference can be legitimately “off-topic”.' });
 
   return {
     basis,
@@ -249,6 +255,7 @@ function analyzeCitationPattern(meta, results, opts = {}) {
       homeJournalWeak: homeWeak.length,
       homeJournalInDataset: homeRefs.filter(h => h.inDataset).length,
       offTopic: offTopic.length,
+      aiCleared: relevance.filter(x => x.ai === 'related').length,
       flags: flags.length
     },
     selfCitation: { rate: selfRate, refs: selfRefs, byAuthor: Object.fromEntries(byMsAuthor) },
@@ -261,4 +268,20 @@ function analyzeCitationPattern(meta, results, opts = {}) {
   };
 }
 
-module.exports = { analyzeCitationPattern };
+/**
+ * analyzeCitationPattern with the AI second opinion on the off-topic references (editor/offTopicAi.js): the word test
+ * runs first, the model reads only the references it calls unrelated, and the pattern is worked out again with its
+ * verdicts. Without Cloudflare Workers AI, or with no answer, the word test's pattern is returned unchanged.
+ */
+async function analyzeCitationPatternAi(meta, results, opts = {}) {
+  const first = analyzeCitationPattern(meta, results, opts);
+  if (!first.basis) return first;
+  const titleOf = i => { const r = results.find(y => y.index === i); return (r?.record?.title) || r?.parsed?.title || String(r?.raw || '').slice(0, 160); };
+  const ask = [...first.relevance.filter(x => x.level === 'weak'), ...first.relevance.filter(x => x.level === 'moderate')].map(x => ({ index: x.index, title: titleOf(x.index) }));
+  if (!ask.length) return first;
+  const ai = await require('./offTopicAi').judge(meta || {}, results, String(opts.body || ''), ask);
+  if (!ai) return first;
+  return { ...analyzeCitationPattern(meta, results, { ...opts, ai }), aiModel: require('./offTopicAi').modelOf() };
+}
+
+module.exports = { analyzeCitationPattern, analyzeCitationPatternAi };

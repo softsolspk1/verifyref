@@ -1,7 +1,8 @@
 // routes/galley.js - the Galley Proof Checklist: upload the accepted manuscript (with the figure files and the reporting
 // checklist the authors sent, if any), pick its Full Screening Report or type the screening scores, and the journal's
 // pre-typesetting checklist is answered from it (src/galley/checklist.js); the editor corrects any answer and downloads
-// the filled checklist as the journal's Word form. Web platform and desktop alike.
+// the filled checklist as the journal's Word form. Web platform and desktop alike. The external image/similarity
+// service's credits are never spent here: every galley request runs in its credit-free zone.
 const express = require('express');
 const db = require('../db');
 const auth = require('../auth');
@@ -10,7 +11,8 @@ const G = require('../galley/checklist');
 const { upload: uploader } = require('../uploads');
 
 const router = express.Router();
-const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+const { withoutCredits } = require('../externalSimilarity');
+const wrap = fn => (req, res, next) => withoutCredits(() => Promise.resolve(fn(req, res, next))).catch(next);
 const mod = auth.requireModule('galley');
 const upload = uploader({ files: 40 });
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';

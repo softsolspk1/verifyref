@@ -40,6 +40,14 @@ const refuse = why => { refusedUntil = Date.now() + 86400000; console.warn(`Exte
 // PJPS decision (30 Nov 2026): the service's credits are spent by Module 5's figures only. The Similarity Report never
 // sends text to it - fixed in the code, no setting turns it on - so it is never started, whatever the editor asks
 const enabled = () => false;
+// Pages that must never spend the service's credits (the Galley Proof Checklist) run their requests in a credit-free
+// zone: inside it the service counts as not set up and every call to it is refused before it leaves the server
+const { AsyncLocalStorage } = require('async_hooks');
+const noCredits = new AsyncLocalStorage();
+const creditFree = () => noCredits.getStore() === true;
+/** Runs fn (and everything it starts) without ever calling the service */
+const withoutCredits = fn => noCredits.run(true, fn);
+const BLOCKED = { ok: false, status: 0, error: 'not used on this page' };
 
 const sign = scanId => crypto.createHmac('sha256', `${cfg.COPYLEAKS_API_KEY}|callbacks`).update(String(scanId)).digest('hex').slice(0, 32);
 function verify(scanId, t) {
@@ -71,6 +79,7 @@ async function token(fresh = false) {
 }
 
 async function call(url, { method = 'GET', body = null, auth = true, timeout = 60000, retried = false } = {}) {
+  if (creditFree()) return BLOCKED;
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
   if (auth) headers.Authorization = `Bearer ${await token()}`;
   let res, text = '';
@@ -202,9 +211,10 @@ async function scanText(text, { update = () => {}, deadline = Infinity, stop = (
 // ------------------------------------------------------------------ figures (Module 5)
 
 /** The image checks need only the login (they answer in the same request, no callback): web and desktop */
-const imagesEnabled = () => !!(cfg.COPYLEAKS_EMAIL && cfg.COPYLEAKS_API_KEY) && !refused();
+const imagesEnabled = () => !!(cfg.COPYLEAKS_EMAIL && cfg.COPYLEAKS_API_KEY) && !refused() && !creditFree();
 
 async function callForm(url, form, { timeout = 90000, retried = false } = {}) {
+  if (creditFree()) return BLOCKED;
   let res, text = '';
   try {
     res = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${await token()}`, Accept: 'application/json' }, body: form, signal: AbortSignal.timeout(timeout) });
@@ -219,12 +229,13 @@ async function callForm(url, form, { timeout = 90000, retried = false } = {}) {
 /**
  * One figure (JPEG, base64): the AI-generated image detector (figures of 400 px or more on each side) and the reverse
  * image search on the web. -> { ai: { percent, isAi } | { skipped }, web: { full, partial, matches: [{ imageUrl, full,
- * pages }] }, errors: [] }
+ * pages }] }, errors: [] }. checks: which of the two to run ('ai', 'web'; both by default) - each one spends credits.
  */
-async function checkFigure({ base64, filename = 'figure.jpg', width = 0, height = 0 }) {
+async function checkFigure({ base64, filename = 'figure.jpg', width = 0, height = 0, checks = ['ai', 'web'] }) {
   const out = { ai: null, web: null, errors: [] };
   const scanId = kind => `pjps${kind}${crypto.randomBytes(10).toString('hex')}`;
-  if (width >= 400 && height >= 400) {
+  if (!checks.includes('ai')) out.ai = { skipped: 'not asked for' };
+  else if (width >= 400 && height >= 400) {
     const r = await call(`${API}/v1/ai-image-detector/${scanId('a')}/check`, { method: 'POST', timeout: 90000,
       body: { base64, filename, model: 'ai-image-1-ultra', maskType: 'none', sandbox: cfg.COPYLEAKS_SANDBOX } });
     if (r.ok && r.data) {
@@ -232,6 +243,7 @@ async function checkFigure({ base64, filename = 'figure.jpg', width = 0, height 
       out.ai = { percent: Math.round(ai <= 1 ? ai * 100 : ai), isAi: !!r.data.isAiDetected };
     } else out.errors.push(`AI image check: HTTP ${r.status}`);
   } else out.ai = { skipped: 'smaller than 400 px on a side' };
+  if (!checks.includes('web')) return out;
   const form = new FormData();
   form.append('image', new Blob([Buffer.from(base64, 'base64')], { type: 'image/jpeg' }), filename);
   form.append('filename', filename);
@@ -258,4 +270,4 @@ function aiEstimate(completed) {
   return null;
 }
 
-module.exports = { enabled, imagesEnabled, checkFigure, scanText, receive, verify, sign, aiEstimate, slimCompleted, slimResult, baseUrl };
+module.exports = { enabled, imagesEnabled, withoutCredits, creditFree, checkFigure, scanText, receive, verify, sign, aiEstimate, slimCompleted, slimResult, baseUrl };

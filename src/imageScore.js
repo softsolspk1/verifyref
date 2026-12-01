@@ -32,7 +32,8 @@ function strength(f) {
     }
     // a close-up of part of another panel (public/js/images/engine.js pairZoom): how well the shrunk close-up fits there,
     // and how much better than anywhere else in the wider panel
-    case 'partial': if (f.code === 'zoom') return mean([norm(v.region, 0.5, 0.8), norm(v.margin, 0.15, 0.4)]);
+    // a close-up sharper than its area (accepted on its matching points and shared structures): those two measure it
+    case 'partial': if (f.code === 'zoom') return Math.max(mean([norm(v.region, 0.5, 0.8), norm(v.margin, 0.15, 0.4)]), Number.isFinite(v.points) && Number.isFinite(v.structure) ? mean([norm(v.points, 10, 25), norm(v.structure, 0.3, 0.6)]) : 0);
       return Number.isFinite(v.region) ? 0.6 * norm(v.region, 0.8, 1) + 0.4 * norm(f.score, 10, 40) : 0.6 * norm(f.score, 10, 40);
     // keypoint clones report 8-40 matching points, DCT block clones 30-300 blocks
     case 'clone': return f.score > 60 ? norm(f.score, 30, 200) : norm(f.score, 6, 30);

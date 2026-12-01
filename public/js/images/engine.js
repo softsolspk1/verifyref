@@ -1579,7 +1579,7 @@ function ruleClone(P) {
 // BioFors, 28 Nov 2026: 0 of 53,073 pairs of unrelated microscopy panels (two random samples) reported; Fig. 9M / 9O of
 // manuscript 16941 found (picture 0.61, margin 0.37). Strong (c and margin both clear) is reported as high: a close-up
 // labelled as such is normal, which the legend shows and the editor decides.
-export const ZOOM_RULE = { minZoom: 1.4, maxZoom: 4.5, inliers: 5, maxRotation: 0.1, inside: 0.7, minSide: 24, c: 0.5, margin: 0.15, strongC: 0.55, strongMargin: 0.25 };
+export const ZOOM_RULE = { minZoom: 1.4, maxZoom: 4.5, inliers: 5, maxRotation: 0.1, inside: 0.7, minSide: 24, c: 0.5, margin: 0.15, strongC: 0.55, strongMargin: 0.25, geoInliers: 15, structure: 0.4, structureBlur: 2 };
 
 function zoomPlace(L, S, s, tx, ty) {
   // S work = s * L work + t (rotation left out: under maxRotation): the close-up's frame in the wider panel
@@ -1649,9 +1649,30 @@ export function pairZoom(A, B, all = false) {
     }
     if (elsewhere === -1) continue;
     p.margin = p.c - elsewhere;
+    p.structure = zoomStructure(L, p);
     if (!best || p.c > best.c) best = { ...p, inliers: r.inliers.length, wide: L, close: S };
   }
-  return best && (all || (best.c >= ZOOM_RULE.c && best.margin >= ZOOM_RULE.margin)) ? best : null;
+  if (!best || all) return best;
+  if (best.c >= ZOOM_RULE.c && best.margin >= ZOOM_RULE.margin) return best;
+  // a close-up sharper than its area in the wider panel (cut from the higher-resolution original, or another photograph
+  // of the same field): its fine texture differs, so the pixel test fails, but many keypoints agree on one scale and
+  // place and the two agree once blurred alike (report 335, Fig. 9: panels B and O, 23 and 18 points; chance pairs 5-6)
+  if (best.inliers >= ZOOM_RULE.geoInliers && best.structure >= ZOOM_RULE.structure) return { ...best, byGeometry: true };
+  return null;
+}
+
+/** The close-up and its area in the wider panel compared after the same strong blur: their shared structures only */
+function zoomStructure(L, p) {
+  const Lb = L._zoomBlur2 || (L._zoomBlur2 = blur(L.workGray, ZOOM_RULE.structureBlur));
+  const T = blur(p.T, ZOOM_RULE.structureBlur), st = tStatOf(T);
+  if (st.var <= 0) return -1;
+  let c = -1;
+  for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+    const x = p.region.x + dx, y = p.region.y + dy;
+    if (x < 0 || y < 0 || x + T.w > L.work.w || y + T.h > L.work.h) continue;
+    c = Math.max(c, nccWindow(Lb, T, x, y, st));
+  }
+  return c;
 }
 
 const toImage = (P, r) => ({ x: Math.round(P.box.x + r.x / P.scale), y: Math.round(P.box.y + r.y / P.scale), w: Math.round(r.w / P.scale), h: Math.round(r.h / P.scale) });
@@ -1790,8 +1811,11 @@ export function findIssues(panels, progress = () => {}, { shard = 0, shards = 1 
         const real = zoom.zoom * zoom.wide.scale / zoom.close.scale;
         const wideA = zoom.wide === A, z = Math.round(real * 10) / 10;
         const regionWide = toImage(zoom.wide, zoom.region), wholeClose = zoom.close.box;
-        add({ kind: 'partial', code: 'zoom', level: zoom.c >= ZOOM_RULE.strongC && zoom.margin >= ZOOM_RULE.strongMargin && !channels ? 'high' : 'medium', verification: { region: Math.round(zoom.c * 100) / 100, margin: Math.round(zoom.margin * 100) / 100 }, a: { panel: A.id, box: wideA ? regionWide : wholeClose }, b: { panel: B.id, box: wideA ? wholeClose : regionWide }, transform: { rotation: 0, flip: false, scale: wideA ? real : 1 / real }, score: zoom.inliers,
-          description: `One panel looks like a ${z}x close-up of part of the other: the same field at another magnification, or an enlarged crop (${Math.round(zoom.c * 100)}% similar once the close-up is reduced to the size of that area, ${Math.round(zoom.margin * 100)} points better than anywhere else in the panel)${channels ? CHANNEL_NOTE : ''}. Check that the legend presents it as a close-up of the same sample, with the right magnification` });
+        // strong: the pixels agree closely, or (a sharper close-up) many keypoints agree on one magnification and place
+        add({ kind: 'partial', code: 'zoom', level: !channels && (zoom.byGeometry || (zoom.c >= ZOOM_RULE.strongC && zoom.margin >= ZOOM_RULE.strongMargin)) ? 'high' : 'medium', verification: { region: Math.round(zoom.c * 100) / 100, margin: Math.round(zoom.margin * 100) / 100, structure: Math.round(zoom.structure * 100) / 100, points: zoom.inliers }, a: { panel: A.id, box: wideA ? regionWide : wholeClose }, b: { panel: B.id, box: wideA ? wholeClose : regionWide }, transform: { rotation: 0, flip: false, scale: wideA ? real : 1 / real }, score: zoom.inliers,
+          description: zoom.byGeometry
+            ? `One panel looks like a ${z}x close-up of part of the other: ${zoom.inliers} matching points agree on one magnification and place, and the same structures (vessels, cells, tissue edges) are in both once they are compared at the same sharpness (${Math.round(zoom.structure * 100)}% similar). The close-up is sharper than that area, so it was cut from a higher-resolution original or is another photograph of the same field${channels ? CHANNEL_NOTE : ''}. Check that the legend presents it as a close-up of the same sample, with the right magnification`
+            : `One panel looks like a ${z}x close-up of part of the other: the same field at another magnification, or an enlarged crop (${Math.round(zoom.c * 100)}% similar once the close-up is reduced to the size of that area, ${Math.round(zoom.margin * 100)} points better than anywhere else in the panel)${channels ? CHANNEL_NOTE : ''}. Check that the legend presents it as a close-up of the same sample, with the right magnification` });
       }
     }
   }

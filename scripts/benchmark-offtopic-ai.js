@@ -5,6 +5,7 @@
 // Calls Cloudflare Workers AI only (published texts). node scripts/benchmark-offtopic-ai.js [count=100]
 process.env.PGLITE_DIR = process.env.PGLITE_DIR || 'memory://';
 process.env.WORKERS_AI_TEST = '1';
+process.env.OFFTOPIC_AI_MODEL = process.env.OFFTOPIC_AI_MODEL || 'cf/qwen/qwen3.8-27b';
 require('../src/config');
 const fs = require('fs');
 const path = require('path');

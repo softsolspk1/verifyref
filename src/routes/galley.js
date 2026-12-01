@@ -18,6 +18,8 @@ const upload = uploader({ files: 40 });
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
 const out = r => r && { id: r.id, msNo: r.ms_no, title: r.title, filename: r.filename, outcome: r.outcome, createdAt: r.created_at, updatedAt: r.updated_at, sheet: typeof r.data === 'string' ? JSON.parse(r.data) : r.data };
+// the Super Admin sees, opens, edits and deletes every user's checklists; other users their own
+const all = req => auth.isSuper(req.user);
 
 /** The user's Full Screening Report, with its id, or null */
 async function screeningOf(userId, id) {
@@ -53,11 +55,14 @@ router.post('/galley', mod, upload.fields([{ name: 'file', maxCount: 1 }, { name
 }));
 
 router.get('/galleys', mod, wrap(async (req, res) => {
-  const rows = await db.all('SELECT id, ms_no, title, filename, outcome, created_at, updated_at FROM galley_checklists WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 200', [req.user.id]);
-  res.json({ success: true, checklists: rows.map(r => ({ id: r.id, msNo: r.ms_no, title: r.title, filename: r.filename, outcome: r.outcome, createdAt: r.created_at, updatedAt: r.updated_at })) });
+  const rows = all(req)
+    ? await db.all('SELECT g.id, g.user_id, g.ms_no, g.title, g.filename, g.outcome, g.created_at, g.updated_at, u.name AS user_name FROM galley_checklists g LEFT JOIN users u ON u.id = g.user_id ORDER BY g.updated_at DESC LIMIT 500')
+    : await db.all('SELECT id, user_id, ms_no, title, filename, outcome, created_at, updated_at FROM galley_checklists WHERE user_id = $1 ORDER BY updated_at DESC LIMIT 200', [req.user.id]);
+  res.json({ success: true, allUsers: all(req), checklists: rows.map(r => ({ id: r.id, msNo: r.ms_no, title: r.title, filename: r.filename, outcome: r.outcome, createdAt: r.created_at, updatedAt: r.updated_at,
+    ...(all(req) ? { userName: r.user_name || '', mine: r.user_id === req.user.id } : {}) })) });
 }));
 
-const mine = (req, id) => db.one('SELECT * FROM galley_checklists WHERE id = $1 AND user_id = $2', [id, req.user.id]);
+const mine = (req, id) => all(req) ? db.one('SELECT * FROM galley_checklists WHERE id = $1', [id]) : db.one('SELECT * FROM galley_checklists WHERE id = $1 AND user_id = $2', [id, req.user.id]);
 
 router.get('/galley/:id', mod, wrap(async (req, res) => {
   const r = await mine(req, req.params.id);
@@ -70,7 +75,7 @@ router.put('/galley/:id', mod, wrap(async (req, res) => {
   if (!r) return res.status(404).json({ success: false, message: 'Checklist not found.' });
   const sheet = G.applyEdits(out(r).sheet, req.body || {});
   const row = await db.one('UPDATE galley_checklists SET ms_no = $3, title = $4, outcome = $5, data = $6, updated_at = now() WHERE id = $1 AND user_id = $2 RETURNING *',
-    [r.id, req.user.id, sheet.msNo, sheet.title, sheet.outcome, JSON.stringify(sheet)]);
+    [r.id, r.user_id, sheet.msNo, sheet.title, sheet.outcome, JSON.stringify(sheet)]);
   res.json({ success: true, ...out(row) });
 }));
 
@@ -84,7 +89,8 @@ router.get('/galley/:id/docx', mod, wrap(async (req, res) => {
 }));
 
 router.delete('/galley/:id', mod, wrap(async (req, res) => {
-  await db.query('DELETE FROM galley_checklists WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
+  if (all(req)) await db.query('DELETE FROM galley_checklists WHERE id = $1', [req.params.id]);
+  else await db.query('DELETE FROM galley_checklists WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
   res.json({ success: true });
 }));
 

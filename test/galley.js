@@ -129,6 +129,29 @@ async function manuscript() {
   assert.ok(/Findings/.test(xml) && /COI added in proof/.test(xml) && /MS No: 16999/.test(xml), 'findings, the editor’s note and the MS No in the form');
   ok(`Word form: ${ticks} answers ticked, findings and notes after the table`);
 
+  // an editor's checklist is shown to the Super Admin (with who checked it); editors see only their own
+  const mk = await (await call('POST', '/api/admin/users', { email: 'galley-ed@test.local', name: 'Galley Editor', role: 'editor', password: 'galley-pass-123', allowWeb: true })).json();
+  assert.ok(mk.success, 'editor created');
+  const adminCookie = cookie;
+  cookie = '';
+  assert.ok((await (await call('POST', '/api/auth/login', { email: 'galley-ed@test.local', password: 'galley-pass-123' })).json()).success, 'editor login');
+  const efd = new FormData();
+  efd.append('file', new Blob([await manuscript()]), 'GP-17000 manuscript.docx');
+  const er = await (await call('POST', '/api/galley', null, efd)).json();
+  assert.ok(er.success, 'editor checklist');
+  const elist = await (await call('GET', '/api/galleys')).json();
+  assert.ok(!elist.allUsers && elist.checklists.every(c => c.id !== res.id), 'the editor does not see the Super Admin’s checklist');
+  assert.strictEqual((await call('GET', `/api/galley/${res.id}`)).status, 404, 'nor open it');
+  cookie = adminCookie;
+  const alist = await (await call('GET', '/api/galleys')).json();
+  const theirs = alist.checklists.find(c => c.id === er.id);
+  assert.ok(alist.allUsers && theirs && theirs.userName === 'Galley Editor' && !theirs.mine, 'the Super Admin sees the editor’s checklist and who checked it');
+  assert.ok(alist.checklists.find(c => c.id === res.id)?.mine, 'and their own');
+  assert.strictEqual((await call('GET', `/api/galley/${er.id}`)).status, 200, 'and opens it');
+  assert.strictEqual((await call('GET', `/api/galley/${er.id}/docx`)).status, 200, 'and downloads its Word form');
+  ok('every user’s checklists are shown to the Super Admin; editors see only their own');
+
+  await call('DELETE', `/api/galley/${er.id}`);
   await call('DELETE', `/api/galley/${res.id}`);
   console.log('galley proof checklist test passed');
   process.exit(0);

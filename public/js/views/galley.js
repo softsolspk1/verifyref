@@ -62,9 +62,9 @@ export async function renderGalleys(view) {
   const d = await api('/api/galleys');
   const box = $('#g-list', view);
   if (!d.checklists.length) { box.innerHTML = '<div class="card empty">No galley proof checklists yet. Upload an accepted manuscript above.</div>'; return; }
-  box.innerHTML = `<div class="card"><h3>Galley proof checklists</h3><table class="t"><tr><th>MS No</th><th>Title</th><th>Result</th><th>Updated</th><th></th></tr>
+  box.innerHTML = `<div class="card"><h3>Galley proof checklists</h3><table class="t"><tr><th>MS No</th><th>Title</th>${d.allUsers ? '<th>Checked by</th>' : ''}<th>Result</th><th>Updated</th><th></th></tr>
     ${d.checklists.map(s => `<tr><td><b>${esc(s.msNo || '—')}</b></td><td><a href="#/galley/${s.id}">${esc(s.title || s.filename || 'Manuscript')}</a><div class="muted" style="font-size:12px">${esc(s.filename || '')}</div></td>
-      <td>${badgeOf(s.outcome)}</td><td class="muted">${esc(fmtDate(s.updatedAt))}</td>
+      ${d.allUsers ? `<td>${esc(s.mine ? 'You' : s.userName || '—')}</td>` : ''}<td>${badgeOf(s.outcome)}</td><td class="muted">${esc(fmtDate(s.updatedAt))}</td>
       <td class="num"><button class="btn btn-sm" data-dl="${s.id}">Word</button> <button class="btn btn-sm btn-ghost" data-del="${s.id}" title="Delete">✕</button></td></tr>`).join('')}</table></div>`;
   $$('[data-dl]', box).forEach(b => (b.onclick = () => download(`/api/galley/${b.dataset.dl}/docx`).catch(e => toast(e.message, 'error'))));
   $$('[data-del]', box).forEach(b => (b.onclick = async () => {

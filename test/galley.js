@@ -59,6 +59,58 @@ async function manuscript() {
   return Packer.toBuffer(doc);
 }
 
+// A correct manuscript written the ways the first checklists misread (2-3 Dec 2026): each point must be answered Yes or
+// NA, not No. The corresponding author's address after the Introduction's first paragraph (a title-page footnote in the
+// Word file), letter affiliation marks, an abbreviation spelled out in the abstract, gene names, "(see table 1)",
+// "Supplementary Figure 1", a supplier's place at its first mention only, R named before the statistics software, a
+// paragraph of text after a table, a figure of structures (no statistics to state), "lack of fit" in the Discussion,
+// a "Limitations" paragraph before the Conclusion, "Author’s contributions", isolates from patients.
+async function wellWritten() {
+  const doc = new Document({ sections: [{ children: [
+    p('Tamoxifen lowers lipopolysaccharide-induced TRIM29 expression in macrophages'),
+    p('Ali Raza a, Sana Khan b*'),
+    p('a Department of Pharmacology, Faculty of Pharmacy, University of Karachi, Karachi, Pakistan'),
+    p('b Department of Microbiology, Faculty of Science, University of Karachi, Karachi, Pakistan'),
+    p('Abstract'),
+    p('Background: Lipopolysaccharide (LPS) drives macrophage inflammation. Objectives: To test tamoxifen against LPS. Methods: Macrophages were exposed to LPS with or without tamoxifen. Results: Tamoxifen lowered TRIM29 to 45.2% of control. Conclusion: Tamoxifen dampened the LPS response.'),
+    p('Keywords: Inflammation; Lipopolysaccharide; Macrophage; Tamoxifen'),
+    p('Introduction'),
+    p('Macrophages respond to LPS by expressing TRIM29 (Wang ', { text: 'et al.', italics: true }, ', 2020). The effect of tamoxifen on this response has not been thoroughly evaluated in macrophages. This study therefore combined expression assays and isolate testing to evaluate whether tamoxifen lowers TRIM29.'),
+    p('*Corresponding author: e-mail: sana.khan@uok.edu.pk'),
+    p('Materials and Methods'),
+    p('Tamoxifen (purity 99%, CAS 10540-29-1) and LPS were purchased from Sigma-Aldrich (St. Louis, MO, USA). Antibodies were diluted 1:1000 (Sigma-Aldrich, Cat# T5648). Bacterial isolates were collected from clinical laboratories; only one isolate per patient was included.'),
+    p('Gene lists were prepared with R software.'),
+    p('Statistical analysis'),
+    p('Data were analysed with GraphPad Prism 9.0 (GraphPad Software, San Diego, CA, USA) using one-way ANOVA.'),
+    p('Results'),
+    p('TRIM29 fell to 45.2% of control (see table 1). Supplementary Figure 1 shows the gating. The structures are shown in Fig. 1.'),
+    p('Table 1. TRIM29 expression in the groups'),
+    new Table({ rows: [
+      new TableRow({ children: ['Group', 'TRIM29 (% of control)'].map(cell) }),
+      new TableRow({ children: ['Control', '100.0 ± 2.1'].map(cell) }),
+      new TableRow({ children: ['LPS', '180.3 ± 4.2'].map(cell) }),
+      new TableRow({ children: ['LPS + tamoxifen', '45.2 ± 1.9*'].map(cell) })
+    ] }),
+    p('Values are mean ± SD (n = 6). *p < 0.05 compared with LPS (one-way ANOVA, Tukey test). LPS: lipopolysaccharide; TRIM29: tripartite motif-containing protein 29.'),
+    p('Docking against the receptor revealed a deep pocket near the binding site summarised in Table 1 and the modelling output files.'),
+    p('Fig. 1. Chemical structures of tamoxifen and its metabolite.'),
+    p('Discussion'),
+    p('Tamoxifen lowered TRIM29, as reported for other modulators (Ali ', { text: 'et al.', italics: true }, ', 2019). The model showed no lack of fit across the tested range.'),
+    p('Limitations of the study'),
+    p('A limitation of this study is the use of a single cell type. Future studies should test primary macrophages.'),
+    p('Conclusion'), p('Tamoxifen dampened the macrophage response to LPS.'),
+    p('Acknowledgments'), p('None.'),
+    p('Author’s contributions'), p('AR did the experiments; SK designed the study.'),
+    p('Funding'), p('None.'), p('Conflict of interest'), p('None.'),
+    p('Data availability statement'), p('Data are available on request.'),
+    p('Ethical approval'), p('Not required for isolates (approved by the institutional ethics committee, No. 3/2026).'),
+    p('References'),
+    p('Ali A, Khan B and Raza C (2019). Seed oils and macrophages. J. Ethnopharmacol., 230(2): 10-15.'),
+    p('Wang D, Smith E and Lee F (2020). TRIM29 in inflammation. Front. Immunol., 11(1): 100-106.')
+  ] }] });
+  return Packer.toBuffer(doc);
+}
+
 (async () => {
   const app = require('../server');
   const port = await app.start({ port: 0 });
@@ -106,8 +158,26 @@ async function manuscript() {
   assert.strictEqual(s.outcome, 'corrections');
   ok('planted faults answered No with their places; the correct parts Yes; figure values left to the editor');
 
+  // the ways of writing that were misread
+  {
+    const wf = new FormData();
+    wf.append('file', new Blob([await wellWritten()]), 'GP-17001 manuscript.docx');
+    const w = await (await call('POST', '/api/galley', null, wf)).json();
+    assert.ok(w.success, `second checklist: ${w.message}`);
+    const B = k => w.sheet.items[k];
+    const right = {
+      'title-complete': 'yes', email: 'yes', abbreviations: 'yes', 'intro-gap': 'yes', chemicals: 'yes', criteria: 'na', 'stat-software': 'yes',
+      'table-order': 'yes', 'fig-order': 'yes', 'fig-captions': 'yes', 'table-footnotes': 'yes', limitations: 'yes', declarations: 'yes', 'results-tables': 'yes', duplicates: 'yes'
+    };
+    for (const [k, v] of Object.entries(right)) assert.strictEqual(B(k).value, v, `${k}: expected ${v}, got ${B(k).value} – ${B(k).evidence} ${JSON.stringify(B(k).details)}`);
+    assert.ok(/sana\.khan@uok\.edu\.pk/.test(B('email').evidence), 'the address after the Introduction’s first paragraph');
+    assert.ok(/2 author/.test(B('title-complete').evidence) && !/Raza/.test(w.sheet.title), 'authors with letter marks are authors, not the title');
+    assert.ok(/Future studies/.test(B('limitations').details.join(' ')), 'the future direction quoted');
+    ok('a correct manuscript written in the ways misread before is answered Yes / NA throughout');
+  }
+
   // the editor's change
-  const put = await (await call('PUT', `/api/galley/${res.id}`, { items: { 'results-figures': 'yes', declarations: 'yes' }, notes: { declarations: 'COI added in proof' } })).json();
+  const put =await (await call('PUT', `/api/galley/${res.id}`, { items: { 'results-figures': 'yes', declarations: 'yes' }, notes: { declarations: 'COI added in proof' } })).json();
   assert.strictEqual(put.sheet.items['results-figures'].value, 'yes');
   assert.strictEqual(put.sheet.items.declarations.note, 'COI added in proof');
   assert.strictEqual(put.sheet.summary.open, s.summary.open - 1, 'one point fewer to check');

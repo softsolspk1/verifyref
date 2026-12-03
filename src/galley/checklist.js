@@ -88,12 +88,33 @@ function around(text, i, len = 0, max = 180) {
   const b = Math.min(text.length, i + len + max / 2);
   return clip(text.slice(a, b), max);
 }
+/** The numbers of a text by value ("1,547" -> 1547), for comparing values written differently */
+function numbersIn(text) {
+  const out = [];
+  for (const m of String(text || '').matchAll(/(?<![\w.])\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d])|(?<![\w.])\d+(?:\.\d+)?/g)) out.push(m[0].replace(/,/g, ''));
+  return out;
+}
+/** x ("60.0%", "45.2") is among the numbers: the same value, or the same when rounded to the less precise of the two
+ * ("45.23" in a table, "45.2" in the text) */
+function hasNumber(x, nums) {
+  const s = x.replace(/[%\s]/g, '');
+  const v = Number(s), d = (s.split('.')[1] || '').length;
+  return nums.some(n => {
+    const w = Number(n), e = (n.split('.')[1] || '').length;
+    if (w === v) return true;
+    const p = Math.min(d, e);
+    return p < Math.max(d, e) && p >= 1 && Math.abs(w - v) <= 0.5 * 10 ** -p + 1e-9;
+  });
+}
 const ans = (value, evidence, details = [], how = 'auto') => ({ value, auto: value, evidence: clip(evidence, 600), details: details.slice(0, 25).map(d => clip(d, 300)), how });
 const COUNTRIES = /\b(?:USA|U\.S\.A\.?|United States|UK|U\.K\.|United Kingdom|England|Germany|France|Italy|Spain|Switzerland|Netherlands|Belgium|Sweden|Denmark|Norway|Finland|Austria|Ireland|Poland|Czech Republic|Hungary|Portugal|Greece|Turkey|T[üu]rkiye|Israel|Iran|Iraq|Saudi Arabia|UAE|United Arab Emirates|Qatar|Kuwait|Egypt|Nigeria|South Africa|Kenya|India|Pakistan|Bangladesh|Sri Lanka|Nepal|China|P\.?\s?R\.?\s?China|Japan|Korea|Republic of Korea|Taiwan|Hong Kong|Singapore|Malaysia|Thailand|Indonesia|Vietnam|Philippines|Australia|New Zealand|Canada|Mexico|Brazil|Argentina|Chile|Colombia|Russia|Ukraine)\b/;
 
 // ------------------------------------------------------------------ the Word file: runs with their formatting, tables
 
 const decodeXml = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+// Symbol-font characters (<w:sym w:char="F0B1"/>): ± ≤ ≥ × and the Greek letters written with the Symbol font
+const SYMBOL = { B1: '±', A3: '≤', B3: '≥', B4: '×', 61: 'α', 62: 'β', 63: 'χ', 64: 'δ', 67: 'γ', '6B': 'κ', '6D': 'μ', 70: 'π', 73: 'σ' };
+const symChar = c => SYMBOL[String(c || '').toUpperCase().replace(/^F0/, '')] || ' ';
 /** A paragraph's text with an italic flag per character */
 function paraOf(xml) {
   let text = '', ital = [];
@@ -101,8 +122,8 @@ function paraOf(xml) {
     const pr = (r.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [''])[0];
     const it = /<w:i(?:\s+w:val="(?:1|true|on)")?\s*\/>/.test(pr) || /<w:i>/.test(pr);
     const notIt = /<w:i\s+w:val="(?:0|false|off)"/.test(pr);
-    for (const m of r.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\/>/g)) {
-      const t = m[1] !== undefined ? decodeXml(m[1]) : ' ';
+    for (const m of r.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\/>|<w:sym\b[^>]*?w:char="([0-9A-Fa-f]+)"[^>]*\/>/g)) {
+      const t = m[1] !== undefined ? decodeXml(m[1]) : m[2] ? symChar(m[2]) : ' ';
       text += t;
       for (let k = 0; k < t.length; k++) ital.push(it && !notIt);
     }
@@ -131,25 +152,45 @@ async function readDocx(buffer, filename = '') {
         paras.push(q);
       }
     }
-    // the caption before a table and its footnotes after it (the short paragraphs up to the next caption or heading)
-    for (const t of tables) {
-      const own = paras.findIndex(p => p.table === tables.indexOf(t) + 1);
+    // the caption before a table (or, failing that, right after it) and its footnotes after it
+    for (const [k, t] of tables.entries()) {
+      const own = paras.findIndex(p => p.table === k + 1);
+      const end = own < 0 ? -1 : paras.findIndex((p, i) => i > own && p.table !== k + 1);
       const before = paras.slice(Math.max(0, own - 3), own).filter(p => !p.table && p.text.trim()).map(p => p.text.trim());
-      t.caption = [...before].reverse().find(x => /^table\s*\d+/i.test(x)) || before[before.length - 1] || '';
+      const nextText = end > 0 ? paras.slice(end, end + 2).filter(p => !p.table).map(p => p.text.trim()) : [];
+      t.caption = [...before].reverse().find(x => TABLE_CAP.test(x)) || nextText.find(x => TABLE_CAP.test(x)) || before[before.length - 1] || '';
       const after = [];
-      for (let i = own; i < paras.length; i++) {
+      for (let i = end; i > 0 && i < paras.length; i++) {
         const p = paras[i];
-        if (p.table) continue;
+        if (p.table) break;
         const x = p.text.trim();
         if (!x) { if (after.length) break; continue; }
-        if (/^(?:table|fig(?:ure)?\.?)\s*\d+/i.test(x) || (x.length < 60 && /^[A-Z][A-Za-z ]+$/.test(x) && after.length) || after.length >= 4 || x.length > 700) break;
+        if (x === t.caption) continue;
+        if (!isFootnote(x) || after.length >= 4) break;
         after.push(x);
       }
       t.footnote = after.join(' ');
-      t.number = +(t.caption.match(/^table\s*(\d+)/i) || [])[1] || tables.indexOf(t) + 1;
+      // the number from its caption: "Table S1" is supplementary, a box without a "Table n" caption (abbreviations) has none
+      const cm = t.caption.match(TABLE_CAP);
+      t.supplementary = !!(cm && cm[1]);
+      t.number = cm && !cm[1] ? +cm[2] : null;
     }
-    return { paras, tables };
+    // e-mail addresses in the footnotes, end notes and page headers (a title-page footnote "*Corresponding author: ...")
+    const notes = [];
+    for (const f of Object.keys(z.files).filter(n => /^word\/(?:footnotes|endnotes|header\d*|footer\d*)\.xml$/.test(n))) {
+      for (const p of (await z.file(f).async('string')).match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []) { const q = paraOf(p).text.trim(); if (q) notes.push(q); }
+    }
+    return { paras, tables, notes };
   } catch (e) { return null; }
+}
+const TABLE_CAP = /^table\s*(S)?\s*(\d+)\b/i;
+/** A table's footnote: a short note under it ("Values are mean ± SD", "*p < 0.05", "ALT: alanine aminotransferase"),
+ * not the next paragraph of the text or a heading ("2.4 Selection of ...", "Molecular docking against MexB ...") */
+function isFootnote(x) {
+  if (x.length > 600 || /^(?:table|fig(?:ure)?\.?)\s*S?\d+/i.test(x) || /^\d+(?:\.\d+)+\.?\s+[A-Z]/.test(x)) return false;
+  if (/^(?:notes?|abbreviations?|key|source|legend|data (?:are|were|is)|values?|results? (?:are|were)|each value|all values|mean|n\s*=|[*#†‡§¶]|[a-e]\s*[,:]|\(?[a-e]\)?\s+[A-Z]|significan|p\s*[<≤=]|statistic|NS\b|ND\b|\w{1,10}\s*[:=]\s*\w)/i.test(x)) return true;
+  // a run of definitions ("ALT, alanine aminotransferase; AST, ...") or the statistics the note explains
+  return x.length < 300 && ((x.match(/;/g) || []).length >= 2 || /±|\bSD\b|\bSEM\b|\bp\s*[<≤]|\bn\s*=\s*\d|ANOVA|t-test|significant/i.test(x)) && !/\b(?:Table|Fig(?:ure)?\.?)\s*\d+\b/.test(x);
 }
 
 // ------------------------------------------------------------------ the manuscript's parts
@@ -169,18 +210,25 @@ function sectionsOf(text) {
 function figureCaptions(lines) {
   const out = [];
   for (const l of lines) {
-    const m = l.match(/^\s*(?:Fig(?:ure)?\.?)\s*(\d+)\s*[.:–\-)]?\s*(.*)$/i);
-    if (m && m[2].length > 8 && !/^(?:shows?|illustrates?|demonstrates?|presents?|depicts?)\b/i.test(m[2])) out.push({ n: +m[1], text: l.trim() });
+    // "Fig. 1.", "Figure 2:", "Fig. 3c-6f." (one caption for Figs. 3-6), "Figures 7-9."
+    const m = l.match(/^\s*(?:[Ff]ig(?:ure)?s?|FIG(?:URE)?S?)\.?\s*(\d+)([a-z]{0,2}|[A-Z](?=[\s.:–-]))(?:\s*[-–]\s*(\d+)[A-Za-z]{0,2})?\s*[.:–\-)|]?\s*(.*)$/);
+    if (!m) continue;
+    const rest = m[4];
+    // a sentence of the text that starts with the figure ("Fig. 10j illustrates the interaction ...") is not its caption
+    if (rest.length <= 8 || /^(?:shows?|showed|illustrates?|demonstrates?|presents?|depicts?|displays?|summari[sz]es?|compares?|indicates?|reveals?|represents?|provides?|confirms?|highlights?|was|were|is|are|also|further|clearly|in|and)\b/i.test(rest)) continue;
+    const a = +m[1], b = m[3] ? +m[3] : a;
+    out.push({ n: a, to: b >= a && b - a < 20 ? b : a, text: l.trim(), body: rest });
   }
   // one caption per number (the first, a figure's later mention in a sentence is not a caption)
   const seen = new Set();
   return out.filter(c => !seen.has(c.n) && seen.add(c.n));
 }
-/** The numbers called out in the text, in the order of their first mention ("Fig. 1", "Figs. 2 and 3", "Fig. 4A-C", "Figures 5-7") */
+/** The numbers called out in the text, in the order of their first mention ("Fig. 1", "Figs. 2 and 3", "Fig. 4A-C",
+ * "Figures 5-7", "table 1"); "Supplementary Figure 1" / "Fig. S1" are the supplementary material's, not counted here */
 function callouts(text, kind) {
   const re = kind === 'fig'
-    ? /\bFig(?:ure)?s?\.?\s*((?:\d+[A-Za-z]?(?:\s*[-–]\s*[A-Za-z])?(?:\s*(?:,|and|&|[-–]|to)\s*)?)+)/g
-    : /\bTables?\s*((?:\d+(?:\s*(?:,|and|&|[-–]|to)\s*)?)+)/g;
+    ? /(?<!Supplementary\s|Suppl\.\s|Supplemental\s)\b[Ff]ig(?:ure)?s?\.?\s*((?:\d+[A-Za-z]?(?:\s*[-–]\s*[A-Za-z])?(?:\s*(?:,|and|&|[-–]|to)\s*)?)+)/g
+    : /(?<!Supplementary\s|Suppl\.\s|Supplemental\s)\b[Tt]ables?\s*((?:\d+(?:\s*(?:,|and|&|[-–]|to)\s*)?)+)/g;
   const order = [];
   for (const m of text.matchAll(re)) {
     const s = m[1];
@@ -193,8 +241,14 @@ function callouts(text, kind) {
   }
   return order;
 }
-function orderCheck(order, numbered, kind) {
+/** groups: the numbers sharing one caption ("Fig. 3c-6f": [3, 4, 5, 6]): citing one of them cites the group */
+function orderCheck(order, numbered, kind, groups = []) {
   const label = kind === 'fig' ? 'Fig.' : 'Table';
+  const groupOf = n => groups.find(g => g.includes(n));
+  // a cited figure stands for its whole group: the group's numbers count as cited, in order, at that point
+  const seq = [];
+  for (const n of order) for (const k of groupOf(n) || [n]) if (!seq.includes(k)) seq.push(k);
+  order = seq;
   const problems = [];
   let max = 0;
   for (const n of order) {
@@ -220,39 +274,98 @@ function isFormula(t) {
   const p = s.match(/[A-Z][a-z]?\d*/g) || [];
   return p.join('') === s && p.every(x => ELEMENTS.has(x.replace(/\d+/, ''))) && (/\d/.test(s) || p.some(x => /[a-z]/.test(x)));
 }
-/** An abbreviation as written, without a plural "s" or a hyphenated word after it ("PT-based" -> "PT") */
-const abbrToken = t => t.replace(/-[a-z].*$/, '').replace(/s$/, '');
+/** An abbreviation as written, without a plural "s" ("RBCs" -> "RBC", not "UV-Vis" -> "UV-Vi") or a hyphenated word after
+ * it ("PT-based" -> "PT") */
+const abbrToken = t => t.replace(/-[a-z].*$/, '').replace(/(?<=[A-Z0-9])s$/, '');
 const COMMON_ABBR = new Set(('DNA RNA mRNA miRNA cDNA PCR USA UK EU WHO FDA ANOVA SPSS SD SEM SE CI OR HR IQR BMI HIV AIDS COVID UV IR NMR LC MS GC ' +
   'ISO IUPAC USP BP NaCl HCl NaOH KCl KOH CO2 O2 H2O H2O2 ATP ADP NADH NADPH NAD AM PM II III IV VI VII VIII IX XI XII PJPS CAS ' +
-  'RPM ID CEO MD PhD MSc BSc DMSO EDTA PBS DPPH MTT ELISA HPLC TLC FTIR XRD SEM-EDX TEM IC50 EC50 LD50 ED50 MIC MBC ' +
+  'RPM ID CEO MD PhD MSc BSc DMSO EDTA PBS DPPH ABTS MTT ELISA HPLC TLC FTIR XRD SEM-EDX TEM IC50 EC50 LD50 ED50 MIC MBC ' +
   'ALT AST ALP LDH HDL LDL VLDL TG TC SOD CAT GSH GPx MDA ROS TNF IL NF TGF VEGF COX iNOS NO MAPK ERK JNK AKT PI3K mTOR ' +
-  'SARS GraphPad IBM SAS USD PKR INR CRP ESR HbA1c FBS RBC WBC Hb Hct MCV MCH MCHC PLT DPX H&E').split(/\s+/));
-
-function abbreviationCheck(text) {
-  const defined = new Map(); // abbreviation -> position of its definition
-  for (const m of text.matchAll(/([A-Za-z][A-Za-z-]+(?:\s+[A-Za-z][A-Za-z-]+){0,8})\s*\(\s*([A-Z][A-Za-z0-9-]*[A-Z0-9][A-Za-z0-9-]*s?)\s*\)/g)) {
-    const ab = m[2].replace(/s$/, '');
-    if (!defined.has(ab)) defined.set(ab, m.index);
+  'SARS GraphPad IBM SAS USD PKR INR CRP ESR HbA1c FBS RBC WBC Hb Hct MCV MCH MCHC PLT DPX H&E GC-MS LC-MS UV-Vis HPLC-MS UPLC ' +
+  'FITC DAPI CID CLSI ATCC CONSORT STROBE PRISMA ARRIVE CARE TREND STARD NIST NCBI BLAST USA SPF IACUC IRB GmbH LLC NY CA MA MO MD NJ PA TX').split(/\s+/));
+// English words, company and software names written in capitals: not abbreviations to spell out
+const CAPS_WORDS = new Set(('AND OR THE OF IN ON FOR WITH NOT TO BY AT AS IS ARE WAS BE FROM ALL NO YES NA NS ND MERCK SIGMA ALDRICH FLUKA ' +
+  'BDH OXOID DIFCO HIMEDIA MEGA MOE PYMOL ORIGIN PRISM EXCEL STATA MINITAB MATLAB JMP FEI ZEISS NIKON OLYMPUS LEICA BRUKER AGILENT SHIMADZU ' +
+  'WATERS THERMO').split(/\s+/));
+const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** A capitalised token that is an abbreviation to spell out: not a gene, strain, compound or accession code with digits
+ * ("TRIM29", "PA01", "MG132", "GSE87473"), a hyphenated name ("Xian-Hua", "Stat-Ease", "Chi-Square"), a chemical group
+ * ("CO", "NH", "CH"), a word in capitals, nor a software or company name */
+function abbrCandidate(ab, text, at) {
+  if (ab.length < 2 || ab.length > 10 || COMMON_ABBR.has(ab) || CAPS_WORDS.has(ab) || isFormula(ab) || /^[A-Z][a-z]+[A-Z]?[a-z]+$/.test(ab)) return false;
+  // ... a gene or protein name (MexB, MexAB-OprM) or a letter code glued to a word in a table (CEthanol)
+  // ... a unit (MPa, kDa), a bond (O-H, N-H), a dye after its protein letter ("Annexin V-FITC")
+  if (/^(?:MPa|kPa|GPa|kDa|MHz|GHz|kHz|mAU|kV|mV|mA|kcal|kJ)$/.test(ab) || /^[A-Z][a-z]?-[A-Z][a-z]?$/.test(ab) || (/^[A-Z]-/.test(ab) && COMMON_ABBR.has(ab.slice(2)))) return false;
+  if (/^(?:[IVXLC]+|[A-Z]\d*)$/.test(ab) || /\d/.test(ab) || /^[A-Z][a-z]{2,}[A-Z]/.test(ab) || /^[A-Z]{2}[a-z]{3,}$/.test(ab) || /^[A-Z][a-z]+-[A-Z]/.test(ab) || /^[A-Z]-[A-Z][a-z]/.test(ab) || /^[CHNOS]{2,3}$/.test(ab)) return false;
+  if (at != null) {
+    const before = text.slice(Math.max(0, at - 3), at), after = text.slice(at + ab.length, at + ab.length + 25);
+    if (/\d-$/.test(before) || /\w\.$/.test(before) || /^[.](?:LIB|lib|exe|txt)\b/.test(after) || /^\s*(?:software|program(?:me)?|package|suite|version|v\s?\d|\d+(?:\.\d+)*\s*(?:software|\())/i.test(after)) return false;
+    // a word in capitals among others (a heading, "SKIN AND SUBCUTANEOUS TISSUE DISORDERS")
+    if (/^[A-Z]+$/.test(ab) && /\b[A-Z]{2,}\s+[A-Z]{2,}\b/.test(text.slice(Math.max(0, at - 25), at + ab.length + 25)) && ab.length >= 3) return false;
+    // factor codes of a design ("AB, AC, AD, BC"): three or more two-letter codes of A-H in the sentence
+    if (/^[A-H]{2}$/.test(ab) && (text.slice(Math.max(0, at - 120), at + 120).match(/\b[A-H]{2}\b/g) || []).length >= 3) return false;
   }
-  // "ABC (full name)" defines it too
-  for (const m of text.matchAll(/\b([A-Z][A-Z0-9-]{1,9})\s*\(\s*([a-z][a-z-]+(?:\s+[a-z][A-Za-z-]+){1,8})\s*\)/g)) if (!defined.has(m[1])) defined.set(m[1], m.index);
+  return true;
+}
+/** Where each abbreviation is spelled out: "full name (ABC)", "(ABC; ...)", "(ABC, ...)", "ABC (full name)", and the
+ * glossaries of the abbreviation lists and table notes ("ABC: full name", "ABC, full name;", "ABC = full name") */
+function definitionsIn(text) {
+  const defined = new Map();
+  const add = (ab, at) => { ab = ab.replace(/(?<=[A-Z0-9])s$/, ''); if (!defined.has(ab) || defined.get(ab) > at) defined.set(ab, at); };
+  for (const m of text.matchAll(/([\p{L}\p{N}][\p{L}\p{N}'’-]*(?:\s+[\p{L}\p{N}][\p{L}\p{N}'’-]*){0,8})\s*\(\s*([A-Z][A-Za-z0-9-]*[A-Z0-9][A-Za-z0-9-]*s?)\s*[),;]/gu)) add(m[2], m.index);
+  for (const m of text.matchAll(/\b([A-Z][A-Za-z0-9-]{1,9})\s*\(\s*([A-Za-z][a-z-]+(?:\s+[A-Za-z][A-Za-z-]+){1,8})\s*\)/g)) add(m[1], m.index);
+  for (const m of text.matchAll(/(?:^|[\n;.]\s*|\bAbbreviations?\s*:\s*)([A-Z][A-Za-z0-9-]{1,9})\s*(?:[:=]|,(?=\s*[a-z]))\s*[A-Za-z][a-z]/g)) add(m[1], m.index);
+  return defined;
+}
+
+/** text: the part checked (from the abstract on); defsText: the whole manuscript's text, where the definitions are looked
+ * for (an affiliation's "(SZABIST)" counts) */
+function abbreviationCheck(text, defsText = text) {
+  const offset = Math.max(0, defsText.indexOf(text.slice(0, 60)));
+  const defined = definitionsIn(defsText);
   const firstUse = new Map(), uses = new Map();
   for (const m of text.matchAll(/\b([A-Z][A-Za-z0-9-]*[A-Z][A-Za-z0-9-]*)\b/g)) {
     const ab = abbrToken(m[1]);
-    if (ab.length < 2 || ab.length > 10 || COMMON_ABBR.has(ab) || isFormula(ab) || /^[A-Z][a-z]+[A-Z]?[a-z]+$/.test(ab) || /^(?:[IVXLC]+|[A-Z]\d*)$/.test(ab) || /\d{3,}/.test(ab)) continue;
-    // a word in capitals (a heading, "RESULTS") is not an abbreviation
-    if (/^[A-Z]{4,}$/.test(ab) && /\b[A-Z]{4,}\s+[A-Z]{3,}\b/.test(text.slice(Math.max(0, m.index - 20), m.index + ab.length + 20))) continue;
+    if (!abbrCandidate(ab, text, m.index)) continue;
     uses.set(ab, (uses.get(ab) || 0) + 1);
-    if (!firstUse.has(ab)) firstUse.set(ab, m.index);
+    if (!firstUse.has(ab)) firstUse.set(ab, m.index + offset);
   }
   const never = [], late = [];
   for (const [ab, n] of uses) {
     if (n < 2) continue;
     if (!defined.has(ab)) never.push(`${ab} (used ${n}×)`);
-    else if (firstUse.get(ab) < defined.get(ab) - 2) late.push(`${ab} (used before it is spelled out: “${clip(text.slice(Math.max(0, firstUse.get(ab) - 40), firstUse.get(ab) + 40), 90)}”)`);
+    else if (firstUse.get(ab) < defined.get(ab) - 2) late.push(`${ab} (used before it is spelled out: “${clip(defsText.slice(Math.max(0, firstUse.get(ab) - 40), firstUse.get(ab) + 40), 90)}”)`);
   }
-  return { never, late };
+  return { never, late, defined };
 }
+/** The abbreviations of a caption or table that it does not define itself (genes and codes with digits only when the
+ * manuscript spells them out somewhere, i.e. they are abbreviations) */
+function undefinedIn(t, own, defined) {
+  const out = [];
+  for (const m of t.matchAll(/\b([A-Z][A-Za-z0-9-]*[A-Z][A-Za-z0-9-]*)\b/g)) {
+    const a = abbrToken(m[1]);
+    if (out.includes(a) || /^(?:Fig|Table)$/i.test(a) || a.length < 2 || a.length > 10 || COMMON_ABBR.has(a) || CAPS_WORDS.has(a) || isFormula(a)) continue;
+    if (!abbrCandidate(a, t, m.index) && !(defined.has(a) && !/^[A-Z][a-z]+-[A-Z]/.test(a) && !/^[A-Z][a-z]+[A-Z]?[a-z]+$/.test(a))) continue;
+    const e = escRe(a);
+    if (new RegExp(`\\b${e}s?\\s*(?:[:=,]|\\(\\s*[a-z])|\\(\\s*${e}s?\\s*[),;]|${e}s?\\s*[-–]\\s*[a-z]`).test(own)) continue;
+    out.push(a);
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ the Introduction and Discussion's statements
+
+// a knowledge gap: "remains unclear", "has not been thoroughly evaluated", "remain conspicuously scarce", "a notable dearth of"
+const GAP_RE = new RegExp(String.raw`[^.]*\b(?:(?:remains?|remained) (?:\w+ly )?(?:unclear|unknown|limited|elusive|poorly understood|scarce|unexplored|uncertain|controversial|unresolved|to be (?:determined|elucidated|clarified|explored|established|investigated))` +
+  String.raw`|little (?:is|has been) (?:known|reported|studied)|(?:limited|scarce|insufficient|sparse|lack of|no|few) (?:data|information|studies|research|evidence|reports?|investigations?)` +
+  String.raw`|(?:not|never) (?:been |yet (?:been )?)?(?:\w+ly )?(?:explored|investigated|studied|elucidated|reported|evaluated|assessed|examined|characteri[sz]ed|established|understood|addressed|determined|documented|defined|clear)` +
+  String.raw`|has (?:yet|still) to be|have (?:yet|still) to be|yet to be|dearth|paucity|understudied|under-?explored|scarcity|knowledge gap|research gap|\bgap\b[^.]{0,30}\b(?:knowledge|literature|research)|unanswered|unknown whether|it is unclear|does not (?:directly )?(?:prove|establish|explain|address)|is (?:still )?(?:poorly|incompletely|not well) understood[^.]*`
+  + String.raw`)\b[^.]*\.`, 'i');
+// the aim: "aimed to", "The objective of this study", "This study therefore combined ... to evaluate whether", "Here, we ..."
+const AIM_RE = new RegExp(String.raw`[^.]*\b(?:aim(?:ed|s)?\b|objectives? (?:of|was|were|is|are)|the purpose of (?:this|the present|our)|this (?:study|work|research|investigation|paper|article)[^.]{0,320}\b(?:to (?:evaluate|investigate|assess|determine|explore|examine|compare|characteri[sz]e|identify|develop|establish|test|analy[sz]e|elucidate|study))` +
+  String.raw`|(?:we|this study|the present study|the current study) (?:therefore |thus |hence )?(?:\w+ly )?(?:aimed|sought|set out|investigated|evaluated|examined|assessed|explored|compared|hypothesi[sz]ed|determined|analy[sz]ed|developed|characteri[sz]ed)|the (?:present|current) (?:study|work|investigation|research) (?:was|is|has|therefore|thus|aims?|aimed|evaluated|investigated|examined|assessed|explored|sought|adopted|designed)|here,? we\b|in this (?:study|work),? we\b|hypothesi[sz]ed that)[^.]*\.`, 'i');
+const LIM_RE = /[^.\n]*\b(?:limitations?|limited by|shortcomings?|drawbacks?|a weakness|caveats?|small sample size|sample size was (?:small|limited)|should be interpreted with caution|cannot (?:be )?(?:fully )?(?:rule[sd]? out|exclude[sd]?|discriminate|determine[sd]?|establish(?:ed)?|generali[sz]ed?)|was not (?:assessed|measured|evaluated|possible)|were not (?:assessed|measured|evaluated|available)|lacks? (?:of )?(?:a |an )?(?:control|clinical|validation|long-term|in vivo|follow-up|data|replication|randomi[sz]ation|blinding))\b[^.\n]*(?:\.|$)/im;
+const FUT_RE = /[^.\n]*\b(?:future (?:studies|research|work|investigations?|trials?|directions?|perspectives?|experiments?)|in the future|for further (?:studies|research|work)|further (?:studies|research|investigations?|work|trials?|experiments?|validation|evaluation)|warrants? (?:further|future)|(?:should|could|will|need to|needs to|must) be (?:explored|investigated|studied|examined|evaluated|validated|confirmed|tested|conducted|addressed)|remains? to be (?:determined|explored|investigated|elucidated))\b[^.\n]*(?:\.|$)/im;
 
 // ------------------------------------------------------------------ the AI reading (three judgement questions)
 
@@ -313,6 +426,9 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   const lines = body.split('\n');
   const docx = await readDocx(buffer, filename);
   const tables = docx?.tables || [];
+  // a part of the text without the tables' cells and captions (the Word file's text holds them where they stand)
+  const cellLines = new Set(tables.flatMap(t => t.rows.flat()).map(c => c.replace(/\s+/g, ' ').trim()).filter(Boolean));
+  const withoutTables = t => String(t || '').split('\n').filter(l => !cellLines.has(l.replace(/\s+/g, ' ').trim()) && !/^\s*table\s*S?\d+\s*[.:]/i.test(l)).join('\n');
   // the main text: from the Introduction (or the end of the abstract) to the references, without the captions
   const mainStart = S.at('introduction')?.start ?? (S.at('keywords')?.start ?? S.at('abstract')?.start ?? 0);
   const main = body.slice(mainStart);
@@ -325,12 +441,17 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   const ai = await aiP;
 
   // ---- Title page
+  // a heading on the title page is not an author ("Key Highlights"); "Prof. Dr. Kashif Ali" is "Kashif Ali" again
+  meta.authors = (meta.authors || []).map(a => ({ ...a, name: a.name.replace(/^(?:(?:dr|prof|professor)\.?\s+)+/i, '') }))
+    .filter((a, k, all) => !/\b(?:highlights?|graphical|abstract|keywords?|summary|running|orcid|contributing|corresponding)\b/i.test(a.name) && all.findIndex(b => b.name.toLowerCase() === a.name.toLowerCase()) === k);
   {
     const missing = [];
     if (!meta.title) missing.push('title');
     if (!meta.authors?.length) missing.push("authors' names");
     if (!meta.affiliations?.length) missing.push('affiliations');
-    const incomplete = (meta.affiliations || []).filter(a => !COUNTRIES.test(a) && a.split(',').length < 3);
+    // the corresponding author's address repeats part of an affiliation ("University of Karachi"): not one of its own
+    meta.affiliations = (meta.affiliations || []).filter((a, k, all) => !all.some((b, j) => j !== k && b.length > a.length && b.includes(a.replace(/[.,;\s]+$/, ''))));
+    const incomplete = meta.affiliations.filter(a => !COUNTRIES.test(a) && a.split(',').length < 3);
     const det = [];
     if (meta.authors?.length) det.push(`${meta.authors.length} author(s): ${listOf(meta.authors.map(a => a.name), 12)}`);
     if (meta.affiliations?.length) det.push(...meta.affiliations.slice(0, 8).map(a => `Affiliation: ${a}`));
@@ -339,12 +460,21 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       missing.length ? `Not found on the title page: ${missing.join(', ')}` : incomplete.length ? `${incomplete.length} affiliation(s) without the city and country` : `Title, ${meta.authors.length} author(s) and ${meta.affiliations.length} affiliation(s) found; check the spelling against the submission system`, det);
   }
   {
-    const head = body.slice(0, Math.min(body.length, (S.at('introduction')?.start || 6000) + 500));
-    const emails = uniq(head.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []);
-    const corr = head.match(/correspond[a-z]*/i);
-    const bad = (head.match(/\S+@\S+/g) || []).map(x => x.replace(/[.,;:)]+$/, '')).filter(x => !/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(x) && !/^https?:/i.test(x));
+    // the corresponding author's address may be a title-page footnote, which the Word file places after the Introduction's
+    // first paragraph or in its footnotes (checklists 4 and 5, 2 Dec 2026: "No e-mail address" for an address that was there)
+    const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
+    const where = [body.slice(0, Math.min(body.length, (S.at('introduction')?.start || 6000) + 500)), ...(docx?.notes || [])].join('\n');
+    const elsewhere = [...body.matchAll(/[^\n]{0,160}\bcorrespond\w*[^\n]{0,200}/gi)].map(m => m[0]).filter(l => l.includes('@')).join('\n');
+    const all = `${where}\n${elsewhere}`;
+    const emails = uniq(all.match(EMAIL) || []);
+    // the corresponding author: the address after a "Corresponding author" / "Correspondence" label (or one marked "*")
+    const corrMails = uniq([...all.matchAll(/(?:correspond\w*|\*)[^\n@]{0,80}?([A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})/gi)].map(m => m[1]));
+    // a "Corresponding author" label, or the corresponding author marked "*" on the author line
+    const corr = /correspond/i.test(all) || (emails.length > 0 && /[A-Za-z][\d,\s]*\*/.test(body.slice(0, 1500)));
+    const bad = (all.match(/\S+@\S+/g) || []).map(x => x.replace(/^[(<[“"']+|[.,;:)>\]”"']+$/g, '')).filter(x => !/^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/.test(x) && !/^https?:/i.test(x));
+    const shown = corrMails.length ? corrMails : emails;
     items.email = ans(emails.length && !bad.length ? (corr ? 'yes' : 'no') : 'no',
-      emails.length ? `${corr ? 'Corresponding author' : 'No “Corresponding author” label;'} e-mail: ${emails.slice(0, 3).join(', ')}` : 'No e-mail address on the title page', bad.map(b => `Not a valid e-mail address: ${b}`));
+      emails.length ? `${corr ? 'Corresponding author' : 'No “Corresponding author” label;'} e-mail: ${shown.slice(0, 3).join(', ')}` : 'No e-mail address on the title page or in its footnotes', bad.map(b => `Not a valid e-mail address: ${b}`));
   }
   {
     const stop = new Set('the of and in on for with to a an by from at as its their among between using based study effect effects role evaluation analysis assessment'.split(' '));
@@ -366,16 +496,21 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   }
   {
     // the numbers of the abstract's Results part must be in the Results section (its text or its tables)
-    const rm = abstract.match(/\b(?:results?|findings)\s*[:.]?\s*([\s\S]*?)(?=\b(?:conclusions?|interpretation)\s*[:.]|$)/i);
-    const absRes = rm ? rm[1] : '';
+    // an abstract without a "Results:" part: its numbers after the methods (an unstructured abstract states the
+    // results without a heading)
+    const rm = abstract.match(/\b(?:results?|findings)\s*[:.]\s*([\s\S]*?)(?=\b(?:conclusions?|interpretation)\s*[:.]|$)/i) || abstract.match(/(?:^|\n)\s*(?:results?|findings)\s*\n([\s\S]*?)(?=\n\s*conclusions?\b|$)/i);
+    const structured = !!rm;
+    const absRes = rm ? rm[1] : abstract.replace(/\b(?:conclusions?|interpretation)\s*[:.][\s\S]*$/i, '');
     const tableText = tables.map(t => t.rows.flat().join(' ')).join(' ');
-    const where = `${results} ${discussion} ${tableText}`;
-    const nums = uniq((absRes.match(/(?<![\w.])\d+(?:\.\d+)?(?:\s*%)?/g) || []).map(x => x.replace(/\s+/g, ''))
+    const where = `${results} ${discussion} ${conclusion} ${tableText}${structured ? '' : ` ${methods}`}`;
+    const nums = uniq((absRes.match(/(?<![\w.,−-])\d+(?:\.\d+)?(?:\s*%)?/g) || []).map(x => x.replace(/\s+/g, ''))
       .filter(x => /\.|%/.test(x) && !/^0\.0[15]$|^0\.001$/.test(x)));
-    // found with or without its % ("72.84%" in the abstract, "72.84 ± 0.65%" in the Results)
-    const missing = nums.filter(x => !new RegExp(`(?<![\\d.])${x.replace('%', '').replace('.', '\\.')}(?!\\d)`).test(where));
-    items['abs-numbers'] = !absRes ? ans('na', 'The abstract has no Results part to compare') : !nums.length ? ans('na', 'No numerical data in the abstract’s Results') :
-      ans(missing.length ? 'no' : 'yes', missing.length ? `${missing.length} of ${nums.length} numbers in the abstract’s Results are not in the Results section or its tables` : `All ${nums.length} numbers of the abstract’s Results are in the Results section or its tables`,
+    // found with or without its %, and at its value ("72.84%" in the abstract, "72.84 ± 0.65%" in the Results; "60.0%" and "60%")
+    const have = numbersIn(where);
+    const missing = nums.filter(x => !hasNumber(x, have));
+    const part = structured ? 'the abstract’s Results' : 'the abstract';
+    items['abs-numbers'] = !absRes.trim() ? ans('na', 'No abstract to compare') : !nums.length ? ans('na', `No numerical data in ${part}`) :
+      ans(missing.length ? 'no' : 'yes', missing.length ? `${missing.length} of ${nums.length} numbers in ${part} are not in the Results section or its tables` : `All ${nums.length} numbers of ${part} are in the Results section or its tables`,
         missing.map(x => `Not found in the Results: ${x} – “${around(absRes, absRes.indexOf(x), x.length, 120)}”`));
   }
   {
@@ -399,7 +534,9 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       ans(det.length ? 'no' : docx ? 'yes' : null, det.length ? `${found.length} p-value(s): ${upper.length} with a capital P, ${plain.length} not in italics` : docx ? `All ${found.length} p-value(s) are a lowercase italic p` : `${found.length} p-value(s) in lowercase; italics can only be checked in a Word file`, det);
   }
   {
-    const { never, late } = abbreviationCheck(main);
+    const absStart = S.at('abstract')?.start ?? 0;
+    // from the abstract to the declarations (institutions named in the acknowledgments are not the text's abbreviations)
+    const { never, late } = abbreviationCheck(cutDecl(body.slice(absStart)), body);
     items.abbreviations = ans(never.length || late.length ? 'no' : 'yes', never.length || late.length ? `${never.length} abbreviation(s) never spelled out, ${late.length} used before being spelled out` : 'Every abbreviation used twice or more is spelled out at its first use (well-known ones such as DNA, PCR, ANOVA excepted)', [...never.map(x => `Not spelled out: ${x}`), ...late]);
   }
 
@@ -423,8 +560,8 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
 
   // ---- Introduction (the editor confirms)
   {
-    const gap = intro.match(/[^.]*\b(?:however|yet|remains? (?:unclear|unknown|limited|elusive|poorly understood)|little is known|limited (?:data|information|studies|research)|(?:no|few) (?:studies|reports|data)|not (?:been )?(?:fully )?(?:explored|investigated|studied|elucidated|reported|clear)|gap)\b[^.]*\./i);
-    const aim = intro.match(/[^.]*\b(?:aim(?:ed|s)?|objectives?|purpose|this study (?:was )?(?:designed|undertaken|conducted)|we (?:aimed|investigated|evaluated|examined)|the present (?:study|work|investigation))\b[^.]*\./i);
+    const gap = intro.match(GAP_RE);
+    const aim = intro.match(AIM_RE);
     if (ai) items['intro-gap'] = ans(ai.gapStated && ai.objectiveStated ? 'yes' : 'no', `${ai.introReason} (read by AI; the editor confirms)`, [gap ? `Gap: “${clip(gap[0], 200)}”` : 'No sentence stating a knowledge gap was found', aim ? `Aim: “${clip(aim[0], 200)}”` : 'No sentence stating the aim was found'], 'ai');
     else items['intro-gap'] = ans(!intro ? 'no' : gap && aim ? 'yes' : 'no', !intro ? 'No Introduction heading was found' : `${gap ? 'A knowledge gap' : 'No knowledge gap'} and ${aim ? 'an aim' : 'no aim'} found in the Introduction (the editor confirms)`,
       [gap ? `Gap: “${clip(gap[0], 200)}”` : 'No sentence stating a knowledge gap', aim ? `Aim: “${clip(aim[0], 200)}”` : 'No sentence stating the aim'], 'manual');
@@ -432,39 +569,57 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
 
   // ---- Materials and Methods
   const M = methods || body;
+  const type0 = RS.articleType(title, abstract, body);
+  const humanType = !!RS.TYPES.find(t => t.key === type0.key)?.human;
   {
-    const sup = [...M.matchAll(/\(([^()]{3,160}?(?:Sigma|Aldrich|Merck|Thermo|Fisher|Invitrogen|Gibco|Bio-?Rad|Abcam|Cell Signaling|Santa Cruz|Roche|BDH|Fluka|Qiagen|Promega|Millipore|Beyotime|Solarbio|Elabscience|R&D Systems|BD Biosciences|Corning|Lonza|ATCC|Shimadzu|Agilent|Waters|Bruker|[A-Z][A-Za-z]+ (?:Co\.|Ltd\.?|Inc\.?|GmbH|Corporation|Company|Pharma(?:ceuticals)?|Laborator(?:y|ies)|Scientific|Chemicals?))[^()]*?)\)/g)].map(m => m[1].trim())
+    const SUPPLIER = /Sigma|Aldrich|Merck|Thermo|Fisher|Invitrogen|Gibco|Bio-?Rad|Abcam|Cell Signaling|Santa Cruz|Roche|BDH|Fluka|Qiagen|Promega|Millipore|Beyotime|Solarbio|Elabscience|R&D Systems|BD Biosciences|Becton|Difco|Oxoid|HiMedia|Corning|Lonza|Shimadzu|Agilent|Waters|Bruker|Macklin|Aladdin|Sinopharm|TCI|Alfa Aesar|Acros|Cayman|MedChemExpress|MCE|Selleck|Proteintech|Servicebio|Dojindo|Takara|Vazyme|Yeasen|Biosharp|Jiancheng|Beyotime|Wako|Fujifilm|Tocris|Calbiochem|Biolegend|eBioscience|Cusabio|Novus|Affinity|ABclonal|Zen-?Bio|Life Technologies|Applied Biosystems|Illumina|PeproTech|Hyclone|Biological Industries|Leica|Zeiss|Olympus|Nikon|Sysmex|[A-Z][A-Za-z]+ (?:Co\.|Ltd\.?|Inc\.?|GmbH|Corporation|Company|Pharma(?:ceuticals)?|Laborator(?:y|ies)|Scientific|Chemicals?|Biotech(?:nology)?)/;
+    // (statistical and modelling software is the software point's, not a chemical's manufacturer)
+    const SOFTWARE = /SPSS|GraphPad|SAS Institute|StataCorp|Minitab|MathWorks|OriginLab|Stat-Ease|Chemical Computing|Schr[öo]dinger|Microsoft|Design-?Expert/i;
+    const sup = [...M.matchAll(/\(([^()]{3,160}?)\)/g)].map(m => m[1].trim()).filter(s => SUPPLIER.test(s) && !SOFTWARE.test(s))
       // "purchased from Sigma-Aldrich (St. Louis, MO, USA)": the company before the brackets, its place in them
-      .concat([...M.matchAll(/\b(?:from|by|of)\s+([A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,3})\s*\(([^()\d]{2,80})\)/g)].map(m => `${m[1]}, ${m[2].trim()}`));
-    const chem = /\b(?:chemicals?|reagents?|drugs?|standards?|solvents?|purchased|obtained|procured|supplied)\b/i.test(M);
-    if (!sup.length && !chem) items.chemicals = ans('na', 'No chemicals, drugs or reagents described');
+      .concat([...M.matchAll(/\b(?:purchased|obtained|procured|supplied|bought|provided|gifted|donated|received)\b[^.()]{0,60}?\b(?:from|by)\s+([A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,3})\s*\(([^()\d]{2,80})\)/g)].map(m => `${m[1]}, ${m[2].trim()}`));
+    // each company once: its place may be given at its first mention only ("Abcam (Cambridge, UK)" ... "(1:5000; Abcam, Cat# ab6789)")
+    const company = s => (s.match(SUPPLIER) || [s])[0].toLowerCase().replace(/[^a-z]/g, '').slice(0, 12);
+    const byCompany = new Map();
+    for (const s of sup) { const k = company(s); byCompany.set(k, [...(byCompany.get(k) || []), s]); }
+    const lab = /\b(?:chemicals?|reagents?|solvents?|kits?|antibod(?:y|ies)|media|reference standards?|purchased|procured|obtained from|supplied by|were (?:of )?analytical grade)\b/i.test(M);
+    if (!sup.length && !lab) items.chemicals = ans('na', 'No chemicals, drugs or reagents described');
     else {
-      const noCountry = sup.filter(s => !COUNTRIES.test(s));
-      const noCity = sup.filter(s => COUNTRIES.test(s) && s.split(',').length < 3);
-      const purity = /\bpurity\b|(?:≥|>)\s*\d{2}(?:\.\d+)?\s*%|\d{2}(?:\.\d+)?\s*%\s*pure|analytical(?:\s+reagent)?\s+grade|HPLC grade|\bAR grade/i.test(M);
+      const placed = s => COUNTRIES.test(s);
+      const noCountry = [...byCompany.values()].filter(v => !v.some(placed)).map(v => v[0]);
+      const noCity = [...byCompany.values()].filter(v => v.some(placed) && !v.some(s => placed(s) && s.split(',').length >= 3)).map(v => v.find(placed));
+      const purity = /\bpurity\b|\d{2}(?:\.\d+)?\s*%\s*pure|\bpure\s*\(?\s*(?:≥|>)?\s*\d{2}|(?:≥|>)\s*\d{2}(?:\.\d+)?\s*%\s*(?:purity|pure|\(HPLC\))|analytical(?:\s+reagent)?\s+grade|HPLC grade|\bAR grade|reagent grade|pharmaceutical grade|\bUSP grade/i.test(M);
       const cas = /\bCAS(?:\s*(?:No\.?|number|RN))?\s*[:#]?\s*\d{2,7}-\d{2}-\d\b/i.test(M);
-      const cat = /\b(?:Cat(?:alog(?:ue)?)?\.?\s*(?:No\.?|number|#)|Product\s*No\.?|Lot\s*No\.?)\s*[:#]?\s*[A-Z0-9-]{3,}/i.test(M);
+      const cat = /\b(?:Cat(?:alog(?:ue)?)?\.?\s*(?:No\.?|number|#)|Product\s*No\.?|Lot\s*No\.?|Art\.?\s*No\.?)\s*[:#]?\s*[A-Z0-9-]{3,}|\bCat#\s*[A-Z0-9-]{3,}/i.test(M);
       const gaps = [];
       if (!sup.length) gaps.push('No manufacturer given in brackets for the chemicals / drugs');
       if (noCountry.length) gaps.push(...noCountry.slice(0, 8).map(s => `Manufacturer without country: (${s})`));
       if (noCity.length) gaps.push(...noCity.slice(0, 8).map(s => `Manufacturer without city: (${s})`));
-      if (!purity) gaps.push('No purity (%) or grade stated');
-      if (!cas) gaps.push('No CAS numbers');
-      if (!cat) gaps.push('No catalogue numbers');
-      items.chemicals = ans(gaps.length ? 'no' : 'yes', `${sup.length} manufacturer mention(s); purity ${purity ? 'stated' : 'not stated'}, CAS numbers ${cas ? 'given' : 'not given'}, catalogue numbers ${cat ? 'given' : 'not given'}`, gaps);
+      // purity, CAS and catalogue numbers are asked of laboratory chemicals, not of the medicines of a clinical study
+      if (!humanType || lab && /\breagents?|chemicals?\b/i.test(M)) {
+        if (!purity) gaps.push('No purity (%) or grade stated');
+        if (!cas) gaps.push('No CAS numbers');
+        if (!cat) gaps.push('No catalogue numbers');
+      }
+      items.chemicals = ans(gaps.length ? 'no' : 'yes', `${byCompany.size} manufacturer(s) named; purity ${purity ? 'stated' : 'not stated'}, CAS numbers ${cas ? 'given' : 'not given'}, catalogue numbers ${cat ? 'given' : 'not given'}`, gaps);
     }
   }
   {
-    const human = /\b(?:patients?|participants?|volunteers?|subjects were|respondents?|cases and controls|enrolled|recruited)\b/i.test(M) && !/\bin vitro\b/i.test(title);
+    // human participants: a clinical / observational study, or patients enrolled or recruited (not "No patient identifiers"
+    // in a study of bacterial isolates)
+    // ("Only one isolate per patient was included" is about isolates)
+    const enrolled = /\b(?:patients|participants|volunteers|subjects|respondents|individuals|women|men|children)\b(?:(?!isolates?|samples?|specimens?|strains?|cultures?)[^.]){0,100}\bwere (?:enrolled|recruited|included|selected|randomi[sz]ed|screened|interviewed|surveyed)\b|\b(?:enrolled|recruited) (?:\d+ )?(?:patients|participants|volunteers|subjects)\b/i.test(M);
+    const human = (humanType && type0.key !== 'case-report') || enrolled || /\b(?:inclusion|exclusion|eligibility) criteria\b/i.test(M);
     if (!human) items.criteria = ans('na', 'No human participants (no inclusion / exclusion criteria needed)');
     else {
-      const inc = M.match(/[^.]*\b(?:inclusion criteria|were included if|included (?:patients|participants|subjects) (?:who|with|aged))\b[^.]*\./i);
-      const exc = M.match(/[^.]*\b(?:exclusion criteria|were excluded if|excluded (?:patients|participants|subjects)|were excluded)\b[^.]*\./i);
+      // the stated criteria first ("Inclusion criteria: ..."), else a sentence including participants
+      const inc = M.match(/[^.]*\b(?:inclusion|eligibility) criteria\b[^.]*\./i) || M.match(/[^.]*\b(?:inclusion criteria|eligibility criteria|were included if|eligible if|included (?:patients|participants|subjects|individuals|cases|those) (?:who|with|aged)|(?:patients|participants|subjects|individuals|cases)[^.]{0,80}\bwere (?:included|eligible))\b[^.]*\./i);
+      const exc = M.match(/[^.]*\b(?:exclusion criteria|were excluded if|excluded (?:patients|participants|subjects|individuals|cases|those)|(?:patients|participants|subjects|individuals|cases|those|women|men|children)[^.]{0,120}\bwere excluded)\b[^.]*\./i);
       items.criteria = ans(inc && exc ? 'yes' : 'no', `Inclusion criteria ${inc ? 'found' : 'not found'}; exclusion criteria ${exc ? 'found' : 'not found'}`, [inc && `Inclusion: “${clip(inc[0], 200)}”`, exc && `Exclusion: “${clip(exc[0], 200)}”`].filter(Boolean));
     }
   }
   {
-    const lines0 = M.match(/\b(?:HeLa|MCF-?7|MDA-MB-?\d+|A549|HepG-?2|Huh-?7|HEK-?293T?|RAW\s?264\.7|Caco-?2|PC-?3|PC12|SH-SY5Y|HCT-?116|HT-?29|SW480|Vero|L929|NIH[- ]?3T3|THP-1|Jurkat|U87(?:MG)?|U251|K562|HUVECs?|LNCaP|DU145|BEAS-2B|H9c2|HaCaT|B16(?:F10)?|4T1|SiHa|C-33A)\b|\bcell lines?\b/g) || [];
+    const lines0 = M.match(/\b(?:HeLa|MCF-?7|MDA-MB-?\d+|A549|HepG-?2|Huh-?7|HEK-?293T?|RAW\s?264\.7|Caco-?2|PC-?3|PC12|SH-SY5Y|HCT-?116|HT-?29|SW480|Vero|L929|NIH[- ]?3T3|THP-1|Jurkat|U87(?:MG)?|U251|K562|HUVECs?|LNCaP|DU145|BEAS-2B|H9c2|HaCaT|B16(?:F10)?|4T1|SiHa|C-33A|MC3T3-E1|BV-?2|HL-?60|Hep3B|SK-OV-3|A2780|SGC-?7901|MGC-?803|HCT-?8|LoVo|T24|U2OS|MG-?63|Saos-?2|ARPE-?19|bEnd\.3|IEC-?6|L02|LO2)\b|\bcell lines?\b/gi) || [];
     if (!lines0.length) items['cell-lines'] = ans('na', 'No cell lines used');
     else {
       const auth = M.match(/[^.]*\b(?:authenticat\w*|STR (?:profil\w*|analysis|typing)|short tandem repeat|mycoplasma)\b[^.]*\./i);
@@ -477,14 +632,16 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const comp = /\b(?:molecular docking|network pharmacology|bioinformatic\w*|in silico|molecular dynamics|machine learning|ADMET)\b/i.test(body) || (body.match(TOOLS) || []).length >= 2;
     if (!comp) items.computational = ans('na', 'Not a computational study');
     else {
-      const tools = uniq(body.match(TOOLS) || []);
-      const noVersion = tools.filter(t => !new RegExp(`${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^.;\\n]{0,40}?(?:v(?:ersion)?\\.?\\s*\\d|\\b\\d+\\.\\d+|release\\s*\\d|\\(\\s*\\d{4}\\s*\\))`, 'i').test(body));
+      const tools = uniq((body.match(TOOLS) || []).filter(t => !/^GSE\d+$/.test(t)));
+      // a version is asked of software; a database (KEGG, PubChem, GEO, PDB ...) is dated by its access date instead
+      const DATABASE = /^(?:STRING|KEGG|DAVID|Metascape|GeneCards|TCMSP|DisGeNET|OMIM|PubChem|UniProt|PDB|Protein Data Bank|TCGA|GEO|GEPIA|UALCAN|SwissADME|SwissTargetPrediction|pkCSM|ProTox)$/;
+      const noVersion = tools.filter(t => !DATABASE.test(t) && t !== 'R package').filter(t => !new RegExp(`${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^.;\\n]{0,40}?(?:v(?:ersion)?\\.?\\s*\\d|\\b\\d+\\.\\d+|release\\s*\\d|\\(\\s*\\d{4}\\s*\\))`, 'i').test(body));
       const access = /\b(?:accessed|access(?:ed)? on|date of access|retrieved|downloaded) (?:on )?[^.]{0,30}\d{4}/i.test(body);
       const cutoff = /\b(?:cut-?off|threshold|score\s*[>≥]|\|?log2?\s*FC\|?|FDR|adj(?:usted)?\.?\s*p|q-?value|binding (?:energy|affinity)\s*[<≤])/i.test(body);
       const repro = /\b(?:grid box|exhaustiveness|random seed|parameters? (?:were|was) set|default parameters|code (?:is )?available|GitHub|supplementary (?:code|script))/i.test(body);
       const gaps = [];
       if (noVersion.length) gaps.push(`No version / release number: ${noVersion.join(', ')}`);
-      if (!access) gaps.push('No access dates for the databases');
+      if (!access && tools.some(t => DATABASE.test(t))) gaps.push(`No access dates for the databases (${tools.filter(t => DATABASE.test(t)).join(', ')})`);
       if (!cutoff) gaps.push('No cut-off values stated');
       if (!repro) gaps.push('No parameters / settings for reproducing the analysis');
       items.computational = ans(gaps.length ? 'no' : 'yes', `Tools and databases: ${listOf(tools, 12)}`, gaps);
@@ -492,18 +649,23 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   }
   {
     const SW = /\b(?:IBM SPSS(?: Statistics)?|SPSS|GraphPad Prism|GraphPad|Prism|SAS|Stata|Minitab|R software|R version|R \(version|RStudio|MATLAB|OriginPro|Origin|JMP|Statistica|MedCalc|Microsoft Excel|Excel|Jamovi|JASP|Design-?Expert|EViews)\b/;
-    // the passage around the software's name (a sentence split at "version 8." lost the rest)
-    const at = body.search(SW);
-    const m = at >= 0 ? [body.slice(Math.max(0, body.lastIndexOf('.', at - 1) + 1, at - 120), Math.min(body.length, at + 220)).replace(/\s+/g, ' ')] : null;
+    // every passage naming the software (a sentence split at "version 8." lost the rest); the Statistical analysis
+    // paragraph first (a manuscript naming R for its gene lists and SPSS for its statistics is judged on SPSS)
+    const statAt = body.search(/\n\s*(?:\d+(?:\.\d+)*\.?\s*)?statistic(?:al|s)(?: analys[ie]s| methods?)?\s*\n/i);
+    const SWg = new RegExp(SW.source, 'g');
+    const passages = [...body.matchAll(SWg)].map(x => ({ at: x.index, s: body.slice(Math.max(0, body.lastIndexOf('.', x.index - 1) + 1, x.index - 120), Math.min(body.length, x.index + 220)).replace(/\s+/g, ' ') }))
+      .sort((a, b) => (statAt >= 0 && a.at > statAt && a.at < statAt + 3000 ? 0 : 1) - (statAt >= 0 && b.at > statAt && b.at < statAt + 3000 ? 0 : 1) || a.at - b.at);
     const stats = /\b(?:ANOVA|t-?test|chi-?square|Mann|Kruskal|Wilcoxon|regression|statistical(?:ly)? (?:analysis|significan))\b/i.test(body);
-    if (!m) items['stat-software'] = stats ? ans('no', 'Statistics are reported but no statistical software is named') : ans('na', 'No statistical analysis');
+    if (!passages.length) items['stat-software'] = stats ? ans('no', 'Statistics are reported but no statistical software is named') : ans('na', 'No statistical analysis');
     else {
-      const s = m[0];
-      const version = /\b(?:version|ver\.?|v\.?)\s*\d|\b(?:SPSS|Prism|Stata|Minitab|SAS|Origin|JMP)\s+(?:Statistics\s+)?\d+(?:\.\d+)*|\bR\s+\d\.\d/i.test(s);
-      const publisher = /\b(?:IBM|GraphPad Software|SAS Institute|StataCorp|Minitab(?: Inc| LLC)|R Core Team|R Foundation|MathWorks|OriginLab|Microsoft|StatSoft|MedCalc Software|Posit|RStudio|Stat-Ease|Inc\.?|Corp\.?|LLC|Ltd\.?)\b/.test(s);
-      const country = COUNTRIES.test(s);
-      const gaps = [!version && 'version number', !publisher && 'publisher', !country && 'country'].filter(Boolean);
-      items['stat-software'] = ans(gaps.length ? 'no' : 'yes', `“${clip(s.trim(), 260)}”`, gaps.length ? [`Missing: ${gaps.join(', ')}`] : []);
+      const judge = s => {
+        const version = /\b(?:version|ver\.?|v\.?)\s*\d|\b(?:SPSS|Prism|Stata|Minitab|SAS|Origin(?:Pro)?|JMP|Excel|Statistica|MedCalc|Design-?Expert)\s+(?:Statistics\s+)?\d+(?:\.\d+)*|\bR\s+\d\.\d|\b\d+\.\d+(?:\.\d+)?\s*(?:software|\()/i.test(s);
+        const publisher = /\b(?:IBM|GraphPad Software|GraphPad|SAS Institute|StataCorp|Minitab(?: Inc| LLC)|R Core Team|R Foundation|MathWorks|OriginLab|Microsoft|StatSoft|MedCalc Software|Posit|RStudio|Stat-Ease|Inc\.?|Corp\.?|Corporation|LLC|Ltd\.?|GmbH)\b/.test(s);
+        return [!version && 'version number', !publisher && 'publisher', !COUNTRIES.test(s) && 'country'].filter(Boolean);
+      };
+      const judged = passages.slice(0, 6).map(p => ({ ...p, gaps: judge(p.s) }));
+      const best = judged.find(p => !p.gaps.length) || judged[0];
+      items['stat-software'] = ans(best.gaps.length ? 'no' : 'yes', `“${clip(best.s.trim(), 260)}”`, best.gaps.length ? [`Missing: ${best.gaps.join(', ')}`] : []);
     }
   }
 
@@ -530,11 +692,16 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   {
     if (!tables.length) items['results-tables'] = docx ? ans('na', 'The manuscript has no tables') : ans(null, 'The tables can only be read from a Word file: the editor compares them with the Results', [], 'manual');
     else {
-      // numbers in Results sentences that cite a table must be in that table
+      // numbers in Results sentences that cite a table must be in that table. The tables' own text (the text of the
+      // Word file holds them too) is left out, and a sentence whose values are none of the table's (an equation, a
+      // value from elsewhere that cites the table for context) is not a quotation of it
+      const R1 = withoutTables(results || main);
       const bad = [];
       let checked = 0;
-      const sentences = (results || main).split(/(?<=[.!?])\s+(?=[A-Z(])/);
+      const sentences = R1.split(/(?<=[.!?])\s+(?=[A-Z(])/);
       for (const s of sentences) {
+        // a table row, or an equation citing the table ("Y = 3.8868 + 0.0255A − 0.0538B ...")
+        if ((s.match(/\t/g) || []).length >= 3 || /\bequation\b/i.test(s) || (s.match(/\d\s*[A-Z]{0,2}\s*[+−–-]\s*\d+\.\d+/g) || []).length >= 3) continue;
         // each number belongs to the citation that follows it ("45.2 U/L (Table 1) ... 32.5% (Fig. 2)")
         let from = 0;
         for (const c of s.matchAll(/\bTables?\s*(\d+)|\bFig(?:ure)?s?\.?\s*\d+/gi)) {
@@ -544,11 +711,14 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
           const n = +c[1];
           const tt = tables.filter(t => t.number === n).map(t => t.rows.flat().join(' | ')).join(' | ');
           if (!tt) continue;
-          for (const x of uniq((seg.match(/(?<![\w.])\d+\.\d+(?:\s*%)?|(?<![\w.])\d+\s*%/g) || []).map(v => v.replace(/\s+/g, '')))) {
-            if (/^0\.0[15]$|^0\.001$/.test(x)) continue;
-            checked++;
-            if (!new RegExp(`(?<![\\d.])${x.replace('%', '').replace('.', '\\.')}(?!\\d)`).test(tt)) bad.push(`${x} (Table ${n}): “${clip(s, 160)}”`);
-          }
+          const have = numbersIn(tt);
+          // p-values and test statistics are not table values ("p = 0.601", "χ² = 8.78", "r = 0.554")
+          const xs = uniq([...seg.matchAll(/(?<![\w.])\d+\.\d+(?:\s*%)?|(?<![\w.])\d+\s*%/g)].filter(v => !/(?:\bp|\bP|[χtFrZ]²?|df)\s*[=<>≤≥]\s*$/.test(seg.slice(Math.max(0, v.index - 6), v.index))).map(v => v[0].replace(/\s+/g, '')))
+            .filter(x => !/^0\.0[15]$|^0\.001$/.test(x));
+          const miss = xs.filter(x => !hasNumber(x, have));
+          if (xs.length >= 3 && miss.length >= xs.length * 0.7) continue;
+          checked += xs.length;
+          for (const x of miss) bad.push(`${x} (Table ${n}): “${clip(s, 160)}”`);
         }
       }
       items['results-tables'] = !checked ? ans(null, `${tables.length} table(s); the Results text quotes no values from them to compare (the editor checks)`, [], 'manual')
@@ -560,12 +730,18 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   const caps = figureCaptions(lines);
   const capLines = new Set(caps.map(c => c.text));
   const textNoCaps = lines.filter(l => !capLines.has(l.trim())).join('\n');
+  const absDefs = abbreviationCheck(body.slice(S.at('abstract')?.start ?? 0), body).defined;
+  let figCited = [];
   {
     const order = callouts(textNoCaps.slice(mainStart > 0 ? Math.max(0, textNoCaps.indexOf(main.slice(0, 40))) : 0), 'fig');
-    const numbered = caps.map(c => c.n);
+    // a caption for a range ("Fig. 3c-6f") numbers each figure of it
+    const numbered = uniq(caps.flatMap(c => Array.from({ length: c.to - c.n + 1 }, (x, k) => c.n + k)));
+    const groups = caps.filter(c => c.to > c.n).map(c => Array.from({ length: c.to - c.n + 1 }, (x, k) => c.n + k));
+    figCited = order;
     if (!order.length && !numbered.length) items['fig-order'] = ans('na', 'The manuscript has no figures');
     else {
-      const problems = orderCheck(order, numbered, 'fig');
+      const problems = orderCheck(order, numbered, 'fig', groups);
+      if (!numbered.length) problems.push(`cited but the manuscript has no figure captions: ${order.map(n => `Fig. ${n}`).join(', ')}`);
       items['fig-order'] = ans(problems.length ? 'no' : 'yes', problems.length ? `Figure citations out of order or missing` : `Figures ${order.join(', ')} cited in order`, problems);
     }
   }
@@ -577,55 +753,61 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const list = figInfo.length ? figInfo : fc?.checked ? fc.figures : [];
     if (list.length) {
       const bad = list.filter(f => !tiff600(f));
-      items['fig-tiff'] = ans(bad.length ? 'no' : 'yes', `${list.length} figure${figInfo.length ? ' file' : ''}(s): ${list.length - bad.length} TIFF at 600 dpi`, bad.map(f => `Not TIFF at 600 dpi: ${named(f)}`));
-    } else if (caps.length) items['fig-tiff'] = ans('no', fc?.reason === 'pdf' ? 'The manuscript is a PDF: upload the figure files to check their format and resolution' : `${caps.length} figure caption(s) but no figure files or pictures in the Word file to check: upload the figure files`);
+      items['fig-tiff'] = ans(bad.length ? 'no' : 'yes', `${list.length} figure${figInfo.length ? ' file' : ''}(s): ${list.length - bad.length} TIFF at 600 dpi${figInfo.length ? '' : ' (pictures inside the Word file; upload the figure files for their own resolution)'}`, bad.map(f => `Not TIFF at 600 dpi: ${named(f)}`));
+    } else if (caps.length || figCited.length) items['fig-tiff'] = ans('no', fc?.reason === 'pdf' ? 'The manuscript is a PDF: upload the figure files to check their format and resolution' : `${caps.length ? `${caps.length} figure caption(s)` : `${figCited.length} figure(s) cited`} but no figure files or pictures in the Word file to check: upload the figure files`);
     else items['fig-tiff'] = ans('na', 'The manuscript has no figures');
   }
-  items['fig-panels'] = ans(caps.length ? null : 'na', caps.length ? 'Panel letters are drawn inside the figures: the editor checks that they are bold and in the top-left corner of each panel' : 'The manuscript has no figures', [], caps.length ? 'manual' : 'auto');
+  // figures cited in the text without captions in the file are still figures to look at
+  const hasFigs = caps.length > 0 || figCited.length > 0;
+  if (!hasFigs) items['results-figures'] = ans('na', 'The manuscript has no figures');
+  items['fig-panels'] = ans(hasFigs ? null : 'na', hasFigs ? 'Panel letters are drawn inside the figures: the editor checks that they are bold and in the top-left corner of each panel' : 'The manuscript has no figures', [], hasFigs ? 'manual' : 'auto');
+  const TESTS = /ANOVA|analysis of variance|t-?test|Tukey|Dunnett|Bonferroni|Sidak|Šidák|Newman|Duncan|chi-?square|χ2|χ²|Mann|Kruskal|Wilcoxon|Fisher|Student|LSD|post[- ]hoc|log-?rank|Mantel|Friedman|Holm|Scheff|Pearson|Spearman|regression|Games-Howell/i;
   {
-    if (!caps.length) items['fig-captions'] = ans('na', 'No figure captions found');
+    if (!caps.length) items['fig-captions'] = figCited.length ? ans('no', `${figCited.length} figure(s) cited in the text but no figure captions in the manuscript`, [`Add the captions of ${figCited.map(n => `Fig. ${n}`).join(', ')}`]) : ans('na', 'No figure captions found');
     else {
       const det = [];
       for (const c of caps) {
-        const t = c.text;
-        const data = /±|\bmean\b|\bSD\b|\bSEM\b|\*|#|\bp\s*[<≤=]|signific|\bn\s*=|\bvalues?\b|\bdata\b|graph|chart|\blevels?\b|\bexpression\b|\bconcentration/i.test(t);
+        const t = c.body;
+        // what the caption must state depends on what the figure shows: a graph of means needs its format and n, a
+        // comparison marked significant its test and symbols; a scheme, structure, photograph or count needs neither
+        const summary = /±|\bmeans?\b|\bSD\b|\bSEM\b|\bS\.E\.M|standard (?:deviation|error)|error bars?|\bmedian\b/i.test(t);
+        const symbols = /(?:^|[\s(])(?:\*{1,4}|#{1,3}|†|‡|§)(?=[\s,;)]|p\b|P\b|$)|[a-z]\d*\s*[*#]+\s*p/.test(t) || /\bp\s*[<≤]\s*0?\.\d/i.test(t);
+        const signif = symbols || /\bsignifican/i.test(t);
         const miss = [];
-        if (data) {
-          if (!/±|mean\s*(?:±|\+\/-)|\bSD\b|\bSEM\b|median|standard (?:deviation|error)/i.test(t)) miss.push('data format (mean ± SD / SEM)');
-          if (!/\bn\s*=\s*\d|\(\s*n\s*=|\b\d+\s*(?:rats|mice|animals|patients|replicates|independent experiments)/i.test(t)) miss.push('sample size (n)');
-          if (!/ANOVA|t-?test|Tukey|Dunnett|Bonferroni|Sidak|Newman|Duncan|chi-?square|Mann|Kruskal|Wilcoxon|Fisher|Student|LSD|post[- ]hoc/i.test(t)) miss.push('statistical test');
-          if (/\*|#|†|‡/.test(t) || /signific/i.test(t)) { if (!/[*#†‡]\s*(?:p|P|indicates?|denotes?|represents?)?\s*[<≤]|[*#†‡][^.;]{0,40}p\s*[<≤]/.test(t)) miss.push('meaning of the significance symbols'); }
-          else miss.push('meaning of the significance symbols (none defined)');
-        }
-        const { never } = abbreviationCheck(t);
-        const abbrs = uniq((t.match(/\b[A-Z][A-Za-z0-9-]*[A-Z][A-Za-z0-9-]*\b/g) || []).map(abbrToken).filter(a => a.length >= 2 && a.length <= 10 && !COMMON_ABBR.has(a) && !isFormula(a) && !/^(?:[IVXLC]+|Fig)$/.test(a)));
-        const undefinedHere = abbrs.filter(a => !new RegExp(`\\b${a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*(?:[:=,]|\\()|\\(\\s*${a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\)`).test(t));
-        void never;
-        if (undefinedHere.length) miss.push(`abbreviations not defined in the caption: ${undefinedHere.slice(0, 8).join(', ')}`);
-        if (miss.length) det.push(`Fig. ${c.n}: missing ${miss.join('; ')}`);
+        if (summary && !/±|mean\s*(?:±|\+\/-)|\bSD\b|\bSEM\b|\bS\.E\.M|\bSE\b|median|standard (?:deviation|error)|\bIQR\b|\b95%\s*CI\b/i.test(t)) miss.push('data format (mean ± SD / SEM)');
+        if (summary && !/\bn\s*=\s*\d|\(\s*n\s*=|\b\d+\s*(?:rats|mice|animals|patients|participants|replicates|independent experiments|experiments|samples|isolates|wells|biological replicates|per group)\b|\bin (?:triplicate|duplicate)\b|\btriplicates?\b/i.test(t)) miss.push('sample size (n)');
+        if (signif && !TESTS.test(t)) miss.push('statistical test');
+        if (symbols && !/[*#†‡§]+\s*(?:,\s*[*#†‡§]+\s*)*(?:and\s+[*#†‡§]+\s*)?(?:p|P|indicates?|denotes?|represents?|show|means?|:|=)?[^.;]{0,40}?(?:p|P)\s*[<≤=]|[*#†‡§][^.;]{0,60}(?:p\s*[<≤]|signific|compared|vs\.?|versus)/.test(t)) miss.push('meaning of the significance symbols');
+        const und = undefinedIn(t, t, absDefs);
+        if (und.length) miss.push(`abbreviations not defined in the caption: ${und.slice(0, 8).join(', ')}`);
+        if (miss.length) det.push(`Fig. ${c.n}${c.to > c.n ? `–${c.to}` : ''}: missing ${miss.join('; ')}`);
       }
-      items['fig-captions'] = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} of ${caps.length} figure caption(s) incomplete` : `All ${caps.length} figure captions define their abbreviations and state the data format, n, test and symbols`, det);
+      items['fig-captions'] = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} of ${caps.length} figure caption(s) incomplete` : `All ${caps.length} figure captions define their abbreviations and state the data format, n, test and symbols where the figure needs them`, det);
     }
   }
-  items['fig-axes'] = ans(caps.length ? null : 'na', caps.length ? 'Axis labels are drawn inside the figures: the editor compares them with the legends and the text' : 'The manuscript has no figures', [], caps.length ? 'manual' : 'auto');
+  items['fig-axes'] = ans(hasFigs ? null : 'na', hasFigs ? 'Axis labels are drawn inside the figures: the editor compares them with the legends and the text' : 'The manuscript has no figures', [], hasFigs ? 'manual' : 'auto');
   {
-    const micro = caps.filter(c => /microscop|micrograph|histolog|histopatholog|\bH\s*&\s*E\b|stain(?:ed|ing)|immunohisto|immunofluoresc|confocal|\bSEM\b(?! ?[,;)])|\bTEM\b|magnification|×\s*\d|\d+\s*[x×]\b/i.test(c.text));
+    // the caption's text after its label ("Fig. 24x ABTS⁺ ...": the panel letter "x" is not a magnification)
+    const micro = caps.filter(c => /microscop|micrograph|histolog|histopatholog|\bH\s*&\s*E\b|\bstain(?:ed|ing)\b|immunohisto|immunofluoresc|confocal|\bTEM\b|\bSEM\b(?= (?:image|micrograph|analysis|of))|magnification|(?:^|\s)[×x]\s?\d{2,4}\b|\b\d{2,4}\s?[×x](?=[\s,.;)])/i.test(c.body));
     if (!micro.length) items['fig-scale'] = ans('na', 'No microscopy images among the figures');
     else {
       const det = [];
       for (const c of micro) {
-        const mag = /magnification|×\s*\d|\b\d+\s*[x×]\b|\bx\s?\d{2,4}\b/i.test(c.text);
-        const bar = /scale bars?|bars?\s*(?:=|represents?|indicates?)|\d+\s*(?:µm|μm|um|nm|mm)\b/i.test(c.text);
+        const mag = /magnification|(?:^|\s)[×x]\s?\d{2,4}\b|\b\d{2,4}\s?[×x](?=[\s,.;)])/i.test(c.body);
+        const bar = /scale bars?|bars?\s*(?:=|:|represents?|indicates?|shows?)|\d+(?:\.\d+)?\s*(?:µm|μm|um|nm|mm)\b/i.test(c.body);
         if (!mag || !bar) det.push(`Fig. ${c.n}: ${[!mag && 'no magnification', !bar && 'no scale bar'].filter(Boolean).join(' and ')} in the caption`);
       }
       items['fig-scale'] = ans(det.length ? 'no' : 'yes', `${micro.length} microscopy figure(s)${det.length ? '' : ': magnification and scale bar stated in every caption (check that the bars are drawn in the images)'}`, det);
     }
   }
 
-  // ---- Tables
+  // ---- Tables (the main text's: "Table S1" is supplementary, an abbreviation box has no number)
+  const mainTables = tables.filter(t => t.number != null);
+  const tName = t => (t.number != null ? `Table ${t.number}` : `Table “${clip(t.caption || t.rows[0]?.join(' ') || '', 40)}”`);
   {
-    const numbered = uniq([...tables.map(t => t.number), ...lines.filter(l => /^\s*Table\s*\d+\s*[.:–-]/i.test(l)).map(l => +l.match(/\d+/)[0])]);
-    const order = callouts(lines.filter(l => !/^\s*Table\s*\d+\s*[.:–-]/i.test(l)).join('\n').slice(Math.max(0, body.indexOf(main.slice(0, 40)))), 'table');
+    const CAPLINE = /^\s*Table\s*\d+\s*[.:–-]/i;
+    const numbered = uniq([...mainTables.map(t => t.number), ...lines.filter(l => CAPLINE.test(l)).map(l => +l.match(/\d+/)[0])]);
+    const order = callouts(lines.filter(l => !CAPLINE.test(l)).join('\n').slice(Math.max(0, body.indexOf(main.slice(0, 40)))), 'table');
     if (!numbered.length && !order.length) items['table-order'] = ans('na', 'The manuscript has no tables');
     else {
       const problems = orderCheck(order, numbered, 'table');
@@ -636,26 +818,30 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     if (!tables.length) items['table-footnotes'] = docx ? ans('na', 'The manuscript has no tables') : ans(null, 'Tables can only be read from a Word file: the editor checks the footnotes', [], 'manual');
     else {
       const det = [];
-      for (const t of tables) {
+      for (const t of tables.filter(x => !/^\s*abbreviations?\b/i.test(x.rows[0]?.[0] || '') && !/^\s*abbreviations?\b/i.test(x.caption))) {
         const cells = t.rows.flat().join(' ');
+        const head = (t.rows[0] || []).join(' ');
         const foot = t.footnote || '';
+        const explained = `${foot} ${t.caption} ${head}`;
         const miss = [];
-        const numeric = (cells.match(/\d+(?:\.\d+)?/g) || []).length > 6;
-        if (numeric) {
-          if (/±/.test(cells) && !/\bSD\b|\bSEM\b|\bSE\b|standard (?:deviation|error)|S\.D\.|S\.E\.M/i.test(foot + t.caption)) miss.push('data format (mean ± SD / SEM)');
-          if (!/\bn\s*=\s*\d|\(\s*n\s*=|\bn\s*\d/i.test(foot + t.caption + cells)) miss.push('sample size (n)');
-          if (/[*#†‡]|\bsignific|\bp\s*[<≤]/i.test(cells) && !/ANOVA|t-?test|Tukey|Dunnett|Bonferroni|chi-?square|Mann|Kruskal|Wilcoxon|Fisher|Student|post[- ]hoc|LSD|Duncan/i.test(foot + t.caption)) miss.push('statistical test');
-          if (/[*#†‡]/.test(cells) && !/[*#†‡][^.;]{0,50}(?:p\s*[<≤]|signific)/i.test(foot)) miss.push('meaning of the significance symbols');
-          if (/(?<=\d)\s*[a-e]{1,2}\b/.test(cells) && !/superscript|different letters|letters? (?:indicate|denote|show)|values? with (?:different|the same) letters?/i.test(foot)) miss.push('meaning of the superscript letters');
-        }
-        const abbrs = uniq((cells.match(/\b[A-Z][A-Za-z0-9-]*[A-Z][A-Za-z0-9-]*\b/g) || []).map(abbrToken).filter(a => a.length >= 2 && a.length <= 10 && !COMMON_ABBR.has(a) && !isFormula(a) && !/^[IVXLC]+$/.test(a)));
-        const und = abbrs.filter(a => !(foot + t.caption).includes(a));
+        // what needs explaining: a summary (± / mean / SD), significance marks, superscript letters; a table of counts or
+        // of single measurements needs no n or test
+        // ("Mean square" is a column of an ANOVA table, not a summary of the data)
+        const summary = /±|\bmeans?\b(?!\s*squares?)|\bSD\b|\bSEM\b|\bmedian\b/i.test(cells + t.caption);
+        const marks = /\d\s*[*#†‡§]+(?=\s|$|[,;)])|(?:^|\s)[*#†‡§]{1,3}(?=\s|$)/.test(cells);
+        const pvals = /\bp\s*[<≤=]|\bp[- ]?values?\b|\bsignific/i.test(cells);
+        if (summary && /±/.test(cells) && !/\bSD\b|\bSEM\b|\bSE\b|standard (?:deviation|error)|S\.D\.|S\.E\.M|\bIQR\b|\bCI\b/i.test(explained)) miss.push('data format (mean ± SD / SEM)');
+        if (summary && !/\bn\s*=\s*\d|\(\s*n\s*=|\bn\s*\(%\)|\b\d+\s*(?:rats|mice|animals|patients|participants|replicates|experiments|samples|isolates)\b|\bin (?:triplicate|duplicate)\b|\btriplicates?\b/i.test(`${explained} ${cells}`)) miss.push('sample size (n)');
+        if ((marks || pvals) && !TESTS.test(explained) && !TESTS.test(cells)) miss.push('statistical test');
+        if (marks && !/[*#†‡§][^.;]{0,60}(?:p\s*[<≤=]|signific|compared|vs\.?|versus|differ)/i.test(foot)) miss.push('meaning of the significance symbols');
+        if (/\d\s?[a-e]{1,2}(?=\s|$|[,;)])/.test(cells) && summary && !/superscript|different letters|letters? (?:indicate|denote|show|within|in the same)|values? with (?:different|the same) letters?|same letter/i.test(foot)) miss.push('meaning of the superscript letters');
+        const und = undefinedIn(cells, explained, absDefs);
         if (und.length) miss.push(`abbreviations not defined in the footnote: ${und.slice(0, 8).join(', ')}`);
-        if (!foot && numeric) miss.unshift('no footnote under the table');
-        const line = `Table ${t.number}: ${miss.join('; ')}`;
+        if (!foot && miss.length) miss.unshift('no footnote under the table');
+        const line = `${tName(t)}: ${miss.join('; ')}`;
         if (miss.length && !det.includes(line)) det.push(line);
       }
-      items['table-footnotes'] = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} of ${tables.length} table(s) with an incomplete footnote` : `All ${tables.length} table footnotes are complete`, det);
+      items['table-footnotes'] = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} of ${tables.length} table(s) with an incomplete footnote` : `All ${tables.length} table footnotes explain what the tables need (abbreviations, data format, n, test, symbols)`, det);
     }
   }
   {
@@ -663,20 +849,29 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     else {
       const det = [];
       const dp = v => (v.split('.')[1] || '').length;
+      const numIn = c => (String(c).match(/(?<![\w.])\d+(?:\.\d+)?(?![\w.])/g) || []);
+      // a column of test results or p-values is not a variable ("t", "χ²", "F", "p", "OR (95% CI)")
+      const STAT = /^\s*(?:p(?:[- ]?values?)?|sig\.?|t|t[- ]?values?|z|f|f[- ]?values?|χ2|χ²|chi[- ]?squares?|x2|df|statistics?|test(?: statistic)?|or|hr|rr|95%\s*ci|or\s*\(95%\s*ci\)|hr\s*\(95%\s*ci\)|r|r2|r²|cohen.?s d|effect size)\s*(?:\(.*\))?\s*$/i;
+      const inconsistent = series => series.map(s => {
+        const firsts = s.vals.map(v => numIn(v)[0]).filter(x => x && x.includes('.'));
+        const seconds = s.vals.map(v => (String(v).match(/±\s*(\d+(?:\.\d+)?)/) || [])[1]).filter(Boolean);
+        const a = uniq(firsts.map(dp)), b = uniq(seconds.map(dp));
+        return firsts.length >= 2 && (a.length > 1 || b.length > 1) ? { name: s.name, a, b } : null;
+      }).filter(Boolean);
       for (const t of tables) {
         const rows = t.rows.filter(r => r.length > 1);
-        if (rows.length < 2) continue;
-        const numIn = c => (String(c).match(/(?<![\w.])\d+(?:\.\d+)?(?![\w.])/g) || []);
-        // a row is a variable when the first column names it (text) and the others are values; else a column is
-        const textFirst = rows.slice(1).filter(r => !numIn(r[0]).length).length >= (rows.length - 1) * 0.6;
-        const series = textFirst ? rows.slice(1).map(r => ({ name: r[0], vals: r.slice(1) })) : rows[0].map((h, j) => ({ name: h, vals: rows.slice(1).map(r => r[j] || '') }));
-        for (const s of series) {
-          // the first number of each cell (a mean), the second (its SD / SEM): each compared within the variable
-          const firsts = s.vals.map(v => numIn(v)[0]).filter(x => x && x.includes('.'));
-          const seconds = s.vals.map(v => (String(v).match(/±\s*(\d+(?:\.\d+)?)/) || [])[1]).filter(Boolean);
-          const a = uniq(firsts.map(dp)), b = uniq(seconds.map(dp));
-          if (a.length > 1 || b.length > 1) det.push(`Table ${t.number}, “${clip(s.name, 40)}”: ${a.length > 1 ? `values with ${a.sort().join(' and ')} decimals` : ''}${a.length > 1 && b.length > 1 ? '; ' : ''}${b.length > 1 ? `SD / SEM with ${b.sort().join(' and ')} decimals` : ''}`);
-        }
+        if (rows.length < 3) continue;
+        const header = rows[0];
+        // an ANOVA / regression output table (sums of squares, df, F, p): its numbers are not a variable's values
+        if ((header.join(' | ').match(/sum of squares|\bSS\b|mean squares?|\bMS\b|\bdf\b|F[- ]?value|prob\s*>|p[- ]?value|coefficient|standard error/gi) || []).length >= 2) continue;
+        const statCol = new Set(header.map((h, j) => (STAT.test(h) || /prob\s*>/i.test(h) ? j : -1)).filter(j => j >= 0));
+        const body0 = rows.slice(1).filter(r => !STAT.test(r[0] || ''));
+        // the variable is a row (its name in the first column) or a column (its name in the header): of the two readings
+        // the one in which the values agree more is the table's own (an ANOVA table's columns are SS, df, F, p)
+        const byRow = inconsistent(body0.map(r => ({ name: r[0], vals: r.slice(1).filter((x, j) => !statCol.has(j + 1)) })));
+        const byCol = inconsistent(header.map((h, j) => ({ name: h, vals: body0.map(r => r[j] || '') })).filter((s, j) => j > 0 && !statCol.has(j)));
+        const found = byCol.length < byRow.length ? byCol : byRow;
+        for (const s of found) det.push(`${tName(t)}, “${clip(s.name, 40)}”: ${s.a.length > 1 ? `values with ${s.a.sort().join(' and ')} decimals` : ''}${s.a.length > 1 && s.b.length > 1 ? '; ' : ''}${s.b.length > 1 ? `SD / SEM with ${s.b.sort().join(' and ')} decimals` : ''}`);
       }
       items.decimals = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} variable(s) with mixed decimal places` : `Each variable uses the same number of decimal places in all ${tables.length} table(s)`, det);
     }
@@ -684,12 +879,21 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
 
   // ---- Discussion
   {
-    const D = discussion + (conclusion ? `\n${conclusion}` : '');
-    const lim = D.match(/[^.]*\b(?:limitations?|limited by|shortcomings?|drawbacks?|a weakness)\b[^.]*\./i);
-    const fut = D.match(/[^.]*\b(?:future (?:studies|research|work|investigations?|trials?)|further (?:studies|research|investigations?|work|trials?) (?:are|is|should|will|would|could|may)|should be (?:explored|investigated|studied))\b[^.]*\./i);
-    // at the end: in the last 40% of the Discussion, or among its last four sentences
-    const limEnd = lim ? D.indexOf(lim[0]) + lim[0].length : 0;
-    const end = lim ? limEnd >= D.length * 0.6 || D.slice(limEnd).split(/(?<=[.!?])\s+/).filter(x => x.trim().length > 20).length <= 3 : false;
+    // (a "Results and Discussion" holds the tables: their cells are not the Discussion's sentences)
+    const disc = withoutTables(discussion);
+    const D = disc + (conclusion ? `\n${withoutTables(conclusion)}` : '');
+    // the limitations paragraph (a heading of its own, "Limitations of the study"), else the last statement naming them
+    const limHead = disc.match(/(?:^|\n)\s*(?:\d+(?:\.\d+)*\.?\s*)?(?:study )?limitations?\b[^\n]{0,60}\n([^\n]+)/i);
+    // (a heading such as "Limitations and future directions" is not the statement)
+    const lims = [...D.matchAll(new RegExp(LIM_RE.source, 'gim'))].filter(m => m[0].trim().length > 40);
+    const named = lims.filter(m => /\blimitations?\b|shortcomings?|drawbacks?|weakness/i.test(m[0]));
+    const lim = limHead ? [limHead[1].match(/[^.]*\./)?.[0] || limHead[1]] : named[named.length - 1] || lims[lims.length - 1] || null;
+    const fut = [...D.matchAll(new RegExp(FUT_RE.source, 'gim'))].find(m => m[0].trim().length > 40) || null;
+    // at the end of the Discussion (the Conclusion after it does not count against it): in its last 40%, among its
+    // last four sentences, or in the Conclusion
+    const limAt = lim ? D.indexOf(lim[0]) : -1;
+    const limEnd = limAt + (lim ? lim[0].length : 0);
+    const end = lim ? limAt >= disc.length || limEnd >= disc.length * 0.6 || disc.slice(limEnd).split(/(?<=[.!?])\s+/).filter(x => x.trim().length > 20).length <= 3 : false;
     if (ai) items.limitations = ans(ai.limitationsStated && ai.futureDirectionsStated && ai.limitationsAtEnd ? 'yes' : 'no', `${ai.discussionReason} (read by AI)`, [lim ? `Limitation: “${clip(lim[0], 200)}”` : 'No limitation stated', fut ? `Future: “${clip(fut[0], 200)}”` : 'No future direction stated'], 'ai');
     else items.limitations = ans(!D ? 'no' : lim && fut && end ? 'yes' : 'no', !D ? 'No Discussion heading was found' : `${lim ? (end ? 'Limitations at the end of the Discussion' : 'Limitations stated, but not at the end of the Discussion') : 'No limitations stated'}; ${fut ? 'future directions stated' : 'no future directions'}`,
       [lim && `“${clip(lim[0], 200)}”`, fut && `“${clip(fut[0], 200)}”`].filter(Boolean));
@@ -699,9 +903,10 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   {
     const all = `${body}\n${refsText.slice(0, 2000)}`;
     const need = [
-      ['Acknowledgments', /\backnowledge?ments?\b/i], ['Authors’ contributions', /\b(?:authors?['’]?\s*contributions?|contribution of authors|CRediT|author statement)\b/i],
-      ['Funding', /\bfunding\b|\bfinancial support\b|\bgrant (?:no|number)/i], ['Data availability statement', /\bdata (?:availability|sharing|access)\b|\bavailability of (?:data|materials)\b/i],
-      ['Ethical approval', /\bethic(?:al|s) (?:approval|statement|committee|clearance|review)|\binstitutional review board\b|\bIRB\b|\bIACUC\b|\bethical considerations?\b/i], ['Conflict of interest', /\bconflicts? of interests?\b|\bcompeting interests?\b|\bdeclaration of interests?\b/i]
+      // "Author’s contributions" (one apostrophe-s) and "Authorship contribution" too
+      ['Acknowledgments', /\backnowledge?ments?\b/i], ['Authors’ contributions', /\b(?:authors?['’]?s?['’]?\s*contributions?|authorship contributions?|contribution of (?:the )?authors|contributors(?:hip)?\b|CRediT|author statement)\b/i],
+      ['Funding', /\bfunding\b|\bfinancial (?:support|disclosure)\b|\bgrant (?:no|number)|\bsources? of support\b/i], ['Data availability statement', /\bdata (?:availability|sharing|access)\b|\bavailability of (?:data|materials)\b/i],
+      ['Ethical approval', /\bethic(?:al|s) (?:approval|statement|committee|clearance|review|board)|\binstitutional review board\b|\bIRB\b|\bIACUC\b|\bethical considerations?\b|\bapproved by the [^.]{0,80}\b(?:ethic|review board|animal care)/i], ['Conflict of interest', /\bconflicts? of interests?\b|\bcompeting interests?\b|\bdeclaration of interests?\b|\bdisclosure of interests?\b/i]
     ];
     const missing = need.filter(([, re]) => !re.test(all)).map(([n]) => n);
     items.declarations = ans(missing.length ? 'no' : 'yes', missing.length ? `Missing: ${missing.join(', ')}` : 'Acknowledgments, Authors’ contributions, Funding, Data availability, Ethical approval and Conflict of interest are all present', missing.map(n => `${n}: not found`));
@@ -762,9 +967,12 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     for (const s of lines.filter(l => !capSet.has(l.trim())).join('\n').slice(Math.max(0, body.indexOf(main.slice(0, 40)))).split(/(?<=[.!?])\s+/)) {
       const k = keyOf(s);
       if (k.split(' ').length < 12 || legend.has(k) || /\b(?:p\s*[<>]|mean\s*±|n\s*=\s*\d)/i.test(s) && /signific|compared/i.test(s) && s.length < 200) continue;
+      // a list of abbreviations under each figure or table ("IL-6: Interleukin-6; TNF-α: ...") is repeated on purpose
+      if ((s.match(/\b[A-Z][\w-]{0,9}\s*[:=]\s*[A-Za-z]/g) || []).length >= 3) continue;
       if (seen.has(k)) { if (seen.get(k) === 1) det.push(`Sentence repeated: “${clip(s, 140)}”`); seen.set(k, 2); } else seen.set(k, 1);
     }
-    for (const m of body.matchAll(/\[(?:insert|author|citation|cite|ref|reference|xx+|tbd|todo|add|name|year)[^\]]{0,30}\]|\bX{3,}\b|\bTBD\b|\bTODO\b|lorem ipsum|Error! (?:Reference source not found|Bookmark not defined)|\?\?\?+|\[\s*\]|<\s*insert[^>]*>|\(\s*\)|\bxx\.xx\b/gi)) det.push(`Placeholder: “${around(body, m.index, m[0].length, 100)}”`);
+    // "[]" is left by an empty superscript (an affiliation mark, a citation number) when the Word file is read: not a placeholder
+    for (const m of main.matchAll(/\[(?:insert|author|citation|cite|ref|reference|xx+|tbd|todo|add|name|year)[^\]]{0,30}\]|\bX{3,}\b|\bTBD\b|\bTODO\b|lorem ipsum|Error! (?:Reference source not found|Bookmark not defined)|\?\?\?+|<\s*insert[^>]*>|\(\s*\)|\bxx\.xx\b/gi)) det.push(`Placeholder: “${around(main, m.index, m[0].length, 100)}”`);
     items.duplicates = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} problem(s): repeated headings, repeated sentences or unfilled placeholders` : 'No repeated headings, repeated sentences or placeholders', det);
   }
   {

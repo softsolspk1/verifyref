@@ -1096,13 +1096,15 @@ const DEGREE = /^(?:ph\.?\s?d|m\.?\s?d|m\.?\s?phil|m\.?\s?sc|b\.?\s?sc|m\.?\s?ph
 const DEGREE_AFTER = /\s*\b(?:Ph\.?\s?D|M\.?\s?Phil|M\.?\s?Sc|B\.?\s?Sc|M\.?\s?Pharm|Pharm\.?\s?D|MBBS|FCPS|FRCP)\b\.?(?:[a-h](?![A-Za-z]))?(?![A-Za-z])/g;
 function authorNames(l) {
   return String(l).replace(DEGREE_AFTER, ',').replace(AUTHOR_MARK, ',').split(/\s*(?:,|;|\band\b|&)\s*/)
-    .map(n => n.trim().replace(/^[a-h]\s+(?=\p{Lu})/u, '').replace(/^(?:dr|prof|professor)\.?\s+/i, '').replace(/\s+/g, ' '))
+    // a letter affiliation mark after the name ("Wen-Yue Ning a,b": until 3 Dec 2026 the author line was read as the
+    // title's second line); every title before it ("Prof. Dr. Kashif Ali")
+    .map(n => n.trim().replace(/^[a-h]\s+(?=\p{Lu})/u, '').replace(/(?<=\p{Ll})\s+[a-h]$/u, '').replace(/^(?:(?:dr|prof|professor)\.?\s+)+/i, '').replace(/\s+/g, ' '))
     // a lone letter left over from the affiliation marks "a", "b#*" ("Ph.D.,c Muhammad Naveed": the mark before the next name)
     .filter(n => n && !DEGREE.test(n) && !/^[a-h]$/.test(n));
 }
 // a person's name: 2-5 capitalised words (or initials + surname); one word or all capitals is not taken ("SELUMETINIB",
 // "FOR PEER REVIEW"), nor a place, institution or heading word
-const NOT_A_NAME = /\b(?:university|college|department|institute|hospital|school|faculty|centre|center|laboratory|province|china|pakistan|india|iran|egypt|saudi|arabia|turkey|review|abstract|keywords?|introduction|systems?|article|research)\b/i;
+const NOT_A_NAME = /\b(?:university|college|department|institute|hospital|school|faculty|centre|center|laboratory|province|china|pakistan|india|iran|egypt|saudi|arabia|turkey|review|abstract|keywords?|highlights?|introduction|systems?|article|research)\b/i;
 // lowercase particles inside a name ("Mahr un Nisa", "Zia ul Haq", "Vincent van Gogh"): until 29 Nov 2026 such an author
 // line was not read as authors and was joined to the title (the review sheet and the report showed the names in the title)
 const PERSON_NAME = /^[\p{Lu}][\p{L}.'’\-]*(?:\s+(?:(?:un|ul|ud|ur|us|al|el|bin|binti|ibn|van|von|der|den|de|da|del|della|di|do|dos|du|la|le)\s+)?[\p{Lu}][\p{L}.'’\-]*){1,4}$/u;

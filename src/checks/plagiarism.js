@@ -38,7 +38,13 @@ const EXT = require('../externalSimilarity');
 const EPMC = 'https://www.ebi.ac.uk/europepmc/webservices/rest';
 const WEB_PHRASES = Math.max(0, parseInt(cfg.WEB_PHRASES || 20, 10) || 0); // passages no literature index has, searched on the web per report (60 until 28 Nov 2026: a key's free searches lasted ~16 reports)
 const MAX_SOURCES = 25;      // sources found by several passages, read in full where open
-const REPO_SOURCES = 30;     // papers of the PJPS text repository (kept by PJPS and the PubMed Central bulk) compared per report; 12 was always reached
+// papers of the PJPS text repository (kept by PJPS and the PubMed Central bulk) compared per report, most shared text first.
+// 30 until 3 Dec 2026: on report 131 (Turnitin 35%) the repository matched 16.8% of the words with 30 papers, 28.2% with
+// 80 and 34.3% with 150 (the papers past 30 still added words: the small matches Turnitin counts from dozens of sources)
+// The desktop receives its papers from the web platform in one answer (at most 4.5 MB on Vercel): 30 there
+const REPO_SOURCES = Math.max(10, parseInt(process.env.REPO_SOURCES || (cfg.DESKTOP ? 30 : 150), 10) || 150);
+// of those, the papers sharing most text are also compared sentence by sentence for reworded text; the rest word for word
+const REPO_REWORDED = 40;
 const WINDOW = 8;            // words per searched passage
 const PHRASE_GROUP = 3;      // neighbouring passages asked together first (a group without a hit needs no single searches)
 const OPENALEX_PHRASES = Math.max(0, parseInt(cfg.OPENALEX_PHRASES || 150, 10) || 0); // OpenAlex full-text searches per report ($0.001 each beyond the free allowance)
@@ -47,7 +53,7 @@ const GAP = 2;               // different words allowed inside one match
 const COMMON = 25;           // a passage found in more papers than this is stock wording: credited to the first paper only
 const OPENALEX_RESERVE_USD = 0.3; // OpenAlex budget kept for the reference checks of the day (Module 1)
 // time kept on a search's last run for OpenAlex, Wikipedia, the web and the comparison of the sources found
-const LIT_RESERVE_MS = 60000;
+const LIT_RESERVE_MS = 90000; // 60000 until 3 Dec 2026: too little for the internet searches, the sources found and the reference list
 const WIKI_PHRASES = Math.max(0, parseInt(cfg.WIKI_PHRASES || 120, 10) || 0); // passages no literature index has, searched in Wikipedia per report (free)
 const WIKI = 'https://en.wikipedia.org/w/api.php';
 // regional and repository literature (free, no paid key): DOAJ's open-access journals (many outside PubMed: Pakistani and
@@ -239,7 +245,13 @@ const PARA = { min: 6, shared: 4, length: 0.6, accept: 0.6, agree: 0.7, meaning:
 // the sentence model that confirms reworded sentences: the local one (PARA above), or a Workers AI model
 // (PJPS_PARA_EMBED_MODEL) with its own cosines - the same precision on the MRPC paraphrase pairs as the local model's
 // 0.7 / 0.8 (scripts/benchmark-paraphrase.js --calibrate 0.7,0.8, 30 Nov 2026: paraphrases found 85 -> 93% and 63 -> 84%)
-const PARA_MODEL = require('../workersAi').modelName(process.env.PJPS_PARA_EMBED_MODEL);
+// Since 3 Dec 2026 the Workers AI model is used whenever Workers AI is set up (PJPS_PARA_EMBED_MODEL=off: the local model)
+const PARA_MODEL = (() => {
+  const W = require('../workersAi');
+  const set = String(process.env.PJPS_PARA_EMBED_MODEL || '').trim();
+  if (/^(?:off|local|none)$/i.test(set)) return null;
+  return W.modelName(set) || (W.enabled() ? '@cf/baai/bge-large-en-v1.5' : null);
+})();
 const PARA_COSINES = { '@cf/baai/bge-large-en-v1.5': { agree: 0.795, cosine: 0.841 } };
 
 /** Sentences of a word list, as [from, to) word positions; long ones are cut in pieces of about 40 words */
@@ -671,6 +683,9 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
   const covered = new Uint8Array(mine.length); // words already matched by a compared full text: not searched again
   const texts = new Map(); // source key -> its text, for the reference list (4c)
   const markCovered = hit => hit.forEach((h, k) => { if (h) covered[k] = 1; });
+  // a search's timeout and retries fit the time left before `end` (each waited up to 25 s with two retries: a run went on
+  // a minute past its deadline, and a job past Vercel's limit is stopped without its report)
+  const within = (cap, end = deadline) => { const r = end - Date.now(); return { timeout: Math.max(2000, Math.min(cap, r)), retries: r > 3 * cap ? 1 : 0 }; };
   const stats = { queries: 0, searchErrors: 0, webSearches: 0, wikiSearches: 0, openalexSearches: 0, regionalSearches: 0, regionalCompared: 0, windows: 0, windowsFound: 0, neighbours: 0, common: 0, searched: 0, timeLimited: false };
 
   // the external comparison the editor asked for needs only the text: started now, it runs while the in-house search does
@@ -685,7 +700,8 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
   const neighboursFound = topicNeighbours(prep.text, meta).catch(() => []);
   const repo = (await corpus.candidates(prep.text, { excludeCode: meta.manuscriptCode || null, limit: REPO_SOURCES }).catch(() => [])).filter(d => d.kind !== 'submission' && !isSelf({ title: d.title, doi: d.meta?.doi, url: d.meta?.url }));
   const repoKeys = new Set(repo.map(d => d.sourceKey));
-  const repoDone = pool(repo, 6, async d => {
+  const repoRank = new Map(repo.map((d, i) => [d.sourceKey, i]));
+  const repoDone = pool(repo, 8, async d => {
     if (late()) return null;
     // open-access full texts kept before reference lists were compared (no meta.withRefs) are read again with them
     if (/^pmc:/.test(d.sourceKey) && !d.meta?.withRefs) {
@@ -696,7 +712,7 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
         await corpus.addDoc({ kind: d.kind, sourceKey: d.sourceKey, title: d.title, meta: d.meta, text: t.text }).catch(() => null);
       }
     }
-    const o = await match(prep, d.text);
+    const o = repoRank.get(d.sourceKey) < REPO_REWORDED ? await match(prep, d.text) : overlap(prep, d.text);
     if (!o.passages.length) return null;
     texts.set(d.sourceKey, d.text);
     const m = d.meta || {};
@@ -752,9 +768,9 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     c.windows.add(w.j);
     found.set(key, c);
   };
-  const epmcPhrase = async w => {
+  const epmcPhrase = async (w, end = deadline) => {
     stats.queries++;
-    const r = await getJson(`${EPMC}/search?format=json&resultType=lite&pageSize=5&query=${encodeURIComponent(`"${w.phrase}"`)}`, { ttl: 30 * 86400, timeout: 25000, retries: 2, private: keepEpmc });
+    const r = await getJson(`${EPMC}/search?format=json&resultType=lite&pageSize=5&query=${encodeURIComponent(`"${w.phrase}"`)}`, { ttl: 30 * 86400, ...within(25000, end), private: keepEpmc });
     if (!r.ok) { stats.searchErrors++; return null; }
     const res = (r.data?.resultList?.result || []).filter(x => !isSelf({ title: x.title, doi: x.doi }));
     if (!res.length) return [];
@@ -783,13 +799,14 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     let any = true;
     if (g.length > 1) {
       stats.queries++;
-      const r = await getJson(`${EPMC}/search?format=json&resultType=idlist&pageSize=1&query=${encodeURIComponent(g.map(w => `"${w.phrase}"`).join(' OR '))}`, { ttl: 30 * 86400, timeout: 25000, retries: 2, private: d => ({ hitCount: d?.hitCount || 0 }) });
+      const r = await getJson(`${EPMC}/search?format=json&resultType=idlist&pageSize=1&query=${encodeURIComponent(g.map(w => `"${w.phrase}"`).join(' OR '))}`, { ttl: 30 * 86400, ...within(25000, litUntil), private: d => ({ hitCount: d?.hitCount || 0 }) });
       if (r.ok && !(r.data?.hitCount > 0)) any = false;
     }
     for (const w of g) {
+      if (any && litLate()) return;
       stats.searched++;
       w.litSearched = true;
-      const res = any ? await epmcPhrase(w) : [];
+      const res = any ? await epmcPhrase(w, litUntil) : [];
       if (++done % 50 < 1) update(`Searching passages in the published literature (${done}/${windows.length})`);
       if (!res || !res.length) unknown.push(w);
     }
@@ -806,7 +823,7 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     }
   }
   if (edges.length) update(`Following ${edges.length} matches to their full length`);
-  await pool(edges, 8, w => (litLate() ? null : epmcPhrase(w)));
+  await pool(edges, 8, w => (litLate() ? null : epmcPhrase(w, litUntil)));
   // passages the literature search did not reach are searched in the other indexes like those it did not find
   for (const w of windows) if (!w.litSearched && !w.found) unknown.push(w);
   windows.push(...edges);
@@ -823,7 +840,7 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     const left = require('../http').openalexBudget();
     if (oaSpent || late() || left.out || (left.leftUsd !== null && left.leftUsd < OPENALEX_RESERVE_USD)) { if (!late()) stats.openalexBudget = true; return; }
     stats.openalexSearches++;
-    const r = await getJson(`https://api.openalex.org/works?filter=fulltext.search:${encodeURIComponent(`"${w.phrase}"`)}&per-page=5&select=id,title,doi,publication_year,primary_location,open_access,ids${cfg.OPENALEX_API_KEY ? `&api_key=${cfg.OPENALEX_API_KEY}` : ''}`, { ttl: 30 * 86400, timeout: 25000, retries: 1, private: keepOpenAlex });
+    const r = await getJson(`https://api.openalex.org/works?filter=fulltext.search:${encodeURIComponent(`"${w.phrase}"`)}&per-page=5&select=id,title,doi,publication_year,primary_location,open_access,ids${cfg.OPENALEX_API_KEY ? `&api_key=${cfg.OPENALEX_API_KEY}` : ''}`, { ttl: 30 * 86400, ...within(25000), private: keepOpenAlex });
     if (!r.ok) { stats.searchErrors++; if (r.status === 429) { oaSpent = true; stats.openalexBudget = true; } return; }
     const res = (r.data?.results || []).filter(x => !isSelf({ title: x.title, doi: cleanDoi(x.doi) }));
     if (!res.length) return;
@@ -838,7 +855,7 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
   await pool(wikiList, 4, async w => {
     if (late()) return;
     stats.wikiSearches++;
-    const r = await getJson(`${WIKI}?action=query&list=search&format=json&srlimit=3&srprop=&srsearch=${encodeURIComponent(`"${w.phrase}"`)}`, { ttl: 30 * 86400, timeout: 20000, retries: 1, private: keepWiki });
+    const r = await getJson(`${WIKI}?action=query&list=search&format=json&srlimit=3&srprop=&srsearch=${encodeURIComponent(`"${w.phrase}"`)}`, { ttl: 30 * 86400, ...within(20000), private: keepWiki });
     if (!r.ok) { stats.searchErrors++; return; }
     const res = (r.data?.query?.search || []).filter(x => !isSelf({ title: x.title }));
     if (!res.length) return;
@@ -864,25 +881,11 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     });
     await pool([...recs.values()].slice(0, REGIONAL_SOURCES), 3, async rec => { if (late()) return; stats.regionalCompared++; await compare(rec); });
   }
-  // the open web (SerpApi, Brave Search or Google Programmable Search) for passages no literature index has
-  if (WEB.enabled()) {
-    const web = spread(unknown.filter(w => !w.found), WEB_PHRASES);
-    if (web.length) update(`Searching ${web.length} passages on the web`);
-    await pool(web, 2, async w => {
-      if (late()) return;
-      stats.webSearches++;
-      const r = await WEB.phraseSearch(w.phrase, 5);
-      if (!r.ok) { if (r.error !== 'skipped') stats.searchErrors++; return; }
-      for (const o of r.results.slice(0, 3)) {
-        if (!o.url) continue;
-        let host = '';
-        try { host = new URL(o.url).hostname.replace(/^www\./, ''); } catch (e) { continue; }
-        if (isSelf({ title: o.title })) continue;
-        w.found = true;
-        hitWindow(w, { type: 'internet', title: o.title || host, journal: host, year: null, doi: null, webUrl: /\.pdf($|\?)/i.test(o.url) ? null : o.url, via: `Web (${WEB.provider()})`, url: o.url });
-      }
-    });
-  }
+  // 3e. internet sources, as Turnitin's: Google (the web), Google Scholar and ResearchGate, for passages no index above
+  // has. Each is searched as far as its key allows (internetSearch); a page that can be read is compared whole below,
+  // a ResearchGate page (closed to programs) counts by the passages found on it
+  const net = await internetSearch(unknown.filter(w => !w.found), { late, update, isSelf, stats });
+  for (const { w, rec } of net) hitWindow(w, rec);
   stats.windowsFound = windows.filter(w => w.found).length;
 
   // 4. the sources behind several passages are read in full where they are open (exact extent of the match); for the
@@ -1004,7 +1007,9 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     ...(stats.timeLimited ? [`Time limit reached: ${stats.searched} of ${stats.windows} passages were searched before the report had to be saved; the passages searched are kept, so running the report again searches further`] : []),
     ...(subsOn ? [`Earlier PJPS submissions (opt-in): ${subsCompared} sharing text with this manuscript compared in full${sameManuscript.length ? `; ${sameManuscript.length} earlier upload(s) of this same manuscript not counted` : ''}`] : []), 'PJPS text repository (published papers and web pages kept by earlier checks)', 'Europe PMC (open-access full texts and all PubMed abstracts)', 'Open-access full texts of papers on the same subject',
     ...(stats.regionalSearches ? [`Regional open-access journals (DOAJ) and repositories and theses (CORE): ${stats.regionalSearches} searches of passages in abstracts, ${stats.regionalCompared} paper(s) compared whole`] : []),
-    ...(stats.openalexSearches ? [`OpenAlex index of publisher full texts (${stats.openalexSearches} passage searches${stats.openalexBudget ? '; stopped: the daily OpenAlex search budget is used up - add funds at openalex.org/pricing' : ''})`] : []), ...(stats.wikiSearches ? [`Wikipedia (${stats.wikiSearches} passage searches)`] : []), ...(WEB.enabled() ? [`The web (${WEB.provider()}, ${stats.webSearches} passage searches)`] : ['The wider web: not searched (no web search key: SerpApi, Brave Search or Google Programmable Search)'])];
+    ...(stats.openalexSearches ? [`OpenAlex index of publisher full texts (${stats.openalexSearches} passage searches${stats.openalexBudget ? '; stopped: the daily OpenAlex search budget is used up - add funds at openalex.org/pricing' : ''})`] : []), ...(stats.wikiSearches ? [`Wikipedia (${stats.wikiSearches} passage searches)`] : []), ...(WEB.enabled() ? [`The web (${WEB.provider()}, ${stats.webSearches} passage searches)`] : ['The wider web: not searched (no web search key: SerpApi, Brave Search or Google Programmable Search)']),
+    ...(stats.scholarSearches ? [`Google Scholar (${stats.scholarSearches} passage searches${stats.scholarBlocked ? '; stopped: Google asked for a CAPTCHA' : ''})`] : stats.scholarBlocked ? ['Google Scholar: not searched (Google asked for a CAPTCHA)'] : []),
+    ...(stats.rgSearches ? [`ResearchGate (${stats.rgSearches} passage searches through the web search)`] : WEB.enabled() ? [] : ['ResearchGate: not searched (it is reached through the web search)'])];
   return hideServiceNames({
     kind: 'plagiarism',
     version: 5, // 4: bibliography compared as a section, quotations included by default; 5: matches from 5 words kept, small matches not excluded by default, flags (Turnitin's defaults)
@@ -1033,10 +1038,99 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     // the manuscript is already published by PJPS (pjps.pk): its published version, counted in the index above
     publishedOnPjps: view.sources.filter(x => pjpsCopy(x) && meta.title && titleSimilarity(meta.title, x.title || '') >= 0.85).slice(0, 3)
       .map(x => ({ title: x.title, doi: x.doi || null, url: x.url || null, year: x.year || null, journal: x.journal || null, percent: x.percent })),
-    checked: { references: refStats, passages: stats.windows, passagesFound: stats.windowsFound, commonPhrases: stats.common, queries: stats.queries, openalexSearches: stats.openalexSearches, webSearches: stats.webSearches, wikiSearches: stats.wikiSearches, neighbours: stats.neighbours, candidates: found.size, sourcesCompared: compared.length, repositoryMatches: fromRepo.length, repository: await corpus.stats().catch(() => ({})), submissionsCompared: subsCompared, searchErrors: stats.searchErrors, timeLimited: stats.timeLimited, passagesSearched: stats.searched, databases },
-    coverage: `${extUsed ? 'The text (without the reference list) with an external full-text similarity service (web pages, publications, paraphrase detection); ' : ''}Open-access literature and all PubMed abstracts (Europe PMC), publisher full texts indexed by OpenAlex (${OPENALEX_PHRASES} passage searches at most per report), regional open-access journals (DOAJ) and repositories and theses (CORE) (${REGIONAL_PHRASES} passages at most),Wikipedia (${WIKI_PHRASES} passage searches at most), ${WEB.enabled() ? `the open web (${WEB.provider()})` : 'not the open web (add a web search key: SerpApi, Brave Search or Google Programmable Search)'}. ${subsOn ? 'Earlier PJPS submissions were compared (opt-in).' : 'Earlier unpublished PJPS submissions were not compared (opt-in, off).'} Turnitin's own archive of student papers is not available.`,
+    checked: { references: refStats, passages: stats.windows, passagesFound: stats.windowsFound, commonPhrases: stats.common, queries: stats.queries, openalexSearches: stats.openalexSearches, webSearches: stats.webSearches, scholarSearches: stats.scholarSearches || 0, rgSearches: stats.rgSearches || 0, wikiSearches: stats.wikiSearches, neighbours: stats.neighbours, candidates: found.size, sourcesCompared: compared.length, repositoryMatches: fromRepo.length, repository: await corpus.stats().catch(() => ({})), submissionsCompared: subsCompared, searchErrors: stats.searchErrors, timeLimited: stats.timeLimited, passagesSearched: stats.searched, databases },
+    coverage: `${extUsed ? 'The text (without the reference list) with an external full-text similarity service (web pages, publications, paraphrase detection); ' : ''}Open-access literature and all PubMed abstracts (Europe PMC), publisher full texts indexed by OpenAlex (${OPENALEX_PHRASES} passage searches at most per report), regional open-access journals (DOAJ) and repositories and theses (CORE) (${REGIONAL_PHRASES} passages at most),Wikipedia (${WIKI_PHRASES} passage searches at most), ${WEB.enabled() ? `the open web (${WEB.provider()}) and ResearchGate (${RG_PHRASES} passage searches at most)` : 'not the open web or ResearchGate (add a web search key: SerpApi, Brave Search or Google Programmable Search)'}, Google Scholar (${SCHOLAR_PHRASES} passage searches at most). ${subsOn ? 'Earlier PJPS submissions were compared (opt-in).' : 'Earlier unpublished PJPS submissions were not compared (opt-in, off).'} Turnitin's own archive of student papers is not available.`,
     method: `Like Turnitin's similarity report: the whole manuscript was compared with the open full texts of papers on the same subject, then every remaining ${WINDOW}-word stretch, aligned on the sentences (${stats.windows} passages), was searched as an exact phrase; open sources were compared with the whole text in ${K}-word sequences (case, punctuation, plural forms and in-text citation markers ignored; up to ${GAP} different words inside one match; sentences restated in other words matched by their specific words and meaning, marked paraphrased), paywalled ones by the passages found in them. The bibliography and quotations are compared (the editor can exclude either), and matches of ${FLOOR} words or more are counted (the editor can exclude small matches). Each entry of the reference list is matched whole to every source listing the same work (title and first author, whatever the citation style), or else to the cited work's own record (Crossref, Open Library, Google Books)${refStats.entries ? ` - ${refStats.inSources + refStats.citedWork} of ${refStats.entries} entries matched` : ''}. Every matched word is credited to one primary source, so the source percentages add up to the Similarity Index.`
   });
+}
+
+// ------------------------------------------------------------------ internet sources: Google, Google Scholar, ResearchGate
+
+// passages searched per report in each, beyond the literature indexes. The searches are few: a free Google Programmable
+// Search key has 100 a day, SerpApi's free plan 250 a month (shared with Module 1's Google Scholar checks)
+const SCHOLAR_PHRASES = Math.max(0, parseInt(process.env.SCHOLAR_PHRASES || 8, 10) || 0);
+const RG_PHRASES = Math.max(0, parseInt(process.env.RG_PHRASES || 6, 10) || 0);
+const onResearchGate = url => /(?:^|\.)researchgate\.net$/i.test((() => { try { return new URL(url).hostname; } catch (e) { return ''; } })());
+
+/**
+ * Internet sources for the passages no literature index has, as Turnitin's: the web through Google (or the search key
+ * set up), Google Scholar (exact phrase in the full texts it indexes) and ResearchGate (its uploaded copies of articles,
+ * many from regional journals no database holds). A ResearchGate page cannot be read by a program, so it counts by the
+ * passages found on it. -> [{ w, rec }] (the passage, the source record); stats gets webSearches / scholarSearches / rgSearches
+ */
+async function internetSearch(windows, { late, update, isSelf, stats }) {
+  const S = require('../sources');
+  const out = [];
+  const record = (o, kind) => {
+    let host = '';
+    try { host = new URL(o.url).hostname.replace(/^www\./, ''); } catch (e) { return null; }
+    if (onResearchGate(o.url)) return { type: 'internet', title: o.title || 'ResearchGate', journal: 'researchgate.net', year: null, doi: null, webUrl: null, via: 'ResearchGate', url: o.url };
+    if (kind === 'scholar') return { type: 'publication', title: String(o.title || host).replace(/^\[(?:PDF|HTML|BOOK|B)\]\s*/i, ''), journal: host, year: o.year || null, doi: null, webUrl: /\.pdf($|\?)/i.test(o.url) ? null : o.url, via: 'Google Scholar', url: o.url };
+    return { type: 'internet', title: o.title || host, journal: host, year: null, doi: null, webUrl: /\.pdf($|\?)/i.test(o.url) ? null : o.url, via: `Web (${WEB.provider()})`, url: o.url };
+  };
+  const take = (w, results, kind, n = 3) => {
+    for (const o of results.slice(0, n)) {
+      if (!o.url || isSelf({ title: o.title })) continue;
+      const rec = record(o, kind);
+      if (!rec) continue;
+      w.found = true;
+      out.push({ w, rec });
+    }
+  };
+  const open = () => windows.filter(w => !w.found);
+  // only SerpApi left for the web: its few monthly searches go first to Google Scholar
+  const serpOnly = WEB.provider() === 'SerpApi (Google)';
+
+  // 1. Google (the web)
+  if (WEB.enabled()) {
+    const list = spread(open(), serpOnly ? Math.min(WEB_PHRASES, 4) : WEB_PHRASES);
+    if (list.length) update(`Searching ${list.length} passages on the web`);
+    await pool(list, 2, async w => {
+      if (late()) return;
+      stats.webSearches++;
+      const r = await WEB.phraseSearch(w.phrase, 5);
+      if (!r.ok) { if (r.error !== 'skipped') stats.searchErrors++; return; }
+      take(w, r.results, 'web');
+    });
+  }
+
+  // 2. Google Scholar: through SerpApi, else read directly (Google may answer with a CAPTCHA: then no more this report)
+  const viaSerp = S.scholarEnabled(), direct = !viaSerp && S.scholarDirectEnabled();
+  if ((viaSerp || direct) && SCHOLAR_PHRASES) {
+    const list = spread(open(), SCHOLAR_PHRASES);
+    if (list.length) update(`Searching ${list.length} passages in Google Scholar`);
+    let blocked = false;
+    await pool(list, 2, async w => {
+      if (late() || blocked) return;
+      stats.scholarSearches = (stats.scholarSearches || 0) + 1;
+      let results = [];
+      if (viaSerp) {
+        const r = await S.serpSearch('google_scholar', `"${w.phrase}"`, 5, { private: true }).catch(e => ({ ok: false, error: e.message }));
+        if (!r.ok) { stats.searchErrors++; if ([401, 403, 429].includes(r.status)) blocked = true; return; }
+        results = (r.data?.organic_results || []).map(o => ({ url: o.link || o.resources?.[0]?.link, title: o.title }));
+      } else {
+        const r = await S.scholarDirect(`"${w.phrase}"`).catch(e => ({ ok: false, error: e.message }));
+        if (r.blocked) { blocked = true; stats.scholarBlocked = true; return; }
+        if (!r.ok) { stats.searchErrors++; return; }
+        results = (r.results || []).map(o => ({ url: o.link || o.resources?.[0]?.link, title: o.title }));
+      }
+      take(w, results.filter(o => o.url), 'scholar');
+    });
+  }
+
+  // 3. ResearchGate, through the web search (site:researchgate.net), for the passages still not found
+  if (WEB.enabled() && RG_PHRASES) {
+    const list = spread(open(), serpOnly ? Math.min(RG_PHRASES, 2) : RG_PHRASES);
+    if (list.length) update(`Searching ${list.length} passages in ResearchGate`);
+    await pool(list, 2, async w => {
+      if (late()) return;
+      stats.rgSearches = (stats.rgSearches || 0) + 1;
+      const r = await WEB.phraseSearch(w.phrase, 5, 'site:researchgate.net');
+      if (!r.ok) { if (r.error !== 'skipped') stats.searchErrors++; return; }
+      take(w, r.results.filter(o => onResearchGate(o.url)), 'web');
+    });
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ the services behind the report are not named
@@ -1049,6 +1143,10 @@ function viaLabel(v) {
   if (/Earlier PJPS submissions|Full-text similarity service/i.test(s)) return s;
   if (/the cited work/i.test(s)) return 'Bibliographic record of the cited work';
   if (/same subject/i.test(s)) return 'Open-access literature (same subject)';
+  // the editor asked to see Google, Google Scholar and ResearchGate among the internet sources (3 Dec 2026)
+  if (/^ResearchGate$/.test(s)) return 'Internet (ResearchGate)';
+  if (/^Google Scholar$/.test(s)) return 'Google Scholar';
+  if (/^Web \((?:SerpApi \(Google\)|Google Programmable Search)\)/.test(s)) return 'Internet (Google)';
   if (/^(?:Web\b|Wikipedia)/i.test(s)) return 'Internet';
   if (/OpenAlex|publisher/i.test(s)) return 'Publisher full texts';
   if (/^DOAJ/i.test(s)) return 'Open-access journals';
@@ -1131,4 +1229,4 @@ function toCsv(pl) {
 }
 
 module.exports = {
-  hideServiceNames, checkPlagiarism, earlierSubmissions, externalSources, externalPlan, referenceEntries, citesWork, citedWork, applySettings, toCsv, prepare, overlap, match, rewordedSentences, PARA, finishRuns, citeSpans, searchWindows, shared };
+  hideServiceNames, checkPlagiarism, earlierSubmissions, internetSearch, viaLabel, externalSources, externalPlan, referenceEntries, citesWork, citedWork, applySettings, toCsv, prepare, overlap, match, rewordedSentences, PARA, finishRuns, citeSpans, searchWindows, shared };

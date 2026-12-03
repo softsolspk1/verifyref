@@ -101,6 +101,9 @@ async function candidates(text, opts = {}) {
 
 /** Repository documents sharing at least minShared of these fingerprints (used directly by the desktop sync API) */
 async function candidatesByHashes(hashes, { excludeCode = null, excludeTitle = null, limit = 12, minShared = 2 } = {}) {
+  // the bulk repository on R2 (PubMed Central open-access full texts, src/corpusBulk.js) is looked up at the same time
+  // (it waited for the repository below: half a minute more before a report's comparisons could start)
+  const bulkP = require('./corpusBulk').candidatesByHashes(hashes, { limit }).catch(() => []);
   const pending = await db.all(`SELECT doc_id, COUNT(*)::int AS shared FROM corpus_hashes WHERE h = ANY($1::bigint[])
     GROUP BY doc_id HAVING COUNT(*) >= $2 ORDER BY COUNT(*) DESC LIMIT $3`, [hashes, minShared, limit * 2]).catch(() => []);
   const shared = new Map(await indexMatches(hashes, minShared));
@@ -117,16 +120,17 @@ async function candidatesByHashes(hashes, { excludeCode = null, excludeTitle = n
     const meta = typeof r.meta === 'string' ? JSON.parse(r.meta || '{}') : r.meta || {};
     if (excludeCode && meta.manuscriptCode && meta.manuscriptCode === excludeCode) continue;
     if (excludeTitle && r.kind === 'submission' && r.title && require('./text').titleSimilarity(excludeTitle, r.title) >= 0.95 && meta.manuscriptCode === excludeCode) continue;
-    kept.push({ r, meta });
+    if (kept.length < limit + 5) kept.push({ r, meta });
   }
-  // the texts (on R2) are read 6 at a time, not one after another; the order (most shared fingerprints first) is kept
+  // the texts (on R2) are read 12 at a time, not one after another; the order (most shared fingerprints first) is kept
   const texts = new Array(kept.length);
   let next = 0;
-  await Promise.all(Array.from({ length: Math.min(6, kept.length) }, async () => { while (next < kept.length) { const i = next++; texts[i] = await docText(kept[i].r).catch(() => null); } }));
+  await Promise.all(Array.from({ length: Math.min(12, kept.length) }, async () => { while (next < kept.length) { const i = next++; texts[i] = await docText(kept[i].r).catch(() => null); } }));
   const out = [];
   kept.forEach(({ r, meta }, i) => { if (texts[i] && out.length < limit) out.push({ id: r.id, kind: r.kind, sourceKey: r.source_key, title: r.title, meta, shared: r.shared, text: texts[i] }); });
-  // the bulk repository on R2 (PubMed Central open-access full texts, src/corpusBulk.js); a paper kept in both counts once
-  const bulk = await require('./corpusBulk').candidatesByHashes(hashes, { limit, skipKeys: new Set(out.map(d => d.sourceKey)) }).catch(() => []);
+  // a paper kept in both repositories counts once (this one's copy)
+  const have = new Set(out.map(d => d.sourceKey));
+  const bulk = (await bulkP).filter(d => !have.has(d.sourceKey));
   return bulk.length ? [...out, ...bulk].sort((a, b) => b.shared - a.shared).slice(0, limit) : out;
 }
 

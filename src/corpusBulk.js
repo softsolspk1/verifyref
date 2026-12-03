@@ -137,12 +137,16 @@ async function candidatesByHashes(hashes, { limit = 12, minShared = 2, budgetMs 
   if (want.length < minShared) return [];
   const counts = await countShared(NAME, m, want, until);
   const top = [...counts].filter(([, n]) => n >= minShared).sort((a, b) => b[1] - a[1]).slice(0, limit * 2);
-  const found = await pool(top, 6, async ([id, n]) => {
-    if (Date.now() > until + 5000) return null;
+  // the texts are read in rank order, 16 at a time, until `limit` are in hand (all 2 x limit were read before: twice the
+  // requests for a deeper search of 150 papers)
+  let got = 0;
+  const found = await pool(top, 16, async ([id, n]) => {
+    if (got >= limit || Date.now() > until + 5000) return null;
     const d = (await catalogue(packOf(id))).get(id);
-    if (!d || skipKeys.has(d.key)) return null;
+    if (!d || skipKeys.has(d.key) || got >= limit) return null;
     const text = await docText(d);
     if (!text) return null;
+    got++;
     return { id: `bulk:${id}`, kind: 'publication', sourceKey: d.key, title: d.title, shared: n * (SAMPLE / 4), text,
       meta: { journal: d.journal || null, year: d.year || null, doi: d.doi || null, url: d.url || null, license: d.license || null, via: 'PubMed Central (bulk)', scope: 'full text', withRefs: true } };
   });

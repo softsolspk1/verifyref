@@ -985,7 +985,7 @@ const databases = () => [...DATABASES, ...(scholarEnabled() ? ['Google Scholar (
 
 module.exports = {
   crossrefInJournal,
-  DATABASES, databases, webSearchName, webPresence, webPresenceEnabled, scholarEnabled, scholarAvailable, parseScholarHtml, webSearchEnabled, pageConfirm, pubchemConfirm, namesReference, googleScholarSearch, googleWebSearch, serpSearch, pubmedCitationMatch, scholarAccount, fromScholar, parseScholarSummary,
+  DATABASES, databases, webSearchName, webPresence, webPresenceEnabled, scholarEnabled, scholarAvailable, scholarDirect, scholarDirectEnabled, parseScholarHtml, webSearchEnabled, pageConfirm, pubchemConfirm, namesReference, googleScholarSearch, googleWebSearch, serpSearch, pubmedCitationMatch, scholarAccount, fromScholar, parseScholarSummary,
   crossrefDoi, crossrefSearch, doiHandle, dataciteDoi, dataciteSearch,
   openalexDoi, openalexSearch, openalex, fromOpenAlex,
   pubmedPmid, pubmedSearch, europepmcSearch, s2Doi, s2Search,

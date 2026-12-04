@@ -85,8 +85,8 @@ function reword(p) {
     console.log('  copied paragraph with an added citation: one match across the citation');
   }
   // share of the reworded paragraph's words inside highlighted text
-  const hw = new Set(highlighted.toLowerCase().split(/s+/));
-  const ew = edited.toLowerCase().split(/s+/);
+  const hw = new Set(highlighted.toLowerCase().split(/\s+/));
+  const ew = edited.toLowerCase().split(/\s+/);
   const editedShare = ew.filter(w => hw.has(w)).length / ew.length;
   console.log(`  reworded paragraph: ${Math.round(editedShare * 100)}% of its words highlighted`);
   assert.ok(editedShare >= 0.7, 'reworded paragraph still matched');

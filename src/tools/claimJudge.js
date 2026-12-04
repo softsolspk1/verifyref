@@ -1,20 +1,23 @@
-// tools/claimJudge.js - Module 3B: a Claude model reads the claim and the cited source's best passages (or a whole
+// tools/claimJudge.js - Module 3B: a language model reads the claim and the cited source's best passages (or a whole
 // abstract) and decides whether the source supports, partly supports, contradicts or does not address the claim, naming
 // the passage it relied on. Used by tools/match.js judge() before the local language model (tools/nli.js); any error,
-// timeout or refusal returns null and the local model decides as before. On only with ANTHROPIC_API_KEY set and
-// PJPS_CLAIM_LLM=on (adopted after the SciFact benchmark, scripts/benchmark-claims.js --llm). A model named "@cf/..."
-// (PJPS_CLAIM_LLM_MODEL) runs on Cloudflare Workers AI instead (src/workersAi.js, CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_TOKEN).
+// timeout or refusal returns null and the local model decides as before. Adopted after the SciFact benchmark
+// (scripts/benchmark-claims.js --llm). Runs on Cloudflare Workers AI (src/workersAi.js, CLOUDFLARE_ACCOUNT_ID +
+// CLOUDFLARE_AI_TOKEN) by default; a Claude model named in PJPS_CLAIM_LLM_MODEL runs on ANTHROPIC_API_KEY instead.
 const cfg = require('../config');
 const WAI = require('../workersAi');
 
-const MODEL = require('../workersAi').modelName(process.env.PJPS_CLAIM_LLM_MODEL) || process.env.PJPS_CLAIM_LLM_MODEL || 'claude-opus-5-5';
+// Since 3.2.17 on by default with Workers AI's Qwen 3.8 (SciFact, 30 Nov 2026: fully correct 26% -> 72%, contradictions
+// flagged 92%); PJPS_CLAIM_LLM_MODEL names another model (a Claude model needs ANTHROPIC_API_KEY), PJPS_CLAIM_LLM=off
+// switches it off
+const MODEL = require('../workersAi').modelName(process.env.PJPS_CLAIM_LLM_MODEL) || process.env.PJPS_CLAIM_LLM_MODEL || '@cf/qwen/qwen3.8-27b';
 // longest wait for one answer (ms); benchmarks allow more
 const WAIT = parseInt(process.env.PJPS_CLAIM_LLM_TIMEOUT_MS || '45000', 10);
 // a refused key (invalid, expired, no credit left) switches the AI off for a day instead of failing on every request
 let refusedUntil = 0;
 const keyRefused = e => e?.status === 401 || e?.status === 403 || /credit balance|billing|api key/i.test(String(e?.message || ''));
 const onWorkers = () => MODEL.startsWith('@cf/');
-const enabled = () => (onWorkers() ? WAI.enabled() : !!process.env.ANTHROPIC_API_KEY) && process.env.PJPS_CLAIM_LLM === 'on' && !cfg.DESKTOP && refusedUntil <= Date.now();
+const enabled = () => (onWorkers() ? WAI.enabled() : !!process.env.ANTHROPIC_API_KEY) && process.env.PJPS_CLAIM_LLM !== 'off' && !cfg.DESKTOP && refusedUntil <= Date.now();
 
 let client = null;
 const clientOf = () => {

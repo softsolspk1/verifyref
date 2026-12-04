@@ -9,7 +9,9 @@ const cfg = require('../config');
 const db = require('../db');
 const WAI = require('../workersAi');
 
-const MODEL = require('../workersAi').modelName(process.env.LANGUAGE_AI_MODEL) || process.env.LANGUAGE_AI_MODEL || 'claude-opus-5-5';
+// Since 3.2.17 Workers AI's GLM 5.3 by default (30 Nov 2026: 76% of planted errors fixed, facts kept 100%; needs the
+// Workers Paid plan); LANGUAGE_AI_MODEL names another model (a Claude model needs ANTHROPIC_API_KEY)
+const MODEL = require('../workersAi').modelName(process.env.LANGUAGE_AI_MODEL) || process.env.LANGUAGE_AI_MODEL || '@cf/zai-org/glm-5.3';
 const EFFORT = process.env.LANGUAGE_AI_EFFORT || 'low';
 const DAILY = parseInt(process.env.LANGUAGE_AI_DAILY_LIMIT || '300', 10);
 // longest wait for one answer (ms); benchmarks allow more

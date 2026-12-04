@@ -205,9 +205,11 @@ Answer with JSON only: {"type": "<one key>", "specify": "<text>", "reason": "<te
 /** The article type read by a Workers AI model (REVIEW_AI_MODEL), or null: { key, specify, evidence } */
 async function aiArticleType(title, abstract, body) {
   const W = require('../workersAi');
-  const model = W.modelName(process.env.REVIEW_AI_MODEL);
+  // since 3.2.17 on by default with Qwen 3.8 whenever Workers AI is set up; REVIEW_AI_MODEL=off switches it off
+  const set = String(process.env.REVIEW_AI_MODEL || '').trim();
+  const model = /^off$/i.test(set) ? '' : W.modelName(set) || '@cf/qwen/qwen3.8-27b';
   if (!model || !W.enabled()) return null;
-  const methods = (body.match(/(?:materials and methods|methods)s([sS]{0,3000})/i) || [])[1] || body.slice(0, 2000);
+  const methods = (body.match(/(?:materials and methods|methods)\s([\s\S]{0,3000})/i) || [])[1] || body.slice(0, 2000);
   const keys = TYPES.map(t => t.key);
   const schema = { type: 'object', properties: { type: { type: 'string', enum: keys }, specify: { type: 'string' }, reason: { type: 'string' } }, required: ['type', 'specify', 'reason'], additionalProperties: false };
   try {
@@ -506,7 +508,8 @@ async function analyse(text, { filename = '', buffer = null, figures = [], figur
   const has = k => heads.some(h => h.key === k);
   const title = clip(meta.title || filename.replace(/\.[^.]+$/, ''), 400);
   const abstract = abstractOf(text, heads, meta);
-  const msNo = manuscriptNo || (String(filename).match(/(?:G\.?P|PJPS|MS)[-_\s.]*(\d{4,6})/i) || String(filename).match(/\b(\d{5})\b/) || text.slice(0, 3000).match(/\b(?:MS|Manuscript)\s*(?:No\.?|ID|Number)\s*[:#]?\s*([A-Z]*-?\d{4,6})/i) || [])[1] || '';
+  // (a manuscript code given as "PJPS-16692" or "G.P-16692" is its number, as when it is read from the file name)
+  const msNo = (manuscriptNo.match(/^(?:G\.?P|PJPS|MS)[-_\s.]*(\d{4,6})$/i) || [])[1] || manuscriptNo || (String(filename).match(/(?:G\.?P|PJPS|MS)[-_\s.]*(\d{4,6})/i) || String(filename).match(/\b(\d{5})\b/) || text.slice(0, 3000).match(/\b(?:MS|Manuscript)\s*(?:No\.?|ID|Number)\s*[:#]?\s*([A-Z]*-?\d{4,6})/i) || [])[1] || '';
 
   // scope, novelty, suitability
   const sc = scope(title, abstract, meta.keywords, body);

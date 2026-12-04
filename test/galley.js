@@ -9,11 +9,12 @@ process.env.ADMIN_PASSWORD = 'admin-pass-123';
 process.env.PORT = '0';
 process.env.CLOUDFLARE_AI_TOKEN = ''; // the rules answer (empty, not deleted: .env would fill it back in)
 process.env.GALLEY_NOVELTY = 'off'; // no literature search: the novelty point is left to the editor
+process.env.R2_BUCKET = ''; // figure thumbnails kept in the checklist, never written to the live R2 bucket
 delete process.env.APP_MODE;
 delete process.env.DATABASE_URL;
 const assert = require('assert');
 const JSZip = require('jszip');
-const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell } = require('docx');
+const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, ImageRun } = require('docx');
 
 const ok = m => console.log(`  ✓ ${m}`);
 const p = (...runs) => new Paragraph({ children: runs.map(r => (typeof r === 'string' ? new TextRun(r) : new TextRun(r))) });
@@ -109,6 +110,56 @@ async function wellWritten() {
     p('Ali A, Khan B and Raza C (2019). Seed oils and macrophages. J. Ethnopharmacol., 230(2): 10-15.'),
     p('Wang D, Smith E and Lee F (2020). TRIM29 in inflammation. Front. Immunol., 11(1): 100-106.')
   ] }] });
+  return Packer.toBuffer(doc);
+}
+
+/** Written as G.P-15809 (4 Dec 2026): "et al" italic through a character style with the full stop upright, figures as
+ * pictures above their captions, a primer table titled "Primer design." and footnotes that do not spell out the study's
+ * own genes (in the title) */
+async function styledManuscript() {
+  const sharp = require('sharp');
+  const png = await sharp({ create: { width: 1200, height: 800, channels: 3, background: '#7a9cc6' } }).png().toBuffer();
+  const pic = () => new Paragraph({ children: [new ImageRun({ type: 'png', data: png, transformation: { width: 480, height: 320 } })] });
+  const cite = (who, year) => [new TextRun(` (${who} `), new TextRun({ text: 'et al', style: 'CiteItalic' }), new TextRun(`., ${year})`)];
+  const doc = new Document({
+    styles: { characterStyles: [{ id: 'CiteItalic', name: 'Cite Italic', run: { italics: true } }] },
+    sections: [{ children: [
+      p('Regulatory effect of CCBE1 on the expression of SLP-2 in papillary thyroid carcinoma'),
+      p('Lina Zhou1, Wei Chen2'),
+      p('1Department of Thyroid Surgery, Second Hospital of Jiaxing, Jiaxing, China'),
+      p('2Medical College of Qinghai University, Xining, China'),
+      p('*Corresponding author: lina.zhou@jxhospital.cn'),
+      p('Abstract'),
+      p('Background: Stomatin-like protein 2 (SLP-2) and collagen and calcium-binding EGF domain 1 (CCBE1) are raised in papillary thyroid carcinoma (PTC). Objectives: To study their link. Methods: Tissues of 52 patients were stained. Results: SLP-2 correlated with CCBE1 (r = 0.751). Conclusion: SLP-2 regulates CCBE1 in PTC.'),
+      p('Keywords: CCBE1; Papillary thyroid carcinoma; SLP-2'),
+      p('Introduction'),
+      new Paragraph({ children: [new TextRun('Thyroid cancer has risen in recent decades'), ...cite('Zhao', 2025), new TextRun('. The role of SLP-2 remains unclear'), ...cite('Liu', 2026), new TextRun('. This study aimed to evaluate SLP-2 in PTC.')] }),
+      p('Results'),
+      p('Primers are listed in Table 1 and the staining in Fig. 1; SLP-2 correlated with CCBE1 in PTC (r = 0.751; Table 2), as shown in Fig. 2.'),
+      p('Table 1: Primer design.'),
+      new Table({ rows: [
+        new TableRow({ children: ['Target gene', 'Forward primer (5′–3′)', 'Reverse primer (5′–3′)'].map(cell) }),
+        new TableRow({ children: ['CCBE1', 'AGGTCCACGACACCAGT', 'GATGTCGCTATTAGTGATT'].map(cell) }),
+        new TableRow({ children: ['SLP-2', 'TCTCACACGACTCCAGT', 'GCTTAGCGGGTCACTATATT'].map(cell) })
+      ] }),
+      p('Table 2: Correlation of SLP-2 and CCBE1 expression in PTC'),
+      new Table({ rows: [
+        new TableRow({ children: ['Tissue', 'N', 'r (Spearman)', 'p value'].map(cell) }),
+        new TableRow({ children: ['PTC tissue', '52', '0.751', '< 0.001'].map(cell) }),
+        new TableRow({ children: ['Adjacent tissue', '52', '0.874', '< 0.001'].map(cell) })
+      ] }),
+      p('Note: Spearman rank correlation; p < 0.05 was considered significant.'),
+      pic(),
+      p('Fig. 1: Staining of SLP-2 and CCBE1 in PTC tissues, magnification 200×, scale bar 50 µm.'),
+      pic(), pic(),
+      p('Fig. 2: Expression of SLP-2 and CCBE1 in PTC (A) and adjacent tissue (B).'),
+      p('Discussion'),
+      p('SLP-2 regulates CCBE1, as reported for other carcinomas. A limitation of this study is its sample size; future studies should test animal models.'),
+      p('References'),
+      p('Liu A, Qin B and Wu C (2026). SLP-2 in thyroid cancer. Thyroid, 36(2): 10-15.'),
+      p('Zhao D, Li E and Sun F (2025). Thyroid cancer incidence. Lancet Diabetes Endocrinol., 13(1): 100-106.')
+    ] }]
+  });
   return Packer.toBuffer(doc);
 }
 
@@ -225,6 +276,29 @@ async function wellWritten() {
   assert.strictEqual((await call('GET', `/api/galley/${er.id}`)).status, 200, 'and opens it');
   assert.strictEqual((await call('GET', `/api/galley/${er.id}/docx`)).status, 200, 'and downloads its Word form');
   ok('every user’s checklists are shown to the Super Admin; editors see only their own');
+
+  // written as G.P-15809: styled italics, pictures with their captions, a short table title, the study's own genes
+  {
+    const sf = new FormData();
+    sf.append('file', new Blob([await styledManuscript()]), 'G.P-15809 manuscript.docx');
+    const st = await (await call('POST', '/api/galley', null, sf)).json();
+    assert.ok(st.success, `styled checklist: ${st.message}`);
+    const C = k => st.sheet.items[k];
+    assert.strictEqual(C('et-al').value, 'yes', `et al italic through its style, the full stop upright: ${C('et-al').evidence} ${JSON.stringify(C('et-al').details)}`);
+    assert.ok(/All 2 /.test(C('et-al').evidence), `both styled “et al.” counted italic: ${C('et-al').evidence}`);
+    assert.strictEqual(C('table-captions').value, 'yes', `“Primer design.” is a title: ${JSON.stringify(C('table-captions').details)}`);
+    assert.ok(!C('table-footnotes').details.some(d => /SLP-2|CCBE1|PTC/.test(d)), `the study’s own genes are not asked of each footnote: ${JSON.stringify(C('table-footnotes').details)}`);
+    assert.ok(!C('fig-captions').details.some(d => /SLP-2|CCBE1|PTC/.test(d)), `nor of each figure caption: ${JSON.stringify(C('fig-captions').details)}`);
+    const figs = st.sheet.figures;
+    assert.deepStrictEqual(figs.map(f => [f.n, f.pics.length]), [[1, 1], [2, 2]], `pictures matched to their captions: ${JSON.stringify(figs.map(f => [f.n, f.pics.length]))}`);
+    assert.ok(figs.every(f => f.pics.every(x => x.width === 1200 && x.dpi === 240 && x.thumbData && !x.thumbKey && !x.thumb)), `size, dpi and the thumbnail kept (inline, not on R2): ${JSON.stringify(figs)}`);
+    const img = await call('GET', `/api/galley/${st.id}/figure/0`);
+    assert.strictEqual(img.status, 200);
+    assert.strictEqual(img.headers.get('content-type'), 'image/jpeg', 'the thumbnail is served');
+    assert.strictEqual(st.sheet.tables[0].rows.length, 3, 'every table row kept');
+    await call('DELETE', `/api/galley/${st.id}`);
+    ok('styled italics, pictures at their captions with thumbnails, short table titles and the study’s own genes');
+  }
 
   await call('DELETE', `/api/galley/${er.id}`);
   await call('DELETE', `/api/galley/${res.id}`);

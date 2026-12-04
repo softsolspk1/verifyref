@@ -9,6 +9,8 @@ const auth = require('../auth');
 const P = require('../parse');
 const G = require('../galley/checklist');
 const { upload: uploader } = require('../uploads');
+const U = require('../uploads');
+const cfg = require('../config');
 
 const router = express.Router();
 const { withoutCredits } = require('../externalSimilarity');
@@ -20,6 +22,27 @@ const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.doc
 const out = r => r && { id: r.id, msNo: r.ms_no, title: r.title, filename: r.filename, outcome: r.outcome, createdAt: r.created_at, updatedAt: r.updated_at, sheet: typeof r.data === 'string' ? JSON.parse(r.data) : r.data };
 // the Super Admin sees, opens, edits and deletes every user's checklists; other users their own
 const all = req => auth.isSuper(req.user);
+
+/**
+ * The figures' thumbnails out of the sheet: on R2 (galley/<token>/<k>.jpg) on the web platform, inline in the sheet on the
+ * desktop and a local install; each picture keeps its number k, served by GET /galley/:id/figure/:k
+ */
+async function storeThumbs(sheet) {
+  const pics = (sheet.figures || []).flatMap(f => f.pics);
+  const r2 = U.enabled() && !cfg.DESKTOP;
+  const token = require('crypto').randomBytes(9).toString('hex');
+  let k = 0;
+  for (const p of pics) {
+    p.k = k++;
+    const buf = p.thumb;
+    delete p.thumb;
+    if (!buf) continue;
+    if (r2) {
+      const key = `galley/${token}/${p.k}.jpg`;
+      try { await U.putObject(key, buf, 'image/jpeg'); p.thumbKey = key; } catch (e) { console.warn(`[galley] figure thumbnail not stored: ${e.message.slice(0, 120)}`); }
+    } else p.thumbData = buf.toString('base64');
+  }
+}
 
 /** The user's Full Screening Report, with its id, or null */
 async function screeningOf(userId, id) {
@@ -48,6 +71,7 @@ router.post('/galley', mod, upload.fields([{ name: 'file', maxCount: 1 }, { name
     paperList: String(b.paperList || '').slice(0, 4000),
     manuscriptNo: String(b.msNo || '').trim()
   });
+  await storeThumbs(sheet);
   const row = await db.one('INSERT INTO galley_checklists(user_id, ms_no, title, filename, outcome, data) VALUES($1, $2, $3, $4, $5, $6) RETURNING *',
     [req.user.id, sheet.msNo, sheet.title, f.originalname, sheet.outcome, JSON.stringify(sheet)]);
   await auth.audit(req, 'galley', String(row.id), { msNo: sheet.msNo, outcome: sheet.outcome }).catch(() => null);
@@ -88,7 +112,22 @@ router.get('/galley/:id/docx', mod, wrap(async (req, res) => {
   res.send(buf);
 }));
 
+// a figure's thumbnail (k: its number in the sheet's figures)
+router.get('/galley/:id/figure/:k', mod, wrap(async (req, res) => {
+  const r = await mine(req, req.params.id);
+  const pic = r && (out(r).sheet.figures || []).flatMap(f => f.pics).find(p => String(p.k) === req.params.k);
+  if (!pic || !(pic.thumbKey || pic.thumbData)) return res.status(404).json({ success: false, message: 'Picture not found.' });
+  const buf = pic.thumbData ? Buffer.from(pic.thumbData, 'base64') : await U.getObject(pic.thumbKey).catch(() => null);
+  if (!buf) return res.status(404).json({ success: false, message: 'Picture not available.' });
+  res.setHeader('Content-Type', 'image/jpeg');
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.send(buf);
+}));
+
 router.delete('/galley/:id', mod, wrap(async (req, res) => {
+  // its figure thumbnails on R2 go with it
+  const r = await mine(req, req.params.id).catch(() => null);
+  for (const p of (r ? out(r).sheet.figures || [] : []).flatMap(f => f.pics)) if (p.thumbKey) await U.deleteObject(p.thumbKey).catch(() => null);
   if (all(req)) await db.query('DELETE FROM galley_checklists WHERE id = $1', [req.params.id]);
   else await db.query('DELETE FROM galley_checklists WHERE id = $1 AND user_id = $2', [req.params.id, req.user.id]);
   res.json({ success: true });

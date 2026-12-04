@@ -124,17 +124,39 @@ const decodeXml = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&q
 // Symbol-font characters (<w:sym w:char="F0B1"/>): ± ≤ ≥ × and the Greek letters written with the Symbol font
 const SYMBOL = { B1: '±', A3: '≤', B3: '≥', B4: '×', 61: 'α', 62: 'β', 63: 'χ', 64: 'δ', 67: 'γ', '6B': 'κ', '6D': 'μ', 70: 'π', 73: 'σ' };
 const symChar = c => SYMBOL[String(c || '').toUpperCase().replace(/^F0/, '')] || ' ';
-/** A paragraph's text with an italic flag per character */
-function paraOf(xml) {
+/** Italic set in run properties: true, false (switched off) or undefined (not said) */
+const italicOf = pr => (/<w:i\s+w:val="(?:0|false|off)"/.test(pr) ? false : /<w:i(?:\s+w:val="(?:1|true|on)")?\s*\/>|<w:i>/.test(pr) ? true : undefined);
+/**
+ * The italics of the Word styles (word/styles.xml): { char: styleId -> bool, para: styleId -> bool, def: bool }, each
+ * style with what it inherits (w:basedOn). A reference list or a citation style ("Emphasis") italicises "et al." without
+ * any italic in the run itself (G.P-15809, 4 Dec 2026: 19 italic "et al." reported as not italic)
+ */
+function stylesOf(xml) {
+  const out = { char: {}, para: {}, def: italicOf((String(xml || '').match(/<w:rPrDefault>[\s\S]*?<\/w:rPrDefault>/) || [''])[0]) || false };
+  const raw = {};
+  for (const m of String(xml || '').matchAll(/<w:style\b([^>]*)>([\s\S]*?)<\/w:style>/g)) {
+    const id = (m[1].match(/w:styleId="([^"]+)"/) || [])[1];
+    if (!id) continue;
+    raw[id] = { type: (m[1].match(/w:type="([^"]+)"/) || [])[1], based: (m[2].match(/<w:basedOn\s+w:val="([^"]+)"/) || [])[1], it: italicOf((m[2].match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [''])[0]) };
+  }
+  const resolve = (id, depth = 0) => { const s = raw[id]; if (!s || depth > 10) return undefined; return s.it !== undefined ? s.it : resolve(s.based, depth + 1); };
+  for (const [id, s] of Object.entries(raw)) { const v = resolve(id); if (v !== undefined) (s.type === 'character' ? out.char : out.para)[id] = v; }
+  return out;
+}
+/** A paragraph's text with an italic flag per character (direct formatting, else the run's character style, else the
+ * paragraph's style, else the document default) */
+function paraOf(xml, styles = null) {
   let text = '', ital = [];
+  const pStyle = (xml.match(/<w:pPr>[\s\S]*?<w:pStyle\s+w:val="([^"]+)"/) || [])[1];
+  const fromPara = styles ? styles.para[pStyle] ?? styles.def : false;
   for (const r of xml.match(/<w:r[ >][\s\S]*?<\/w:r>/g) || []) {
     const pr = (r.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [''])[0];
-    const it = /<w:i(?:\s+w:val="(?:1|true|on)")?\s*\/>/.test(pr) || /<w:i>/.test(pr);
-    const notIt = /<w:i\s+w:val="(?:0|false|off)"/.test(pr);
+    const rStyle = (pr.match(/<w:rStyle\s+w:val="([^"]+)"/) || [])[1];
+    const it = italicOf(pr) ?? (styles && rStyle ? styles.char[rStyle] : undefined) ?? fromPara;
     for (const m of r.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\/>|<w:sym\b[^>]*?w:char="([0-9A-Fa-f]+)"[^>]*\/>/g)) {
       const t = m[1] !== undefined ? decodeXml(m[1]) : m[2] ? symChar(m[2]) : ' ';
       text += t;
-      for (let k = 0; k < t.length; k++) ital.push(it && !notIt);
+      for (let k = 0; k < t.length; k++) ital.push(!!it);
     }
   }
   return { text, ital };
@@ -151,27 +173,47 @@ async function readDocx(buffer, filename = '') {
     const body = ((xml.match(/<w:body>([\s\S]*)<\/w:body>/) || [])[1] || xml)
       .replace(/<mc:Fallback>[\s\S]*?<\/mc:Fallback>/g, '')
       .replace(/<w:txbxContent>([\s\S]*?)<\/w:txbxContent>/g, '</w:p>$1<w:p>');
+    const styles = stylesOf(await z.file('word/styles.xml')?.async('string'));
+    // the pictures: each one's file (word/media/...) and printed width, at the paragraph it stands in
+    const rels = (await z.file('word/_rels/document.xml.rels')?.async('string')) || '';
+    const target = {};
+    for (const m of rels.matchAll(/<Relationship\b[^>]*>/g)) {
+      const id = (m[0].match(/\bId="([^"]+)"/) || [])[1], t = (m[0].match(/\bTarget="([^"]+)"/) || [])[1];
+      if (id && t && !/TargetMode="External"/.test(m[0])) target[id] = `word/${t.replace(/^\/?(?:word\/)?/, '')}`;
+    }
+    const pics = [];
+    const picsOf = (x, at) => {
+      // DrawingML pictures, older VML pictures, and embedded objects (a chart or graph pasted as an object: its preview)
+      const UNIT = { pt: 1 / 72, in: 1, cm: 1 / 2.54, mm: 1 / 25.4, px: 1 / 96 };
+      for (const d of x.match(/<w:drawing\b[^>]*>[\s\S]*?<\/w:drawing>|<w:pict\b[^>]*>[\s\S]*?<\/w:pict>|<w:object\b[^>]*>[\s\S]*?<\/w:object>/g) || []) {
+        const id = (d.match(/<a:blip\b[^>]*\br:embed="([^"]+)"/) || d.match(/<v:imagedata\b[^>]*\br:id="([^"]+)"/) || [])[1];
+        const cx = +((d.match(/<wp:extent\b[^>]*\bcx="(\d+)"/) || [])[1] || 0);
+        const w = d.match(/\bwidth:\s*([\d.]+)\s*(pt|in|cm|mm|px)/);
+        if (id && target[id]) pics.push({ at, file: target[id], inches: cx ? cx / 914400 : w ? +w[1] * UNIT[w[2]] : null });
+      }
+    };
     const paras = [], tables = [];
     // top level: paragraphs and tables in order
     const re = /<w:tbl>[\s\S]*?<\/w:tbl>|<w:p[ >][\s\S]*?<\/w:p>/g;
     for (const m of body.matchAll(re)) {
       if (m[0].startsWith('<w:tbl>')) {
-        const rows = (m[0].match(/<w:tr[ >][\s\S]*?<\/w:tr>/g) || []).map(tr => (tr.match(/<w:tc>[\s\S]*?<\/w:tc>/g) || []).map(tc => (tc.match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []).map(p => paraOf(p).text).join(' ').trim()));
+        const rows = (m[0].match(/<w:tr[ >][\s\S]*?<\/w:tr>/g) || []).map(tr => (tr.match(/<w:tc>[\s\S]*?<\/w:tc>/g) || []).map(tc => (tc.match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []).map(p => paraOf(p, styles).text).join(' ').trim()));
         tables.push({ rows, at: paras.length });
-        // the cells' paragraphs count for the formatting checks too (p-values and "et al." in tables)
-        for (const p of m[0].match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []) { const q = paraOf(p); if (q.text.trim()) paras.push({ ...q, table: tables.length }); }
+        // the cells' paragraphs count for the formatting checks too (p-values and "et al." in tables); a figure placed in
+        // a table cell is a picture there
+        for (const p of m[0].match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []) { picsOf(p, paras.length); const q = paraOf(p, styles); if (q.text.trim()) paras.push({ ...q, table: tables.length }); }
       } else {
-        const q = paraOf(m[0]);
-        paras.push(q);
+        picsOf(m[0], paras.length);
+        paras.push(paraOf(m[0], styles));
       }
     }
     describeTables(paras, tables);
     // e-mail addresses in the footnotes, end notes and page headers (a title-page footnote "*Corresponding author: ...")
     const notes = [];
     for (const f of Object.keys(z.files).filter(n => /^word\/(?:footnotes|endnotes|header\d*|footer\d*)\.xml$/.test(n))) {
-      for (const p of (await z.file(f).async('string')).match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []) { const q = paraOf(p).text.trim(); if (q) notes.push(q); }
+      for (const p of (await z.file(f).async('string')).match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []) { const q = paraOf(p, styles).text.trim(); if (q) notes.push(q); }
     }
-    return { paras, tables, notes, formatting: true };
+    return { paras, tables, notes, pics, media: file => z.file(file)?.async('nodebuffer'), formatting: true };
   } catch (e) { return null; }
 }
 /** An old Word file (.doc): its text, its text boxes (the title page's corresponding-author box, tables and captions in
@@ -427,6 +469,19 @@ function abbreviationCheck(text, defsText = text) {
   }
   return { never, late, defined };
 }
+/**
+ * The study's own subject: abbreviations in the title or the keywords ("SLP-2", "CCBE1") and those whose words the title
+ * spells out ("PTC" for "papillary thyroid carcinoma"). They run through every table and figure of the paper, and a
+ * legend is not asked to define them again (G.P-15809, 4 Dec 2026: every footnote and caption failed for SLP-2, CCBE1, PTC)
+ */
+function subjectAbbreviations(title, keywords = '') {
+  const out = new Set();
+  for (const m of `${title} ${keywords}`.matchAll(/\b([A-Z][A-Za-z0-9-]*[A-Z0-9][A-Za-z0-9-]*)\b/g)) out.add(abbrToken(m[1]));
+  // initials of every run of 2 to 6 title words ("of", "and", "the" skipped, as abbreviations do)
+  const w = String(title).split(/[\s/,:;()-]+/).filter(x => x && !/^(?:of|and|the|in|on|for|with|by|to|a|an)$/i.test(x));
+  for (let i = 0; i < w.length; i++) for (let n = 2; n <= 6 && i + n <= w.length; n++) out.add(w.slice(i, i + n).map(x => x[0].toUpperCase()).join(''));
+  return out;
+}
 /** The abbreviations of a caption or table that it does not define itself (genes and codes with digits only when the
  * manuscript spells them out somewhere, i.e. they are abbreviations) */
 function undefinedIn(t, own, defined) {
@@ -608,6 +663,55 @@ Answer with JSON only, following this schema: ${JSON.stringify(schema)}`;
     const j = r.json;
     return j && Number.isInteger(j.sameConclusionAs) && typeof j.whatIsNew === 'string' && j.whatIsNew.trim() ? { ...j, model } : null;
   } catch (e) { console.warn(`[galley] AI novelty reading unavailable: ${e.message.slice(0, 160)}`); return null; }
+}
+
+// ------------------------------------------------------------------ the figures of the Word file, for review
+
+/**
+ * Each figure with the pictures the Word file holds for it: a picture belongs to the nearest figure caption, the one
+ * under it or, when that is nearer, the one above it (captions placed above their figures). -> [{ n, caption, pics:
+ * [{ name, format, width, height, dpi, thumb: Buffer | null }] }] (n null: pictures near no caption). Logos and symbols
+ * (narrower than an inch in print or 80 pixels) are left out.
+ */
+async function figuresOf(word, caps) {
+  if (!word?.pics?.length || !word.media) return [];
+  let sharp = null;
+  try { sharp = require('sharp'); } catch (e) { /* no thumbnails */ }
+  const capAt = [];
+  word.paras.forEach((p, i) => { const t = p.text.trim(); const c = t && caps.find(x => x.text === t); if (c && !capAt.some(x => x.n === c.n)) capAt.push({ at: i, n: c.n, caption: c.text }); });
+  const out = new Map(caps.map(c => [c.n, { n: c.n, to: c.to, caption: clip(c.text, 400), pics: [] }]));
+  const loose = { n: null, caption: '', pics: [] };
+  const seen = new Set(), kept = [];
+  for (const pic of word.pics.slice(0, 80)) {
+    // (the same picture used again elsewhere is shown there too; a picture and its copy in one paragraph once)
+    if (seen.has(`${pic.file}@${pic.at}`)) continue;
+    seen.add(`${pic.file}@${pic.at}`);
+    const buf = await word.media(pic.file).catch(() => null);
+    if (!buf) continue;
+    const info = { name: path.basename(pic.file), format: path.extname(pic.file).slice(1).toUpperCase().replace('JPEG', 'JPG'), width: null, height: null, dpi: null, thumb: null };
+    if (sharp) {
+      try {
+        const md = await sharp(buf, { failOn: 'none' }).metadata();
+        info.width = md.width || null; info.height = md.height || null;
+        info.thumb = await sharp(buf, { failOn: 'none' }).flatten({ background: '#ffffff' }).resize({ width: 520, height: 520, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer();
+      } catch (e) { /* EMF / WMF and unreadable pictures: listed without a thumbnail */ }
+    }
+    if ((pic.inches != null && pic.inches < 1) || (info.width != null && info.width < 80)) continue;
+    if (info.width && pic.inches) info.dpi = Math.round(info.width / pic.inches);
+    info.at = pic.at;
+    kept.push(info);
+    if (seen.size >= 40) break;
+  }
+  // the document's way: captions under their pictures (most captions have a picture just before them) or above them
+  const near = (c, dir) => kept.some(x => (dir < 0 ? x.at < c.at && c.at - x.at <= 3 : x.at > c.at && x.at - c.at <= 3));
+  const under = capAt.filter(c => near(c, -1)).length >= capAt.filter(c => near(c, 1)).length;
+  for (const info of kept) {
+    const below = capAt.find(c => c.at >= info.at), above = [...capAt].reverse().find(c => c.at < info.at);
+    const c = under ? below || above : above || below;
+    delete info.at;
+    (c ? out.get(c.n) : loose).pics.push(info);
+  }
+  return [...[...out.values()].sort((a, b) => a.n - b.n), ...(loose.pics.length ? [loose] : [])];
 }
 
 // ------------------------------------------------------------------ the analysis
@@ -948,8 +1052,11 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   // ---- Figures
   // (and the Word file's paragraphs: captions in text boxes, or in the table cell under a figure)
   const caps = figureCaptions([...lines, ...(word?.paras || []).map(p => p.text)]);
+  // the Word file's pictures matched to their captions, for the editor to review (with thumbnails)
+  const figs = await figuresOf(docx, caps).catch(() => []);
   const capLines = new Set(caps.map(c => c.text));
   const textNoCaps = lines.filter(l => !capLines.has(l.trim())).join('\n');
+  const subject = subjectAbbreviations(title, (body.match(/\b(?:key\s*words?|index terms)\s*[:.–-]\s*([^\n]+)/i) || [])[1] || '');
   const absDefs = abbreviationCheck(body.slice(S.at('abstract')?.start ?? 0), body).defined;
   let figCited = [];
   {
@@ -973,7 +1080,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const list = figInfo.length ? figInfo : fc?.checked ? fc.figures : [];
     if (list.length) {
       const bad = list.filter(f => !tiff600(f));
-      items['fig-tiff'] = ans(bad.length ? 'no' : 'yes', `${list.length} figure${figInfo.length ? ' file' : ''}(s): ${list.length - bad.length} TIFF at 600 dpi${figInfo.length ? '' : ' (pictures inside the Word file; upload the figure files for their own resolution)'}`, bad.map(f => `Not TIFF at 600 dpi: ${named(f)}`));
+      items['fig-tiff'] = ans(bad.length ? 'no' : 'yes', `${list.length} ${figInfo.length ? 'figure file' : 'picture'}(s): ${list.length - bad.length} TIFF at 600 dpi${figInfo.length ? '' : ` (pictures inside the Word file${caps.length ? ` for ${caps.length} figure(s)` : ''}; upload the figure files for their own resolution)`}`, bad.map(f => `Not TIFF at 600 dpi: ${named(f)}`));
     } else if (caps.length || figCited.length) items['fig-tiff'] = ans('no', fc?.reason === 'pdf' ? 'The manuscript is a PDF: upload the figure files to check their format and resolution' : `${caps.length ? `${caps.length} figure caption(s)` : `${figCited.length} figure(s) cited`} but no figure files or pictures in the Word file to check: upload the figure files`);
     else items['fig-tiff'] = ans('na', 'The manuscript has no figures');
   }
@@ -998,7 +1105,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
         if (summary && !/\bn\s*=\s*\d|\(\s*n\s*=|\b\d+\s*(?:rats|mice|animals|patients|participants|replicates|independent experiments|experiments|samples|isolates|wells|biological replicates|per group)\b|\bin (?:triplicate|duplicate)\b|\btriplicates?\b/i.test(t)) miss.push('sample size (n)');
         if (signif && !TESTS.test(t)) miss.push('statistical test');
         if (symbols && !/[*#†‡§]+\s*(?:,\s*[*#†‡§]+\s*)*(?:and\s+[*#†‡§]+\s*)?(?:p|P|indicates?|denotes?|represents?|show|means?|:|=)?[^.;]{0,40}?(?:p|P)\s*[<≤=]|[*#†‡§][^.;]{0,60}(?:p\s*[<≤]|signific|compared|vs\.?|versus)/.test(t)) miss.push('meaning of the significance symbols');
-        const und = undefinedIn(t, t, absDefs);
+        const und = undefinedIn(t, t, absDefs).filter(a => !subject.has(a));
         if (und.length) miss.push(`abbreviations not defined in the caption: ${und.slice(0, 8).join(', ')}`);
         if (miss.length) det.push(`Fig. ${c.n}${c.to > c.n ? `–${c.to}` : ''}: missing ${miss.join('; ')}`);
       }
@@ -1051,7 +1158,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
         const miss = [];
         const cm = (t.caption || '').match(TABLE_CAP);
         if (!cm) miss.push('no numbered title (“Table n: …”) above it');
-        else if (words(t.caption.replace(TABLE_CAP, '').replace(/^[\s.:–-]+/, '')) < 3) miss.push(`title not descriptive: “${clip(t.caption, 60)}”`);
+        else if (words(t.caption.replace(TABLE_CAP, '').replace(/^[\s.:–-]+/, '')) < 2) miss.push(`title not descriptive: “${clip(t.caption, 60)}”`);
         if (cm) { const k = `${cm[1] || ''}${cm[2]}`; if (seen.has(k)) miss.push(`the number ${cm[1] || ''}${cm[2]} is used for two tables`); seen.set(k, 1); }
         const head = (t.rows[0] || []).map(c => String(c || ''));
         const filled = head.slice(1).filter(c => c.trim());
@@ -1089,7 +1196,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
         if ((marks || pvals) && !TESTS.test(explained) && !TESTS.test(cells)) miss.push('statistical test');
         if (marks && !/[*#†‡§][^.;]{0,60}(?:p\s*[<≤=]|signific|compared|vs\.?|versus|differ)/i.test(foot)) miss.push('meaning of the significance symbols');
         if (/\d\s?[a-e]{1,2}(?=\s|$|[,;)])/.test(cells) && summary && !/superscript|different letters|letters? (?:indicate|denote|show|within|in the same)|values? with (?:different|the same) letters?|same letter/i.test(foot)) miss.push('meaning of the superscript letters');
-        const und = undefinedIn(cells, explained, absDefs);
+        const und = undefinedIn(cells, explained, absDefs).filter(a => !subject.has(a));
         if (und.length) miss.push(`abbreviations not defined in the footnote: ${und.slice(0, 8).join(', ')}`);
         if (!foot && miss.length) miss.unshift('no footnote under the table');
         const line = `${tName(t)}: ${miss.join('; ')}`;
@@ -1333,7 +1440,8 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       let it = 0, plain = 0;
       const ex = [], dots = [];
       for (const p of docx.paras) for (const m of p.text.matchAll(/\bet\.?\s*al\b(\.?)/g)) {
-        const all = [...Array(m[0].length).keys()].filter(k => /\S/.test(m[0][k])).every(k => p.ital[m.index + k]);
+        // the letters of "et al" (the full stop after it is often left upright; it was counted as part of it before)
+        const all = [...Array(m[0].length).keys()].filter(k => /[a-z]/i.test(m[0][k])).every(k => p.ital[m.index + k]);
         if (all) it++; else { plain++; if (ex.length < 12) ex.push(`Not italic: “${clip(p.text.slice(Math.max(0, m.index - 40), m.index + 20), 70)}”`); }
         if (!m[1] && !/^\./.test(p.text.slice(m.index + m[0].length)) && dots.length < 5) dots.push(`Without the full stop: “${clip(p.text.slice(Math.max(0, m.index - 30), m.index + 15), 60)}”`);
       }
@@ -1364,7 +1472,8 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     msNo: manuscriptNo || (String(filename).match(/(?:G\.?P|PJPS|MS)[-_\s.]*(\d{4,6})/i) || String(filename).match(/\b(\d{5})\b/) || [])[1] || '',
     title, filename, articleType: type, items, comments: '',
     // the tables read from the file, for the editor to review (a few rows of each)
-    tables: tables.slice(0, 30).map(t => ({ number: t.number, supplementary: t.supplementary, caption: clip(t.caption, 300), footnote: clip(t.footnote, 500), size: [t.rows.length, Math.max(0, ...t.rows.map(r => r.length))], rows: t.rows.slice(0, 12).map(r => r.slice(0, 10).map(c => clip(c, 60))) })),
+    figures: figs,
+    tables: tables.slice(0, 30).map(t => ({ number: t.number, supplementary: t.supplementary, caption: clip(t.caption, 300), footnote: clip(t.footnote, 500), size: [t.rows.length, Math.max(0, ...t.rows.map(r => r.length))], rows: t.rows.slice(0, 80).map(r => r.slice(0, 12).map(c => clip(c, 80))) })),
     sources: { docx: !!docx, doc: !docx && !!word, tables: tables.length, figureFiles: figures.length, checklists: checklists.map(c => c.name), screeningId: screening?.id || null, ai: ai?.model || null },
     checkedAt: new Date().toISOString()
   };
@@ -1458,6 +1567,10 @@ async function toDocx(sheet) {
       for (const d of (a.value === 'no' || key === 'novelty' ? a.details : a.details.slice(0, 3)) || []) findings.push(para(`• ${d}`, { size: 18 }));
       if (a.note) findings.push(para(`Editor: ${a.note}`, { size: 18 }));
     }
+  }
+  if (sheet.figures?.length) {
+    findings.push(para('Figures in the Word file', { bold: true, size: 22 }));
+    for (const f of sheet.figures) findings.push(para(`${f.n == null ? 'Pictures near no figure caption' : clip(f.caption, 160)} – ${f.pics.length ? f.pics.map(p => `${p.name} (${p.format}${p.width ? `, ${p.width}×${p.height}px` : ''}${p.dpi ? `, ${p.dpi} dpi` : ''})`).join('; ') : 'no picture found at this caption'}`, { size: 18 }));
   }
   if (sheet.tables?.length) {
     findings.push(para('Tables read from the manuscript', { bold: true, size: 22 }));

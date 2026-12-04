@@ -354,4 +354,4 @@ async function checkNovelty({ meta = {}, journal = {} }, update = () => {}) {
   };
 }
 
-module.exports = { checkNovelty, tfidf, cosine, tokens };
+module.exports = { checkNovelty, tfidf, cosine, tokens, epmcSearch };

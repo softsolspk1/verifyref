@@ -8,6 +8,7 @@ process.env.ADMIN_EMAIL = 'admin@test.local';
 process.env.ADMIN_PASSWORD = 'admin-pass-123';
 process.env.PORT = '0';
 process.env.CLOUDFLARE_AI_TOKEN = ''; // the rules answer (empty, not deleted: .env would fill it back in)
+process.env.GALLEY_NOVELTY = 'off'; // no literature search: the novelty point is left to the editor
 delete process.env.APP_MODE;
 delete process.env.DATABASE_URL;
 const assert = require('assert');
@@ -132,13 +133,13 @@ async function wellWritten() {
   const res = await (await call('POST', '/api/galley', null, fd)).json();
   assert.ok(res.success, `checklist made: ${res.message}`);
   const s = res.sheet, A = k => s.items[k];
-  ok(`40 points answered in ${Date.now() - t0} ms: ${JSON.stringify(s.summary)}, MS No ${s.msNo}`);
+  ok(`42 points answered in ${Date.now() - t0} ms: ${JSON.stringify(s.summary)}, MS No ${s.msNo}`);
   assert.strictEqual(s.msNo, '16999', 'MS No from the file name');
-  assert.strictEqual(Object.keys(s.items).length, 40, 'all 40 points');
+  assert.strictEqual(Object.keys(s.items).length, 42, 'all 42 points');
 
   const expect = {
     email: 'yes', 'abs-headings': 'yes', 'abs-words': 'yes', 'abs-numbers': 'yes', 'p-values': 'no', keywords: 'no', 'intro-gap': 'yes',
-    chemicals: 'no', 'stat-software': 'no', brackets: 'no', 'fig-order': 'no', 'fig-scale': 'yes', 'table-order': 'yes', 'table-footnotes': 'yes',
+    chemicals: 'no', 'stat-software': 'no', brackets: 'no', 'fig-order': 'no', 'fig-scale': 'yes', 'table-order': 'yes', 'table-captions': 'yes', 'table-footnotes': 'yes',
     decimals: 'no', limitations: 'yes', declarations: 'no', screening: 'no', 'paper-list': 'no', pronouns: 'no', 'et-al': 'no', 'results-tables': 'yes'
   };
   for (const [k, v] of Object.entries(expect)) assert.strictEqual(A(k).value, v, `${k}: expected ${v}, got ${A(k).value} – ${A(k).evidence} ${JSON.stringify(A(k).details)}`);
@@ -155,6 +156,9 @@ async function wellWritten() {
   assert.ok(A('paper-list').details.some(d => /Bilal Ahmed/.test(d)), 'Ahmed against Ahmad');
   assert.ok(A('pronouns').details.some(d => /We observed/.test(d)), 'the pronoun is quoted');
   assert.strictEqual(A('results-figures').value, null, 'figure values are for the editor');
+  assert.strictEqual(A('novelty').value, null, 'novelty without the literature search is for the editor');
+  assert.ok(A('novelty').details.some(d => /does not state what is new/.test(d)), 'no novelty statement in the manuscript');
+  assert.ok(s.tables.length === 1 && /^Table 1/.test(s.tables[0].caption) && s.tables[0].size[0] === 3, 'the table is kept for the editor to review');
   assert.strictEqual(s.outcome, 'corrections');
   ok('planted faults answered No with their places; the correct parts Yes; figure values left to the editor');
 
@@ -186,7 +190,7 @@ async function wellWritten() {
   const list = await (await call('GET', '/api/galleys')).json();
   assert.ok(list.checklists.some(c => c.id === res.id), 'listed');
   const one = await (await call('GET', `/api/galley/${res.id}`)).json();
-  assert.strictEqual(one.sections.length, 15, '15 sections of the form');
+  assert.strictEqual(one.sections.length, 16, '16 sections of the form (Novelty added)');
 
   // the journal's Word form with the answers ticked and the findings after the table
   const r = await call('GET', `/api/galley/${res.id}/docx`);
@@ -197,6 +201,7 @@ async function wellWritten() {
   const answered = Object.values(put.sheet.items).filter(a => a.value).length;
   assert.strictEqual(ticks, answered, `one tick per answered point (${ticks} of ${answered})`);
   assert.ok(/Findings/.test(xml) && /COI added in proof/.test(xml) && /MS No: 16999/.test(xml), 'findings, the editor’s note and the MS No in the form');
+  assert.ok(/>Novelty</.test(xml) && /numbered, descriptive title/.test(xml) && /Tables read from the manuscript/.test(xml), 'the Novelty section, the table-title row and the tables read are in the form');
   ok(`Word form: ${ticks} answers ticked, findings and notes after the table`);
 
   // an editor's checklist is shown to the Super Admin (with who checked it); editors see only their own

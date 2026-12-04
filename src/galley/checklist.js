@@ -52,10 +52,13 @@ const SECTIONS = [
     ['fig-scale', 'Do microscopy images include both scale bars and magnification?']]],
   ['tables', 'Tables', [
     ['table-order', 'Are all tables cited in sequential numerical order (Table 1, Table 2...) without missing or misordered callouts in the text?'],
+    ['table-captions', 'Does each table have a numbered, descriptive title (Table 1: …), a header row naming its columns, and no empty columns or rows?'],
     ['table-footnotes', 'Does each table footnote define all abbreviations used and state the data format (e.g., mean ± SD), sample size, statistical test(s), and meaning of significance symbols?'],
     ['decimals', 'Is a consistent number of decimal places used within each given variable?']]],
   ['discussion', 'Discussion', [
     ['limitations', 'Are limitations & future directions provided at the end of the discussion?']]],
+  ['novelty', 'Novelty', [
+    ['novelty', 'Is what is new in the conclusion clear against the five closest published papers (summarised in one or two sentences), and is the same conclusion not already published?']]],
   ['declarations', 'Declarations', [
     ['declarations', 'Are Acknowledgments, Authors’ contributions, Funding, Data availability statement, Ethical approval, & Conflict of interest provided?'],
     ['screening', 'Do screening scores meet journal thresholds (Artificial Intelligence [AI] NMT 30%, Overall Similarity Index [SI] NMT 19%, and Individual SI NMT 5%)?'],
@@ -75,6 +78,12 @@ const SECTIONS = [
     ['integrity', 'Are the data integrity software results satisfactory?']]]
 ];
 const ITEMS = SECTIONS.flatMap(([sec, , items]) => items.map(([key, label]) => ({ key, label, section: sec })));
+// the 40 rows of the journal's printed form (galley-proof-checklist.docx), in its order; the points added since (table
+// titles, novelty) are added to the downloaded form as rows of their own
+const FORM_KEYS = ['title-complete', 'email', 'title-abstract', 'abs-headings', 'abs-words', 'abs-numbers', 'p-values', 'abbreviations', 'keywords', 'intro-gap',
+  'chemicals', 'criteria', 'cell-lines', 'computational', 'stat-software', 'brackets', 'variation', 'results-figures', 'results-tables', 'fig-order', 'fig-tiff',
+  'fig-panels', 'fig-captions', 'fig-axes', 'fig-scale', 'table-order', 'table-footnotes', 'decimals', 'limitations', 'declarations', 'screening', 'paper-list',
+  'pronouns', 'duplicates', 'word-count', 'reporting-checklist', 'supplementary', 'journal-abbrev', 'et-al', 'integrity'];
 
 // ------------------------------------------------------------------ helpers
 
@@ -137,7 +146,11 @@ async function readDocx(buffer, filename = '') {
     const z = await JSZip.loadAsync(buffer);
     const xml = await z.file('word/document.xml')?.async('string');
     if (!xml) return null;
-    const body = (xml.match(/<w:body>([\s\S]*)<\/w:body>/) || [])[1] || xml;
+    // a text box's paragraphs and tables (the title page's "*Corresponding author" box, a table or caption placed in a
+    // frame) are read where the box stands; its VML copy for old Word versions (mc:Fallback) is left out
+    const body = ((xml.match(/<w:body>([\s\S]*)<\/w:body>/) || [])[1] || xml)
+      .replace(/<mc:Fallback>[\s\S]*?<\/mc:Fallback>/g, '')
+      .replace(/<w:txbxContent>([\s\S]*?)<\/w:txbxContent>/g, '</w:p>$1<w:p>');
     const paras = [], tables = [];
     // top level: paragraphs and tables in order
     const re = /<w:tbl>[\s\S]*?<\/w:tbl>|<w:p[ >][\s\S]*?<\/w:p>/g;
@@ -152,36 +165,107 @@ async function readDocx(buffer, filename = '') {
         paras.push(q);
       }
     }
-    // the caption before a table (or, failing that, right after it) and its footnotes after it
-    for (const [k, t] of tables.entries()) {
-      const own = paras.findIndex(p => p.table === k + 1);
-      const end = own < 0 ? -1 : paras.findIndex((p, i) => i > own && p.table !== k + 1);
-      const before = paras.slice(Math.max(0, own - 3), own).filter(p => !p.table && p.text.trim()).map(p => p.text.trim());
-      const nextText = end > 0 ? paras.slice(end, end + 2).filter(p => !p.table).map(p => p.text.trim()) : [];
-      t.caption = [...before].reverse().find(x => TABLE_CAP.test(x)) || nextText.find(x => TABLE_CAP.test(x)) || before[before.length - 1] || '';
-      const after = [];
-      for (let i = end; i > 0 && i < paras.length; i++) {
-        const p = paras[i];
-        if (p.table) break;
-        const x = p.text.trim();
-        if (!x) { if (after.length) break; continue; }
-        if (x === t.caption) continue;
-        if (!isFootnote(x) || after.length >= 4) break;
-        after.push(x);
-      }
-      t.footnote = after.join(' ');
-      // the number from its caption: "Table S1" is supplementary, a box without a "Table n" caption (abbreviations) has none
-      const cm = t.caption.match(TABLE_CAP);
-      t.supplementary = !!(cm && cm[1]);
-      t.number = cm && !cm[1] ? +cm[2] : null;
-    }
+    describeTables(paras, tables);
     // e-mail addresses in the footnotes, end notes and page headers (a title-page footnote "*Corresponding author: ...")
     const notes = [];
     for (const f of Object.keys(z.files).filter(n => /^word\/(?:footnotes|endnotes|header\d*|footer\d*)\.xml$/.test(n))) {
       for (const p of (await z.file(f).async('string')).match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []) { const q = paraOf(p).text.trim(); if (q) notes.push(q); }
     }
-    return { paras, tables, notes };
+    return { paras, tables, notes, formatting: true };
   } catch (e) { return null; }
+}
+/** An old Word file (.doc): its text, its text boxes (the title page's corresponding-author box, tables and captions in
+ * frames: 3 Dec 2026, G.P-16273 answered "no e-mail", "no captions" and found none of its 7 tables) and its notes. Each
+ * table row comes as "cell⇥cell⇥" (the cell marks); a cell's second paragraph as a line of its own before the rest of
+ * the row. No formatting: italics are not known here */
+async function readDoc(buffer) {
+  if (!buffer || !(buffer[0] === 0xd0 && buffer[1] === 0xcf && buffer[2] === 0x11 && buffer[3] === 0xe0)) return null;
+  try {
+    const WordExtractor = require('word-extractor');
+    const d = await new WordExtractor().extract(buffer);
+    const norm = s => String(s || '').replace(/[\u001e‑]/g, '-').replace(/[\u0000-\u0008\u001f]/g, '').replace(/\r\n?/g, '\n');
+    const bodyLines = norm(d.getBody()).split('\n');
+    const boxes = norm(d.getTextboxes({ includeHeadersAndFooters: false }));
+    const isRow = l => /\t[  ]*$/.test(l);
+    const paras = [], tables = [];
+    let cur = null;
+    const close = () => {
+      if (!cur) return;
+      // a table of one row or one column is a layout box, not a table: its lines are text
+      if (cur.rows.length >= 2 && cur.rows.some(r => r.length >= 2)) { tables.push({ rows: cur.rows, at: cur.at, inBody: cur.inBody, glued: !!cur.glued }); for (const i of cur.paras) paras[i].table = tables.length; }
+      cur = null;
+    };
+    const lines = [...bodyLines.map(text => ({ text, inBody: true })), { text: '', inBody: false }, ...boxes.split('\n').map(text => ({ text, inBody: false }))];
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i].text;
+      if (!isRow(l)) {
+        // the paragraphs of a cell that goes on in a later line ("Surgery" ⏎ "⇥"; "A⇥first line" ⏎ "second⇥B⇥"), and a
+        // merged cell's paragraphs and blank lines between two rows ("…⇥" ⏎ "" ⏎ "0.01*" ⏎ "⇥" ⏎ "⇥⇥PR⇥…⇥"): up to three
+        // short lines before the next row belong to it
+        const frag = x => !TABLE_CAP.test(x.trim()) && (x.length < 120 || (x.includes('\t') && x.length < 300));
+        if ((cur || l.includes('\t')) && frag(l)) {
+          let j = i + 1;
+          while (j < lines.length && j <= i + 3 && !isRow(lines[j].text) && frag(lines[j].text)) j++;
+          if (j < lines.length && j <= i + 3 && isRow(lines[j].text)) {
+            lines[j].text = [...lines.slice(i, j).map(x => x.text), lines[j].text].filter(x => x.trim()).join(' ');
+            i = j - 1;
+            continue;
+          }
+        }
+        // rows that came out glued together, the footnote after the last cell ("…⇥⇥Low⇥3⇥…⇥⇥TILs: Tumor-infiltrating …"):
+        // the table is kept for its title and footnote, its rows are not split (glued: no checks of its values)
+        if (cur && (l.match(/\t/g) || []).length >= 8) {
+          const cut = l.lastIndexOf('\t');
+          const cells = l.slice(0, cut).split('\t').map(c => c.trim());
+          cur.rows.push(cells);
+          cur.glued = true;
+          cur.paras.push(paras.length);
+          paras.push({ text: cells.join(' ').trim(), ital: [] });
+          close();
+          if (l.slice(cut + 1).trim()) paras.push({ text: l.slice(cut + 1), ital: [] });
+          continue;
+        }
+        close();
+        paras.push({ text: l, ital: [] });
+        continue;
+      }
+      const cells = l.replace(/\t[  ]*$/, '').split('\t').map(c => c.trim());
+      if (!cur) cur = { rows: [], paras: [], at: paras.length, inBody: lines[i].inBody };
+      cur.rows.push(cells);
+      cur.paras.push(paras.length);
+      paras.push({ text: cells.join(' ').trim(), ital: [] });
+    }
+    close();
+    describeTables(paras, tables);
+    const notes = [d.getFootnotes(), d.getEndnotes(), d.getHeaders(), boxes, d.getTextboxes({ includeBody: false })]
+      .map(norm).join('\n').split('\n').map(s => s.replace(/\t/g, ' ').trim()).filter(Boolean);
+    return { paras, tables, notes, formatting: false };
+  } catch (e) { return null; }
+}
+/** The caption before each table (or, failing that, right after it), its footnotes after it and its number */
+function describeTables(paras, tables) {
+  for (const [k, t] of tables.entries()) {
+    const own = paras.findIndex(p => p.table === k + 1);
+    const end = own < 0 ? -1 : paras.findIndex((p, i) => i > own && p.table !== k + 1);
+    const before = paras.slice(Math.max(0, own - 3), own).filter(p => !p.table && p.text.trim()).map(p => p.text.trim());
+    const nextText = end > 0 ? paras.slice(end, end + 2).filter(p => !p.table).map(p => p.text.trim()) : [];
+    t.caption = [...before].reverse().find(x => TABLE_CAP.test(x)) || nextText.find(x => TABLE_CAP.test(x)) || before[before.length - 1] || '';
+    const after = [];
+    for (let i = end; i > 0 && i < paras.length; i++) {
+      const p = paras[i];
+      if (p.table) break;
+      const x = p.text.trim();
+      if (!x) { if (after.length) break; continue; }
+      if (x === t.caption) continue;
+      if (!isFootnote(x) || after.length >= 4) break;
+      after.push(x);
+    }
+    t.footnote = after.join(' ');
+    // the number from its caption: "Table S1" is supplementary, a box without a "Table n" caption (abbreviations) has none
+    const cm = t.caption.match(TABLE_CAP);
+    t.supplementary = !!(cm && cm[1]);
+    t.number = cm && !cm[1] ? +cm[2] : null;
+  }
 }
 const TABLE_CAP = /^table\s*(S)?\s*(\d+)\b/i;
 /** A table's footnote: a short note under it ("Values are mean ± SD", "*p < 0.05", "ALT: alanine aminotransferase"),
@@ -209,15 +293,20 @@ function sectionsOf(text) {
 /** The captions of the figures: paragraphs starting "Fig. n" / "Figure n" */
 function figureCaptions(lines) {
   const out = [];
-  for (const l of lines) {
+  for (const [i, l] of lines.entries()) {
     // "Fig. 1.", "Figure 2:", "Fig. 3c-6f." (one caption for Figs. 3-6), "Figures 7-9."
     const m = l.match(/^\s*(?:[Ff]ig(?:ure)?s?|FIG(?:URE)?S?)\.?\s*(\d+)([a-z]{0,2}|[A-Z](?=[\s.:–-]))(?:\s*[-–]\s*(\d+)[A-Za-z]{0,2})?\s*[.:–\-)|]?\s*(.*)$/);
     if (!m) continue;
-    const rest = m[4];
+    let rest = m[4];
+    // the label on a line of its own ("Figure 1" ⏎ "Effect of ..."): the caption is the next line
+    if (!rest.trim()) {
+      const next = lines.slice(i + 1, i + 3).map(x => String(x || '').trim()).find(Boolean) || '';
+      if (next.length > 15 && !/^(?:fig(?:ure)?s?\.?|table)\s*S?\d/i.test(next)) rest = next;
+    }
     // a sentence of the text that starts with the figure ("Fig. 10j illustrates the interaction ...") is not its caption
     if (rest.length <= 8 || /^(?:shows?|showed|illustrates?|demonstrates?|presents?|depicts?|displays?|summari[sz]es?|compares?|indicates?|reveals?|represents?|provides?|confirms?|highlights?|was|were|is|are|also|further|clearly|in|and)\b/i.test(rest)) continue;
     const a = +m[1], b = m[3] ? +m[3] : a;
-    out.push({ n: a, to: b >= a && b - a < 20 ? b : a, text: l.trim(), body: rest });
+    out.push({ n: a, to: b >= a && b - a < 20 ? b : a, text: l.trim(), body: rest.trim() });
   }
   // one caption per number (the first, a figure's later mention in a sentence is not a caption)
   const seen = new Set();
@@ -397,6 +486,130 @@ Answer with JSON only, following this schema: ${JSON.stringify(schema)}`;
   } catch (e) { console.warn(`[galley] AI reading unavailable: ${e.message.slice(0, 160)}`); return null; }
 }
 
+// ------------------------------------------------------------------ novelty: the conclusion against the closest papers
+
+// the authors' own statement of what is new ("for the first time", "to our knowledge, no study has ...", "novel")
+const NOVELTY_CLAIM = /[^.\n]*\b(?:for the first time|(?:is|was|being) the first\b|first (?:study|report|investigation|attempt|evidence|demonstration)|to (?:the best of )?(?:our|the authors['’]?) knowledge|novel(?:ty)?\b|unlike (?:previous|earlier|prior|other)|in contrast to (?:previous|earlier|prior)|(?:adds?|extends?|expands?|contributes?) (?:to )?(?:the )?(?:current |existing |limited )?(?:knowledge|literature|evidence|understanding)|new (?:evidence|insights?|findings?|approach|perspective)|(?:has|have) not (?:been )?(?:previously )?(?:reported|investigated|studied|explored))\b[^.\n]*\./gi;
+/** The conclusion of an abstract (after "Conclusion:"), else its last two sentences */
+function conclusionOf(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  const m = t.match(/\b(?:conclusions?|interpretation|significance)\s*[:.]\s*(.{40,})$/i);
+  return m ? m[1] : t.split(/(?<=[.!?])\s+(?=[A-Z])/).slice(-2).join(' ');
+}
+/** Two or three literature searches for the manuscript, written by the Workers AI model (the study's intervention,
+ * population or model and outcome), else the title's specific words and the keywords */
+async function searchQueries({ title, abstract, keywords }) {
+  const N = require('../checks/novelty');
+  const own = [N.tokens(title).slice(0, 8).join(' '), ...(keywords?.length >= 2 ? [keywords.slice(0, 4).join(' ')] : [])].filter(x => x.trim());
+  const W = require('../workersAi');
+  if (!W.enabled()) return own;
+  const model = W.modelName(process.env.GALLEY_AI_MODEL) || '@cf/meta/llama-4-scout-17b-16e-instruct';
+  const schema = { type: 'object', properties: { queries: { type: 'array', items: { type: 'string' } } }, required: ['queries'], additionalProperties: false };
+  try {
+    const r = await W.chat({ model, schema, maxTokens: 300, timeout: 30000,
+      system: `Write three short literature search queries (4 to 8 words each, no quotes, no operators) that would find published papers reaching the same conclusion as this manuscript: its intervention or exposure, its population or model, and its main outcome. Answer with JSON only, following this schema: ${JSON.stringify(schema)}`,
+      user: `Title: ${title}\n\nAbstract: ${clip(abstract, 2500)}` });
+    const q = (r.json?.queries || []).map(x => String(x).replace(/["“”]/g, '').trim()).filter(x => x.length > 8 && x.length < 120).slice(0, 3);
+    return q.length ? uniq([...q, own[0]]) : own;
+  } catch (e) { return own; }
+}
+/**
+ * The five published papers closest to the manuscript, with their abstracts, or { error }: Google search (the web search
+ * the Similarity Report uses: Google Programmable Search or Brave, never the SerpApi searches kept for Google Scholar)
+ * and Europe PMC (the PubMed literature, free) find them; Workers AI embeddings (else the word overlap) rank them.
+ */
+async function closestPapers(meta) {
+  if (/^(?:off|0|false|no)$/i.test(process.env.GALLEY_NOVELTY || '')) return { error: 'off' };
+  const timeout = Number(process.env.GALLEY_NOVELTY_TIMEOUT_MS) || 90000;
+  let timer;
+  const late = new Promise(r => { timer = setTimeout(() => r({ error: 'The search for the closest published papers took too long' }), timeout); });
+  try { return await Promise.race([findClosest(meta), late]); } catch (e) { return { error: e.message }; } finally { clearTimeout(timer); }
+}
+async function findClosest(meta) {
+  const N = require('../checks/novelty');
+  const { titleSimilarity } = require('../text');
+  const title = String(meta.title || '').trim(), abstract = String(meta.abstract || '').trim();
+  if (title.length < 15) return { error: 'The manuscript title was not found' };
+  const queries = await searchQueries({ title, abstract, keywords: meta.keywords });
+  const WS = require('../webSearch');
+  const web = WS.enabled() && WS.provider() !== 'SerpApi (Google)';
+  const [epmc, google] = await Promise.all([
+    Promise.all([title.replace(/[^\p{L}\p{N}\s-]/gu, ' '), ...queries].map(q => N.epmcSearch(q, 15, true))),
+    web ? Promise.all(queries.map(q => WS.phraseSearch(q, 10, '', { quoted: false }).catch(() => ({ ok: false })))) : Promise.resolve([])
+  ]);
+  const seen = new Set();
+  const key = t => decodeXml(String(t || '')).toLowerCase().replace(/<[^>]+>/g, '').replace(/[^a-z0-9]/g, '').slice(0, 120);
+  const cands = [];
+  const own = key(title).slice(0, 60);
+  const add = c => {
+    c.title = decodeXml(String(c.title || '')).replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    const k = key(c.title);
+    if (!k || k.length < 15 || seen.has(k) || k.startsWith(own) || titleSimilarity(c.title, title) >= 0.9) return;
+    seen.add(k);
+    cands.push(c);
+  };
+  for (const x of epmc.flat()) if (x.abstractText) add({ title: String(x.title).replace(/<[^>]+>/g, '').replace(/\.$/, ''), abstract: String(x.abstractText).replace(/<[^>]+>/g, ' '), year: +x.pubYear || null, journal: x.journalInfo?.journal?.title || x.journalTitle || null, doi: x.doi || null, url: x.doi ? `https://doi.org/${x.doi}` : x.pmid ? `https://pubmed.ncbi.nlm.nih.gov/${x.pmid}/` : null, via: 'Europe PMC' });
+  // Google's results: the page title and snippet; a paper Europe PMC also has gets its abstract from there
+  const hits = google.flatMap(r => (r.ok ? r.results || [] : [])).filter(h => h.title && !/\b(?:pdf|scholar\.google|wikipedia|youtube)\b/i.test(h.url || ''));
+  const enrich = await Promise.all(hits.slice(0, 12).filter(h => !seen.has(key(h.title))).map(h => N.epmcSearch(`TITLE:"${String(h.title).replace(/["|]/g, ' ').replace(/\s*[-|–]\s*[^-|–]*$/, '').slice(0, 150)}"`, 1, true).then(r => [h, r[0]])));
+  for (const [h, x] of enrich) {
+    if (x?.abstractText && titleSimilarity(x.title, h.title) >= 0.7) add({ title: String(x.title).replace(/<[^>]+>/g, '').replace(/\.$/, ''), abstract: String(x.abstractText).replace(/<[^>]+>/g, ' '), year: +x.pubYear || null, journal: x.journalInfo?.journal?.title || x.journalTitle || null, doi: x.doi || null, url: h.url, via: 'Google' });
+    else add({ title: h.title, abstract: h.snippet || '', year: null, journal: (h.url || '').replace(/^https?:\/\/(?:www\.)?([^/]+).*$/, '$1'), doi: null, url: h.url, via: 'Google' });
+  }
+  if (cands.length < 3) return { error: 'Too few related papers were found' };
+  // ranked by meaning (Workers AI embeddings), else by the specific words shared (TF-IDF over words and word pairs)
+  const mineText = `${title}. ${abstract}`;
+  const pool = cands.slice(0, 80);
+  const E = require('../tools/embed');
+  const model = W_EMBED();
+  const vecs = model ? await E.embedWith(model, [mineText, ...pool.map(c => `${c.title}. ${c.abstract}`)].map(t => t.slice(0, 2000))) : null;
+  if (vecs) pool.forEach((c, i) => { c.similarity = Math.round(E.dot(vecs[0], vecs[i + 1]) * 1000) / 1000; });
+  else {
+    const terms = t => { const w = N.tokens(t); return [...w, ...w.slice(1).map((x, i) => `${w[i]}_${x}`)]; };
+    const v = N.tfidf([terms(`${title} ${title} ${abstract}`), ...pool.map(c => terms(`${c.title} ${c.title} ${c.abstract}`))]);
+    pool.forEach((c, i) => { c.similarity = Math.round(N.cosine(v[0], v[i + 1]) * 1000) / 1000; });
+  }
+  pool.sort((a, b) => b.similarity - a.similarity);
+  return { papers: pool.slice(0, 5), checked: cands.length, ranking: vecs ? 'meaning' : 'words', sources: web ? `Google (${WS.provider()}) and Europe PMC` : 'Europe PMC (no web search key set)', queries };
+}
+// the embedding model of the Workers AI ranking (the Similarity Report's paraphrase model): off when Workers AI is not set up
+const W_EMBED = () => (require('../workersAi').enabled() ? (require('../workersAi').modelName(process.env.GALLEY_EMBED_MODEL) || '@cf/baai/bge-large-en-v1.5') : null);
+const CONCLUSION_WORDS = new Set(('observed found showed suggest suggests suggested indicate indicates indicated demonstrate demonstrated revealed given containing finding findings period design regimen ' +
+  'significant significantly higher lower increased decreased improved reduced compared patients group groups further future potential promising effective associated association').split(' '));
+/** The conclusion compared with each paper's: shared specific words (TF-IDF cosine over words and word pairs) */
+function conclusionOverlap(mine, papers, study = '') {
+  const N = require('../checks/novelty');
+  const terms = t => { const w = N.tokens(t); return [...w, ...w.slice(1).map((x, i) => `${w[i]}_${x}`)]; };
+  const vec = N.tfidf([terms(mine), ...papers.map(p => terms(conclusionOf(p.abstract)))]);
+  // the conclusion's specific words that none of the five papers' titles and abstracts contain: the study's own subject
+  // words (in its title or twice in its abstract), not the wording of a conclusion ("observed", "given", "period")
+  const studyWords = N.tokens(study);
+  const subject = w => studyWords.filter(x => x === w).length >= 2 && !CONCLUSION_WORDS.has(w);
+  const theirs = new Set(papers.flatMap(p => N.tokens(`${p.title} ${p.abstract || ''}`)));
+  const fresh = uniq(N.tokens(mine).filter(w => w.length >= 5 && !theirs.has(w) && subject(w)));
+  return { overlap: papers.map((p, i) => Math.round(N.cosine(vec[0], vec[i + 1]) * 100) / 100), fresh };
+}
+async function aiNovelty({ title, conclusion, papers }) {
+  const W = require('../workersAi');
+  const model = W.modelName(process.env.GALLEY_AI_MODEL) || '@cf/meta/llama-4-scout-17b-16e-instruct';
+  if (!W.enabled()) return null;
+  const schema = {
+    type: 'object',
+    properties: { sameConclusionAs: { type: 'integer' }, whatIsNew: { type: 'string' } },
+    required: ['sameConclusionAs', 'whatIsNew'], additionalProperties: false
+  };
+  const system = `You compare the conclusion of a manuscript in pharmaceutical sciences with the five closest published papers.
+sameConclusionAs: the number (1-5) of a paper that already reached the same conclusion (same intervention or exposure, same population or model, same main finding), else 0.
+whatIsNew: one or two sentences saying what the manuscript's conclusion adds to the five papers (new population, model, method, combination, comparison or finding), or, when a paper already reached it, which paper and what is the same. Name papers by number and first title words.
+Answer with JSON only, following this schema: ${JSON.stringify(schema)}`;
+  const user = `Manuscript: ${title}\nConclusion: ${clip(conclusion, 1500)}\n\n${papers.map((p, i) => `${i + 1}. ${p.title} (${[p.journal, p.year].filter(Boolean).join(', ')})\nConclusion: ${clip(conclusionOf(p.abstract), 700)}`).join('\n\n')}`;
+  try {
+    const r = await W.chat({ model, system, user, schema, maxTokens: 800, timeout: Number(process.env.GALLEY_AI_TIMEOUT_MS) || 45000 });
+    const j = r.json;
+    return j && Number.isInteger(j.sameConclusionAs) && typeof j.whatIsNew === 'string' && j.whatIsNew.trim() ? { ...j, model } : null;
+  } catch (e) { console.warn(`[galley] AI novelty reading unavailable: ${e.message.slice(0, 160)}`); return null; }
+}
+
 // ------------------------------------------------------------------ the analysis
 
 /**
@@ -424,17 +637,23 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   const conclusion = S.part('conclusion');
   const title = clip(meta.title || filename.replace(/\.[^.]+$/, ''), 400);
   const lines = body.split('\n');
+  // docx: a Word file with its formatting (italics); word: that or an old Word file (.doc), for its tables, text boxes
+  // and notes
   const docx = await readDocx(buffer, filename);
-  const tables = docx?.tables || [];
-  // a part of the text without the tables' cells and captions (the Word file's text holds them where they stand)
+  const word = docx || await readDoc(buffer);
+  const tables = word?.tables || [];
+  // a part of the text without the tables' cells and captions (the Word file's text holds them where they stand; an old
+  // Word file's rows are "cell⇥cell⇥" lines)
   const cellLines = new Set(tables.flatMap(t => t.rows.flat()).map(c => c.replace(/\s+/g, ' ').trim()).filter(Boolean));
-  const withoutTables = t => String(t || '').split('\n').filter(l => !cellLines.has(l.replace(/\s+/g, ' ').trim()) && !/^\s*table\s*S?\d+\s*[.:]/i.test(l)).join('\n');
+  const withoutTables = t => String(t || '').split('\n').filter(l => !cellLines.has(l.replace(/\s+/g, ' ').trim()) && !/^\s*table\s*S?\d+\s*[.:]/i.test(l) && !(!docx && word && /\t[  ]*$/.test(l))).join('\n');
   // the main text: from the Introduction (or the end of the abstract) to the references, without the captions
   const mainStart = S.at('introduction')?.start ?? (S.at('keywords')?.start ?? S.at('abstract')?.start ?? 0);
   const main = body.slice(mainStart);
   const items = {};
   // the slow parts start at once and run while the rules work: the AI reading and the journal-abbreviation lookup
   const aiP = aiJudge({ title, abstract, intro, discussion: discussion + (conclusion ? `\n${conclusion}` : '') });
+  // the closest published papers (the slowest part: OpenAlex, Europe PMC and PubMed), read for the novelty point
+  const closestP = closestPapers({ ...meta, title: meta.title || title, abstract });
   const refs = refsText ? P.splitReferences(refsText).entries.filter(P.looksLikeReference).map((e, i) => P.parseReferenceEntry(e, i + 1)) : [];
   const C = require('../checks/compliance');
   const nlmP = refs.length ? C.nlmForRefs(refs, []).catch(() => []) : Promise.resolve([]);
@@ -463,7 +682,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     // the corresponding author's address may be a title-page footnote, which the Word file places after the Introduction's
     // first paragraph or in its footnotes (checklists 4 and 5, 2 Dec 2026: "No e-mail address" for an address that was there)
     const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g;
-    const where = [body.slice(0, Math.min(body.length, (S.at('introduction')?.start || 6000) + 500)), ...(docx?.notes || [])].join('\n');
+    const where = [body.slice(0, Math.min(body.length, (S.at('introduction')?.start || 6000) + 500)), ...(word?.notes || [])].join('\n');
     const elsewhere = [...body.matchAll(/[^\n]{0,160}\bcorrespond\w*[^\n]{0,200}/gi)].map(m => m[0]).filter(l => l.includes('@')).join('\n');
     const all = `${where}\n${elsewhere}`;
     const emails = uniq(all.match(EMAIL) || []);
@@ -690,7 +909,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   }
   items['results-figures'] = ans(null, 'The values drawn in the figures cannot be read from the file: the editor compares the Results text with each figure', [], 'manual');
   {
-    if (!tables.length) items['results-tables'] = docx ? ans('na', 'The manuscript has no tables') : ans(null, 'The tables can only be read from a Word file: the editor compares them with the Results', [], 'manual');
+    if (!tables.length) items['results-tables'] = word ? ans('na', 'The manuscript has no tables') : ans(null, 'The tables can only be read from a Word file: the editor compares them with the Results', [], 'manual');
     else {
       // numbers in Results sentences that cite a table must be in that table. The tables' own text (the text of the
       // Word file holds them too) is left out, and a sentence whose values are none of the table's (an equation, a
@@ -727,7 +946,8 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   }
 
   // ---- Figures
-  const caps = figureCaptions(lines);
+  // (and the Word file's paragraphs: captions in text boxes, or in the table cell under a figure)
+  const caps = figureCaptions([...lines, ...(word?.paras || []).map(p => p.text)]);
   const capLines = new Set(caps.map(c => c.text));
   const textNoCaps = lines.filter(l => !capLines.has(l.trim())).join('\n');
   const absDefs = abbreviationCheck(body.slice(S.at('abstract')?.start ?? 0), body).defined;
@@ -804,10 +1024,15 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   // ---- Tables (the main text's: "Table S1" is supplementary, an abbreviation box has no number)
   const mainTables = tables.filter(t => t.number != null);
   const tName = t => (t.number != null ? `Table ${t.number}` : `Table “${clip(t.caption || t.rows[0]?.join(' ') || '', 40)}”`);
+  // the tables cited in the text: cited but none read from the file means tables pasted as pictures (or not a Word file)
+  let tableCalls = [];
+  const unread = what => (word ? ans(null, `${tableCalls.length} table(s) cited in the text but none could be read from the file (a table pasted as a picture or embedded object is not read): the editor checks ${what}`, [], 'manual')
+    : ans(null, `Tables can only be read from a Word file: the editor checks ${what}`, [], 'manual'));
   {
     const CAPLINE = /^\s*Table\s*\d+\s*[.:–-]/i;
     const numbered = uniq([...mainTables.map(t => t.number), ...lines.filter(l => CAPLINE.test(l)).map(l => +l.match(/\d+/)[0])]);
     const order = callouts(lines.filter(l => !CAPLINE.test(l)).join('\n').slice(Math.max(0, body.indexOf(main.slice(0, 40)))), 'table');
+    tableCalls = order;
     if (!numbered.length && !order.length) items['table-order'] = ans('na', 'The manuscript has no tables');
     else {
       const problems = orderCheck(order, numbered, 'table');
@@ -815,7 +1040,36 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     }
   }
   {
-    if (!tables.length) items['table-footnotes'] = docx ? ans('na', 'The manuscript has no tables') : ans(null, 'Tables can only be read from a Word file: the editor checks the footnotes', [], 'manual');
+    // each table: a numbered, descriptive title, a header row (not a row of values), no empty columns or rows
+    const own = tables.filter(t => !/^\s*abbreviations?\b/i.test(t.rows[0]?.[0] || '') && !/^\s*abbreviations?\b/i.test(t.caption || ''));
+    if (!tables.length) items['table-captions'] = tableCalls.length ? unread('the table titles and header rows') : ans('na', 'The manuscript has no tables');
+    else {
+      const det = [];
+      const isValue = c => /^[-−+<>≤≥~]?\s*\d[\d.,\s±%()−–\-/*a-e]*$/i.test(c.trim());
+      const seen = new Map();
+      for (const t of own) {
+        const miss = [];
+        const cm = (t.caption || '').match(TABLE_CAP);
+        if (!cm) miss.push('no numbered title (“Table n: …”) above it');
+        else if (words(t.caption.replace(TABLE_CAP, '').replace(/^[\s.:–-]+/, '')) < 3) miss.push(`title not descriptive: “${clip(t.caption, 60)}”`);
+        if (cm) { const k = `${cm[1] || ''}${cm[2]}`; if (seen.has(k)) miss.push(`the number ${cm[1] || ''}${cm[2]} is used for two tables`); seen.set(k, 1); }
+        const head = (t.rows[0] || []).map(c => String(c || ''));
+        const filled = head.slice(1).filter(c => c.trim());
+        if (!head.some(c => c.trim())) miss.push('the first row is empty (no column headings)');
+        else if (filled.length && filled.filter(isValue).length >= Math.ceil(filled.length / 2)) miss.push(`no header row: the first row holds values (“${clip(head.join(' | '), 60)}”)`);
+        const width = t.glued ? 0 : Math.max(...t.rows.map(r => r.length));
+        const emptyCols = [];
+        for (let j = 0; j < width; j++) if (t.rows.length >= 2 && t.rows.every(r => !String(r[j] || '').trim())) emptyCols.push(j + 1);
+        if (emptyCols.length) miss.push(`empty column(s): ${emptyCols.join(', ')}`);
+        const emptyRows = t.rows.filter(r => r.every(c => !String(c || '').trim())).length;
+        if (emptyRows) miss.push(`${emptyRows} empty row(s)`);
+        if (miss.length) det.push(`${tName(t)}: ${miss.join('; ')}`);
+      }
+      items['table-captions'] = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} of ${own.length} table(s) to correct` : `All ${own.length} table(s) have a numbered, descriptive title and a header row`, det);
+    }
+  }
+  {
+    if (!tables.length) items['table-footnotes'] = tableCalls.length ? unread('the footnotes') : word ? ans('na', 'The manuscript has no tables') : ans(null, 'Tables can only be read from a Word file: the editor checks the footnotes', [], 'manual');
     else {
       const det = [];
       for (const t of tables.filter(x => !/^\s*abbreviations?\b/i.test(x.rows[0]?.[0] || '') && !/^\s*abbreviations?\b/i.test(x.caption))) {
@@ -845,7 +1099,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     }
   }
   {
-    if (!tables.length) items.decimals = docx ? ans('na', 'The manuscript has no tables') : ans(null, 'Tables can only be read from a Word file: the editor checks the decimal places', [], 'manual');
+    if (!tables.length) items.decimals = tableCalls.length ? unread('the decimal places') : word ? ans('na', 'The manuscript has no tables') : ans(null, 'Tables can only be read from a Word file: the editor checks the decimal places', [], 'manual');
     else {
       const det = [];
       const dp = v => (v.split('.')[1] || '').length;
@@ -858,7 +1112,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
         const a = uniq(firsts.map(dp)), b = uniq(seconds.map(dp));
         return firsts.length >= 2 && (a.length > 1 || b.length > 1) ? { name: s.name, a, b } : null;
       }).filter(Boolean);
-      for (const t of tables) {
+      for (const t of tables.filter(x => !x.glued)) {
         const rows = t.rows.filter(r => r.length > 1);
         if (rows.length < 3) continue;
         const header = rows[0];
@@ -897,6 +1151,41 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     if (ai) items.limitations = ans(ai.limitationsStated && ai.futureDirectionsStated && ai.limitationsAtEnd ? 'yes' : 'no', `${ai.discussionReason} (read by AI)`, [lim ? `Limitation: “${clip(lim[0], 200)}”` : 'No limitation stated', fut ? `Future: “${clip(fut[0], 200)}”` : 'No future direction stated'], 'ai');
     else items.limitations = ans(!D ? 'no' : lim && fut && end ? 'yes' : 'no', !D ? 'No Discussion heading was found' : `${lim ? (end ? 'Limitations at the end of the Discussion' : 'Limitations stated, but not at the end of the Discussion') : 'No limitations stated'}; ${fut ? 'future directions stated' : 'no future directions'}`,
       [lim && `“${clip(lim[0], 200)}”`, fut && `“${clip(fut[0], 200)}”`].filter(Boolean));
+  }
+
+  // ---- Novelty: the conclusion against the five closest published papers
+  {
+    // the Conclusion section, else the abstract's conclusion, else the end of the Discussion
+    const absConcl = (abstract.match(/\b(?:conclusions?|interpretation)\s*[:.]\s*([\s\S]+)$/i) || [])[1] || '';
+    const mine = clip(withoutTables(conclusion) || absConcl || String(discussion || '').slice(-1200), 2000);
+    const claims = uniq([...`${conclusion}\n${abstract}\n${String(discussion || '').slice(-3000)}\n${intro.slice(-2500)}`.matchAll(NOVELTY_CLAIM)].map(m => clip(m[0].trim(), 220)).filter(x => x.length > 30)).slice(0, 3);
+    const claimLines = claims.length ? claims.map(c => `Authors’ statement of novelty: “${c}”`) : ['The manuscript does not state what is new (no “for the first time”, “to our knowledge”, “unlike previous studies” …)'];
+    const found = await closestP;
+    const papers = found.papers || [];
+    if (!mine.trim()) items.novelty = ans('no', 'No Conclusion was found to compare with the published papers', claimLines);
+    else if (papers.length < 3) {
+      items.novelty = ans(null, found.error === 'off' ? 'The search for the closest published papers is switched off: the editor compares the conclusion with the literature'
+        : `The closest published papers could not be searched now${found.error ? ` (${clip(found.error, 120)})` : ''}: the editor compares the conclusion with the literature, or checks the checklist again later`, claimLines, 'manual');
+    } else {
+      const { overlap, fresh } = conclusionOverlap(mine, papers, `${title} ${title} ${abstract}`);
+      // the same conclusion: a paper close to the manuscript whose own conclusion shares most of its specific words (the
+      // meaning cosines of the embeddings run higher than the word overlap)
+      const near = found.ranking === 'meaning' ? 0.85 : 0.55;
+      const sameAt = papers.findIndex((p, i) => p.similarity >= near && overlap[i] >= 0.4);
+      const aiN = await aiNovelty({ title, conclusion: mine, papers });
+      const same = aiN ? (aiN.sameConclusionAs >= 1 && aiN.sameConclusionAs <= papers.length ? aiN.sameConclusionAs - 1 : -1) : sameAt;
+      const name = p => `“${clip(p.title, 110)}” (${[p.journal, p.year].filter(Boolean).join(', ')})`;
+      const top = papers[0];
+      const summary = aiN ? clip(aiN.whatIsNew, 500)
+        : same >= 0 ? `The same conclusion is already published: ${name(papers[same])} concludes “${clip(conclusionOf(papers[same].abstract), 200)}” (${Math.round(papers[same].similarity * 100)}% similar to the manuscript).`
+          : `${fresh.length ? `New in the conclusion compared with the five closest published papers: ${fresh.slice(0, 6).join(', ')} (in none of their abstracts).` : 'The conclusion uses no words that the five closest published papers do not; what is new must be stated by the authors.'} The closest paper, ${name(top)}, is ${Math.round(top.similarity * 100)}% similar and concludes “${clip(conclusionOf(top.abstract), 160)}”.`;
+      const det = [
+        ...claimLines,
+        `Searched: ${found.sources}; ${found.checked} related paper(s) ranked by ${found.ranking === 'meaning' ? 'meaning (Cloudflare Workers AI embeddings)' : 'shared words'}`,
+        ...papers.map((p, i) => `${i + 1}. ${clip(p.title, 140)} (${[p.journal, p.year].filter(Boolean).join(', ')}) – ${Math.round(p.similarity * 100)}% similar, conclusion overlap ${Math.round(overlap[i] * 100)}%${p.doi ? ` – doi.org/${p.doi}` : p.url ? ` – ${p.url}` : ''}`)
+      ];
+      items.novelty = ans(same >= 0 ? 'no' : fresh.length || aiN ? 'yes' : null, `${summary}${aiN ? ' (read by AI; the editor confirms)' : ''}`, det, aiN ? 'ai' : fresh.length || same >= 0 ? 'auto' : 'manual');
+    }
   }
 
   // ---- Declarations
@@ -980,7 +1269,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const type = RS.articleType(title, abstract, body);
     const kind = /\bmini[- ]?review\b/i.test(title) ? ['mini-review', 4000] : /\b(?:perspective|commentary|viewpoint|opinion)\b/i.test(title) ? ['perspective', 4000]
       : type.key === 'case-report' ? ['case report', 2000] : (['systematic-review', 'scoping-review'].includes(type.key) || /review/i.test(type.specify || '') || /\breview\b/i.test(title)) ? ['review', 12000] : ['original research', 8000];
-    const tableWords = tables.reduce((a, t) => a + words(t.rows.flat().join(' ')), 0);
+    const tableWords = tables.filter(t => t.inBody !== false).reduce((a, t) => a + words(t.rows.flat().join(' ')), 0);
     const n = Math.max(0, -tableWords + words(main.replace(new RegExp(caps.map(c => c.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') || '$^', 'g'), '')));
     items['word-count'] = ans(n <= kind[1] ? 'yes' : 'no', `About ${n.toLocaleString('en-US')} words without the abstract and references; ${kind[0]}: at most ${kind[1].toLocaleString('en-US')}`);
     items._type = { key: type.key, kind: kind[0] };
@@ -1074,7 +1363,9 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   const sheet = {
     msNo: manuscriptNo || (String(filename).match(/(?:G\.?P|PJPS|MS)[-_\s.]*(\d{4,6})/i) || String(filename).match(/\b(\d{5})\b/) || [])[1] || '',
     title, filename, articleType: type, items, comments: '',
-    sources: { docx: !!docx, tables: tables.length, figureFiles: figures.length, checklists: checklists.map(c => c.name), screeningId: screening?.id || null, ai: ai?.model || null },
+    // the tables read from the file, for the editor to review (a few rows of each)
+    tables: tables.slice(0, 30).map(t => ({ number: t.number, supplementary: t.supplementary, caption: clip(t.caption, 300), footnote: clip(t.footnote, 500), size: [t.rows.length, Math.max(0, ...t.rows.map(r => r.length))], rows: t.rows.slice(0, 12).map(r => r.slice(0, 10).map(c => clip(c, 60))) })),
+    sources: { docx: !!docx, doc: !docx && !!word, tables: tables.length, figureFiles: figures.length, checklists: checklists.map(c => c.name), screeningId: screening?.id || null, ai: ai?.model || null },
     checkedAt: new Date().toISOString()
   };
   return finish(sheet);
@@ -1082,8 +1373,9 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
 
 /** The counts and the outcome, after any answer changed */
 function finish(sheet) {
-  const v = ITEMS.map(i => sheet.items[i.key]?.value ?? null);
-  const s = { yes: v.filter(x => x === 'yes').length, no: v.filter(x => x === 'no').length, na: v.filter(x => x === 'na').length, open: v.filter(x => x == null).length, total: ITEMS.length };
+  // (a checklist saved before a point was added is counted on the points it has)
+  const v = ITEMS.filter(i => sheet.items[i.key]).map(i => sheet.items[i.key].value ?? null);
+  const s = { yes: v.filter(x => x === 'yes').length, no: v.filter(x => x === 'no').length, na: v.filter(x => x === 'na').length, open: v.filter(x => x == null).length, total: v.length };
   sheet.summary = s;
   sheet.outcome = s.no ? 'corrections' : s.open ? 'to-check' : 'ready';
   return sheet;
@@ -1105,24 +1397,49 @@ const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(
 const run = (t, { bold = false, size = 20 } = {}) => `<w:r><w:rPr>${bold ? '<w:b/>' : ''}<w:sz w:val="${size}"/></w:rPr><w:t xml:space="preserve">${esc(t)}</w:t></w:r>`;
 const para = (t, o) => `<w:p>${run(t, o)}</w:p>`;
 
+const TBL_RE = /<w:tbl>[\s\S]*?<\/w:tbl>/, TR_RE = /<w:tr[ >][\s\S]*?<\/w:tr>/g, TC_RE = /<w:tc>[\s\S]*?<\/w:tc>/g;
+const textOf = x => (x.match(/<w:t(?:\s[^>]*)?>[^<]*/g) || []).map(t => t.replace(/<w:t[^>]*>/, '')).join('');
+/** A copy of a form row with the text of its cell c replaced (a section name or a question the printed form lacks) */
+function withText(tr, c, text) {
+  tr = tr.replace(/\s(?:w14:paraId|w14:textId)="[^"]*"/g, '');
+  const cell = (tr.match(TC_RE) || [])[c];
+  const runs = cell.match(/<w:r[ >][\s\S]*?<\/w:r>/g) || [];
+  const rPr = (runs[0]?.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [''])[0];
+  let done = false;
+  const newCell = cell.replace(/<w:r[ >][\s\S]*?<\/w:r>/g, () => (done ? '' : (done = true, `<w:r>${rPr}<w:t xml:space="preserve">${esc(text)}</w:t></w:r>`)));
+  return tr.replace(cell, newCell);
+}
+
 async function toDocx(sheet) {
   const z = await JSZip.loadAsync(fs.readFileSync(TEMPLATE));
   let xml = await z.file('word/document.xml').async('string');
-  const tbl = xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/)[0];
+  const tbl = xml.match(TBL_RE)[0];
+  const rows = tbl.match(TR_RE);
+  const head0 = rows[0];
+  // the form's own rows: its section rows by their name, its question rows in the order of FORM_KEYS
+  const secRows = new Map(), itemRows = new Map();
   let k = 0;
-  const filled = tbl.replace(/<w:tr[ >][\s\S]*?<\/w:tr>/g, tr => {
-    const cells = tr.match(/<w:tc>[\s\S]*?<\/w:tc>/g) || [];
-    if (cells.length !== 5 || !/<w:numPr>/.test(tr)) return tr;
-    const item = ITEMS[k++];
-    const val = item && sheet.items[item.key]?.value;
-    const col = { yes: 2, no: 3, na: 4 }[val];
-    if (col == null) return tr;
-    const cell = cells[col];
-    // the mark in the cell's paragraph (centred), keeping the cell's own properties
-    const mark = `<w:r><w:rPr><w:b/><w:sz w:val="22"/></w:rPr><w:t>✓</w:t></w:r>`;
-    const newCell = /<w:p\b[^>]*\/>/.test(cell) ? cell.replace(/<w:p\b([^>]*)\/>/, `<w:p$1><w:pPr><w:jc w:val="center"/></w:pPr>${mark}</w:p>`) : cell.replace(/<\/w:p>/, `${mark}</w:p>`);
-    return tr.replace(cell, newCell);
-  });
+  for (const tr of rows.slice(1)) {
+    const cells = tr.match(TC_RE) || [];
+    if (cells.length === 5 && /<w:numPr>/.test(tr)) itemRows.set(FORM_KEYS[k++], tr);
+    else if (cells.length === 1) secRows.set(textOf(tr).trim().toLowerCase(), tr);
+  }
+  const sectionModel = [...secRows.values()][0], itemModel = itemRows.get(FORM_KEYS[0]);
+  const mark = '<w:r><w:rPr><w:b/><w:sz w:val="22"/></w:rPr><w:t>✓</w:t></w:r>';
+  const out = [head0];
+  for (const [, label, list] of SECTIONS) {
+    out.push(secRows.get(label.toLowerCase()) || withText(sectionModel, 0, label));
+    for (const [key, q] of list) {
+      const tr = itemRows.get(key) || withText(itemModel, 1, q);
+      const col = { yes: 2, no: 3, na: 4 }[sheet.items[key]?.value];
+      if (col == null) { out.push(tr); continue; }
+      const cell = (tr.match(TC_RE) || [])[col];
+      // the mark in the cell's paragraph (centred), keeping the cell's own properties
+      const newCell = /<w:p\b[^>]*\/>/.test(cell) ? cell.replace(/<w:p\b([^>]*)\/>/, `<w:p$1><w:pPr><w:jc w:val="center"/></w:pPr>${mark}</w:p>`) : cell.replace(/<\/w:p>/, `${mark}</w:p>`);
+      out.push(tr.replace(cell, newCell));
+    }
+  }
+  const filled = tbl.replace(rows.join(''), out.join(''));
   const s = sheet.summary;
   const head = [
     para(`MS No: ${sheet.msNo || '—'}`, { bold: true, size: 22 }), para(`Title: ${sheet.title || ''}`, { size: 20 }),
@@ -1138,9 +1455,13 @@ async function toDocx(sheet) {
       const v = a.value === 'yes' ? 'Yes' : a.value === 'no' ? 'No' : a.value === 'na' ? 'NA' : 'To check';
       findings.push(para(`${n}. ${label} – ${clip(q, 120)}: ${v}`, { bold: true, size: 20 }));
       if (a.evidence) findings.push(para(a.evidence, { size: 18 }));
-      for (const d of (a.value === 'no' ? a.details : a.details.slice(0, 3)) || []) findings.push(para(`• ${d}`, { size: 18 }));
+      for (const d of (a.value === 'no' || key === 'novelty' ? a.details : a.details.slice(0, 3)) || []) findings.push(para(`• ${d}`, { size: 18 }));
       if (a.note) findings.push(para(`Editor: ${a.note}`, { size: 18 }));
     }
+  }
+  if (sheet.tables?.length) {
+    findings.push(para('Tables read from the manuscript', { bold: true, size: 22 }));
+    for (const t of sheet.tables) findings.push(para(`${t.caption || '(no title)'} – ${t.size[0]} rows × ${t.size[1]} columns${t.footnote ? `; footnote: ${clip(t.footnote, 200)}` : '; no footnote'}`, { size: 18 }));
   }
   if (sheet.comments) findings.push(para('Comments', { bold: true, size: 22 }), para(sheet.comments, { size: 20 }));
   xml = xml.replace(tbl, `${head}${filled}${findings.join('')}`);

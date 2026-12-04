@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>PJPS Data Integrity System</title>
-  <meta name="description" content="Five-module manuscript screening for the Pakistan Journal of Pharmaceutical Sciences — by Softsols Pakistan.">
+  <meta name="description" content="Manuscript screening and editorial tools for the Pakistan Journal of Pharmaceutical Sciences: six screening modules, the Similarity Report, the Preliminary Review Sheet and the Galley Proof Checklist — by Softsols Pakistan.">
   <link rel="stylesheet" href="/css/app.css">
 </head>
 <body>
@@ -18,13 +18,35 @@
         </div>
       </div>
       <h1>Manuscript screening for PJPS</h1>
-      <p class="lead">Five modules check every submission before peer review: fabricated, wrong or retracted references, the PJPS reference style, citations that do not support the text, paper-mill signs and duplicated or edited figures.</p>
+      <p class="lead">From submission to typesetting: six modules check every manuscript before peer review, and the editorial tools fill in the journal’s own forms — the Preliminary Review Sheet at desk review and the Galley Proof Checklist before typesetting. On the web and as a Windows desktop application.</p>
+
+      <h2 class="feature-head">Full Screening Report</h2>
       <ul class="feature-list">
-        <li><b>1 · Check Bibliography</b>13 scholarly databases, DOIs, Retraction Watch, links, reference age, self-citation, predatory journals and duplicates; monitoring of published PJPS articles for retractions, corrections and concerns.</li>
-        <li><b>2 · Reference Style &amp; PJPS</b>Rule-by-rule PJPS style check and conversion of citations and references, in Word as Track Changes.</li>
-        <li><b>3 · Citations</b>In-text citations against the reference list, claim support from the cited sources, citation patterns and author letters in English and Urdu.</li>
-        <li><b>4 · Paper Mill Detection</b>Paper-mill signals, plagiarism and text similarity, AI-written text, research data, pharmaceutical validation, ethics, authors, peer review and coordinated submissions — one explained risk score, cases and reports.</li>
-        <li><b>5 · Image Integrity</b>Duplicated, rotated, mirrored, cropped, cloned, manipulated or AI-generated figures, chart reuse and re-use of earlier PJPS figures, with a forensic viewer.</li>
+        <li class="wide"><b>All six modules from one upload</b>One front-page summary with a desk-review recommendation — proceed, return to authors or investigate — the reasons behind it, and the full report as Word or PDF. Articles already published in PJPS are recognised as “Already published”.</li>
+      </ul>
+
+      <h2 class="feature-head">The six modules</h2>
+      <ul class="feature-list">
+        <li><b>1 · Check Bibliography</b>Every reference searched in 13 scholarly databases (plus Google Scholar and Google when set up): DOIs, Retraction Watch, broken links, reference age, self-citation, predatory journals and duplicates. Published PJPS articles are monitored for retractions, corrections and expressions of concern.</li>
+        <li><b>2 · Reference Style &amp; PJPS</b>Rule-by-rule PJPS style check, NLM / ISO journal abbreviations, and conversion of in-text citations and the reference list — delivered in Word as Track Changes.</li>
+        <li><b>3 · Citations</b>In-text citations matched to the reference list, claim support checked against the cited sources, citation-pattern flags (citation stacking, coercive citation) and the author letter in English and Urdu.</li>
+        <li><b>4 · Paper Mill Detection</b>Paper-mill signals, AI-written text, research-data and statistical inconsistencies, pharmaceutical method validation, ethics approvals, author identity and submission networks — one explained risk score, with cases and a dashboard.</li>
+        <li><b>5 · Image Integrity</b>Duplicated, rotated, mirrored, cropped, cloned, manipulated or AI-generated figures, chart and panel reuse, and re-use of figures already published in PJPS — with a forensic viewer and zoomed close-ups.</li>
+        <li><b>6 · PJPS Scribe</b>A writing assistant for research manuscripts: spelling, grammar, clarity, tone and academic style as you type, an overall writing score, rewrites and reviewer-style feedback, claims without citations, and Word downloads with tracked changes.</li>
+      </ul>
+
+      <h2 class="feature-head">Editorial tools</h2>
+      <ul class="feature-list">
+        <li><b>Similarity Report</b>Overall and single-source similarity with every matched source: the scholarly literature, earlier PJPS articles and submissions, and internet sources (Google, Google Scholar, ResearchGate).</li>
+        <li><b>Preliminary Review Sheet</b>The PJPS desk-review form filled from the manuscript: scope, novelty, article type and its reporting guideline (CONSORT, STROBE, CARE, PRISMA, ARRIVE, TREND), structured abstract, trial registration and ethics — downloaded as the journal’s Word form.</li>
+        <li><b>Galley Proof Checklist</b>The 42-point pre-typesetting checklist answered from the accepted manuscript (.docx or .doc): title page and corresponding author’s e-mail, abstract numbers, italic lowercase <i>p</i>, abbreviations, methods details, figures and captions, table titles and footnotes with every table shown for review, novelty against the five closest published papers, declarations, screening scores, word limits and italic <i>et al.</i> — downloaded as the journal’s Word form.</li>
+        <li><b>Peer-review integrity</b>Reviewer reports read for coercive citation requests and template (generic) reports; reviewer suggestions checked for conflicts of interest.</li>
+      </ul>
+
+      <h2 class="feature-head">Platform</h2>
+      <ul class="feature-list">
+        <li><b>Web and desktop</b>The same modules on the web platform and in the Windows desktop application, which also works offline and updates itself.</li>
+        <li><b>Roles and reports</b>Accounts and module access set by the Super Admin; every report saved, searchable and downloadable in Word or PDF; an activity log of who checked what.</li>
       </ul>
       <div class="foot">© <span id="yr"></span> Softsols Pakistan · Manuscripts are processed for checking only. For the similarity report the full text is compared by an external similarity service under a no-storage setting and is never added to any plagiarism database; otherwise only titles, names and identifiers are looked up in public registries.</div>
     </section>
@@ -43,7 +65,7 @@
             <div class="dl-login-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="M12 7v6M9.5 10.5L12 13l2.5-2.5"/></svg></div>
             <div>
               <b>Desktop application for Windows</b>
-              <div class="muted" id="dl-meta">The same five modules, with offline use.</div>
+              <div class="muted" id="dl-meta">The same modules, with offline use.</div>
               <div class="dl-options">
                 <div class="dl-option" id="dl-setup">
                   <a class="btn btn-sm btn-primary" href="/api/desktop-app/download/setup">Download installer</a>
@@ -100,7 +122,7 @@
         const mb = n => `${Math.round(n / 1048576)} MB`;
         if (!file('setup')) $('dl-setup').remove();
         if (!file('portable')) $('dl-portable').remove();
-        $('dl-meta').textContent = `Version ${r.version}${file('setup') ? ` · ${mb(file('setup').size)}` : ''} · Windows 10 / 11, 64-bit · the same five modules, with offline use.`;
+        $('dl-meta').textContent = `Version ${r.version}${file('setup') ? ` · ${mb(file('setup').size)}` : ''} · Windows 10 / 11, 64-bit · the same modules, with offline use.`;
         show($('get-desktop'), true);
         return;
       }

@@ -1,5 +1,5 @@
 // views/galley.js - the PJPS Galley Proof Checklist: upload the accepted manuscript (and the figure files and reporting
-// checklist the authors sent), pick its Full Screening Report or type the screening scores, and the journal's 40-point
+// checklist the authors sent), pick its Full Screening Report or type the screening scores, and the journal's 42-point
 // checklist is answered, each answer with the evidence it was read from and the places to correct. The editor changes
 // any answer (saved at once) and downloads the checklist as the journal's Word form.
 import { api, esc, $, $$, toast, download, dropzone, fmtDate } from '../core.js';
@@ -16,14 +16,17 @@ export async function renderGalleys(view) {
     <div class="page-head"><div><h1>Galley Proof Checklist</h1>
       <p>Upload the accepted manuscript and the PJPS Galley Proof Checklist is answered from it: title page, structured abstract and its numbers, p-values in
       lowercase italics, abbreviations, keywords, methods details (chemicals, criteria, cell lines, software versions), results against the tables, figures and
-      tables in order with complete legends and footnotes, figure files (TIFF, 600 dpi), declarations, screening scores, personal pronouns, repeated text and
-      placeholders, word limits, the reporting checklist, supplementary material, journal abbreviations and italic “et al.”. Each answer shows what it was read
-      from and where to correct; points that need the figures looked at are left for the editor. Download the result as the journal’s Word form.</p></div></div>
+      tables in order with complete legends, titles, header rows and footnotes (every table read from the file is shown for review), figure files (TIFF, 600 dpi),
+      novelty (what the conclusion adds to the five closest published papers, in one or two sentences, or the published paper that already reached it),
+      declarations, screening scores, personal pronouns, repeated text and placeholders, word limits, the reporting checklist, supplementary material, journal
+      abbreviations and italic “et al.”. Cloudflare Workers AI reads the judgement points (title vs abstract, the Introduction’s gap and aim, limitations,
+      novelty). Each answer shows what it was read from and where to correct; points that need the figures looked at are left for the editor. Download the
+      result as the journal’s Word form.</p></div></div>
     <div class="card">
       <div class="dropzone" id="dz">
         <input type="file" id="file" accept=".docx,.doc,.pdf,.odt,.rtf,.txt" hidden>
         <div><strong>Upload the accepted manuscript</strong> — drag &amp; drop or click; fill in the options below first</div>
-        <div class="muted" style="margin-top:4px">A Word file (.docx) is best: italics, tables and figures are read from it. PDF, .doc, OpenDocument, RTF and text work with fewer checks.</div>
+        <div class="muted" style="margin-top:4px">A Word file (.docx) is best: italics, tables, text boxes and figures are read from it. An old Word file (.doc) gives its tables, text boxes and captions but not italics; PDF, OpenDocument, RTF and text work with fewer checks.</div>
       </div>
       <div class="grid2" style="gap:14px;margin-top:14px">
         <div class="field" style="margin:0"><label for="g-msno">MS No <span class="muted">(optional — read from the file name otherwise)</span></label><input id="g-msno" placeholder="e.g. 16692"></div>
@@ -52,7 +55,7 @@ export async function renderGalleys(view) {
     for (const g of $('#g-check', view).files) fd.append('checklist', g);
     for (const [k, id] of [['msNo', 'g-msno'], ['screeningId', 'g-screen'], ['ai', 'g-ai'], ['si', 'g-si'], ['single', 'g-single'], ['paperList', 'g-plist']]) fd.append(k, $(`#${id}`, view).value.trim());
     busy.hidden = false;
-    busy.textContent = `Reading ${f.name} and answering the 40 points of the checklist (about half a minute)…`;
+    busy.textContent = `Reading ${f.name}, answering the checklist and finding the five closest published papers for the novelty point (about one to two minutes)…`;
     try {
       const d = await api('/api/galley', { form: fd });
       location.hash = `#/galley/${d.id}`;
@@ -85,6 +88,17 @@ export async function renderGalley(view, id) {
   const choice = (key, a) => `<span class="rs-choice">${['yes', 'no', 'na'].map(o => `<label class="rs-opt ${a?.value === o ? 'on' : ''}"><input type="radio" name="g-${key}" value="${o}" ${a?.value === o ? 'checked' : ''}> ${VAL[o][0]}</label>`).join('')}${a && a.value !== a.auto ? ' <span class="badge b-info" title="Changed by the editor">edited</span>' : ''}${a?.value == null ? ' <span class="badge b-warn">to check</span>' : ''}</span>`;
   const tag = a => (a?.how === 'ai' ? ' <span class="badge b-info" title="Read by an AI model; the editor confirms">AI</span>' : a?.how === 'manual' ? ' <span class="badge b-neutral" title="Needs the editor’s eye">editor</span>' : '');
 
+  // the tables read from the manuscript, for the editor to review: title, size, the first rows and the footnote
+  const tablesReview = s => {
+    const ts = s.tables || [];
+    if (!ts.length) return s.sources && (s.sources.docx || s.sources.doc) ? '<p class="muted" style="font-size:13px">No tables were read from the file (a table pasted as a picture or embedded object is not read).</p>' : '';
+    return `<details class="g-tables" style="margin:8px 0 4px"><summary><b>Review the ${ts.length} table(s) read from the manuscript</b></summary>
+      ${ts.map(t => `<div style="margin:10px 0 14px"><div><b>${esc(t.caption || '(no title)')}</b> <span class="muted">· ${t.size[0]} rows × ${t.size[1]} columns${t.supplementary ? ' · supplementary' : ''}</span></div>
+        <div style="overflow-x:auto"><table class="t" style="font-size:12px;margin-top:4px">${t.rows.map((r, i) => `<tr>${r.map(c => (i ? `<td>${esc(c)}</td>` : `<th>${esc(c)}</th>`)).join('')}</tr>`).join('')}</table></div>
+        ${t.size[0] > t.rows.length ? `<div class="muted" style="font-size:12px">… ${t.size[0] - t.rows.length} more row(s)</div>` : ''}
+        <div class="muted" style="font-size:12px;margin-top:2px">${t.footnote ? `Footnote: ${esc(t.footnote)}` : 'No footnote under the table'}</div></div>`).join('')}</details>`;
+  };
+
   function paint() {
     const s = d.sheet;
     const sm = s.summary;
@@ -99,7 +113,7 @@ export async function renderGalley(view, id) {
         <textarea id="g-title" rows="2" class="rs-title" style="margin-top:8px">${esc(s.title || '')}</textarea>
         <div class="risk-banner risk-${{ good: 'low', warn: 'medium', bad: 'high' }[otone] || 'medium'}" style="margin:14px 0"><div class="risk-level">${oicon}</div>
           <div><b>${esc(olabel)}</b><div class="muted">${sm.yes} Yes · ${sm.no} No · ${sm.na} NA${sm.open ? ` · ${sm.open} for the editor to check` : ''} — of ${sm.total} points. Article type: ${esc(s.articleType?.kind || '—')}.
-          ${s.sources?.screeningId ? `Screening results from <a href="#/check/${s.sources.screeningId}">Full Screening Report #${s.sources.screeningId}</a>.` : ''}${s.sources && !s.sources.docx ? ' Not a Word file: italics, tables and embedded figures could not be read.' : ''}</div></div></div>
+          ${s.sources?.screeningId ? `Screening results from <a href="#/check/${s.sources.screeningId}">Full Screening Report #${s.sources.screeningId}</a>.` : ''}${s.sources?.doc ? ' Old Word (.doc) file: tables, text boxes and captions were read, italics could not be — save it as .docx for the italics checks.' : s.sources && !s.sources.docx ? ' Not a Word file: italics, tables and embedded figures could not be read.' : ''}</div></div></div>
         ${sections.map(sec => `
           <h3>${esc(sec.label)}</h3>
           <table class="t rs-t g-t"><tr><th style="width:32px">#</th><th>Item checklist</th><th style="width:190px">Yes / No / NA</th><th>Found in the manuscript</th></tr>
@@ -110,7 +124,7 @@ export async function renderGalley(view, id) {
             return `<tr class="${tone}"><td class="num">${n}</td><td>${esc(it.label)}${tag(a)}</td><td>${choice(it.key, a)}</td>
               <td class="rs-ev">${esc(a.evidence || '')}${a.details?.length ? `<details ${a.value === 'no' ? 'open' : ''}><summary>${a.details.length} detail(s)</summary><ul class="g-det">${a.details.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
                 <input class="g-note no-print" data-note="${it.key}" value="${esc(a.note || '')}" placeholder="Editor’s note">${a.note ? `<div class="print-only">Editor: ${esc(a.note)}</div>` : ''}</td></tr>`;
-          }).join('')}</table>`).join('')}
+          }).join('')}</table>${sec.key === 'tables' ? tablesReview(s) : ''}`).join('')}
         <div class="field" style="margin-top:14px"><label for="g-comments">Comments (printed on the checklist)</label><textarea id="g-comments" rows="3" placeholder="Notes to the authors or the production team">${esc(s.comments || '')}</textarea></div>
         <p class="muted" style="font-size:12px;margin:6px 0 0">Answered from the manuscript file: italics and tables are read from the Word file; references are checked with the PJPS style rules (Module 2) and the NLM / ISO journal abbreviations;
         figure files are checked for TIFF at 600 dpi. Points marked <span class="badge b-info">AI</span> were read by an AI model and points marked <span class="badge b-neutral">editor</span> need the figures or the Paper List looked at — confirm them before signing off.</p>

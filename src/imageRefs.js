@@ -54,17 +54,43 @@ function pearson(a, b) {
   for (let i = 0; i < n; i++) { const x = a[i] - ma, y = b[i] - mb; sab += x * y; saa += x * x; sbb += y * y; }
   return saa && sbb ? sab / Math.sqrt(saa * sbb) : 0;
 }
-/** Same rule as public/js/images/forensics.js compareSeries: correlation or null */
+/**
+ * Do two data series carry the same data? Correlation or null. Stricter than public/js/images/forensics.js compareSeries,
+ * which compares the few charts of one manuscript: here one series meets about 50,000 bar series and 830,000 curves of
+ * the image databases (and the earlier manuscripts), where chance agreement is common. Measured on random charts against
+ * the index (Dec 2026): 4 bars matched something on nearly every chart even at 0.9995, 5 bars on 7 of 150, 6 bars on 25
+ * of 150 at 0.995 (none at 0.9995), 7 bars on 2 of 150 at 0.995 (none at 0.998), 8 bars at 0.995 on about 1 in 200;
+ * curves on 7 of 100 at 0.996 and 1 in 600 at 0.999 even when their steps agree, while a re-scaled copy of a curve reads
+ * at about 0.9986: a curve therefore counts at 0.998 with its steps agreeing, and confirmChartHits then wants a second
+ * curve of the same chart matching the same source chart, or 0.9995. Report 407 had 30 such chance "matches" with
+ * retracted papers.
+ */
 function sameSeries(a, b) {
   if (a.kind !== b.kind) return null;
   if (a.kind === 'bars') {
-    if (a.n !== b.n || a.n < 4 || a.spread < 0.12 || b.spread < 0.12) return null;
+    // bars whose heights differ by less than 30 px are read too coarsely to tell (index charts with 14 and 19 px between
+    // their shortest and tallest bar matched random ones at 0.9998 and 0.99995)
+    const range = v => Math.max(...v) - Math.min(...v);
+    if (a.n !== b.n || a.n < 6 || a.spread < 0.12 || b.spread < 0.12 || range(a.v) < 30 || range(b.v) < 30) return null;
     const c = Math.max(pearson(a.v, b.v), pearson(a.v, [...b.v].reverse()));
-    return c >= (a.n >= 6 ? 0.995 : 0.998) ? c : null;
+    return c >= (a.n === 6 ? 0.9995 : a.n === 7 ? 0.999 : 0.998) ? c : null;
   }
   if ((a.wiggle || 0) < 0.06 || (b.wiggle || 0) < 0.06) return null;
   const c = pearson(a.v, b.v);
-  return c >= 0.996 ? c : null;
+  if (c < 0.998) return null;
+  // the same curve rises and falls at the same places: its steps agree too, not only its overall course
+  const d = v => v.slice(1).map((y, i) => y - v[i]);
+  return pearson(d(a.v), d(b.v)) >= 0.9 ? c : null;
+}
+/**
+ * Chart matches that stand: hits [{ chart, source, kind, correlation }] (source = the chart they matched). Bars as found; a
+ * curve only with a second curve of the same chart matching the same source chart (a copied line chart brings its other
+ * curves along), or alone at 0.9995
+ */
+function confirmChartHits(hits) {
+  const lines = new Map();
+  for (const h of hits) if (h.kind === 'line') { const k = `${h.chart}|${h.source}`; lines.set(k, (lines.get(k) || 0) + 1); }
+  return hits.filter(h => h.kind !== 'line' || h.correlation >= 0.9995 || lines.get(`${h.chart}|${h.source}`) >= 2);
 }
 const cleanSeries = list => (Array.isArray(list) ? list : []).slice(0, 60).filter(c => c && Array.isArray(c.v) && c.v.length >= 4 && c.v.length <= 64 && c.v.every(Number.isFinite))
   .map(c => ({ label: String(c.label || '').slice(0, 120), kind: c.kind === 'line' ? 'line' : 'bars', n: c.v.length, v: c.v, spread: Number(c.spread) || 0, wiggle: Number(c.wiggle) || 0 }));
@@ -1099,8 +1125,9 @@ async function matchManuscript(panels, chartList = []) {
   const mine = cleanSeries(chartList);
   if (mine.length) {
     const cs = await loadCharts();
-    const hits = [];
-    for (const r of cs.list) for (const s of r.series) for (const m of mine) { const c = sameSeries(m, s); if (c) hits.push({ chart: m.label, refId: r.id, correlation: Math.round(c * 1000) / 1000 }); }
+    let hits = [];
+    for (const r of cs.list) for (const s of r.series) for (const m of mine) { const c = sameSeries(m, s); if (c) hits.push({ chart: m.label, refId: r.id, source: r.id, kind: m.kind, correlation: Math.round(c * 10000) / 10000 }); }
+    hits = confirmChartHits(hits).map(({ source, kind, ...h }) => ({ ...h, correlation: Math.round(h.correlation * 1000) / 1000 }));
     if (hits.length) {
       const byId = await refRows(hits.map(h => h.refId));
       const seen = new Set();
@@ -1274,5 +1301,5 @@ const thumbKey = async id => (await refRows([id])).get(Number(id))?.thumb_key ||
 
 module.exports = {
   SOURCES, indexRsiid, indexBiofors, indexBinder, fingerprintFigures, storeDoc, deleteDoc, indexPjps, indexPjpsArticle, pjpsArticle, pjpsText, savePjpsArticle, loadPjpsArticles, pjpsDatasetMeta, latestPjpsId, indexRetracted, indexPmc, indexPublisherOa, growImageDatabases, indexUpload,
-  matchManuscript, candidates, verifyThumbs, VERIFY, loadIndex, loadCharts, exportIndex, compactIndex, packSegment, unpackSegment, refRows, writeMeta, setDocRanges, META_COLS, status, sourceCounts, listDocs, panelsOf, thumbKey, refThumb, pearson, sameSeries, cleanSeries
+  matchManuscript, candidates, verifyThumbs, VERIFY, loadIndex, loadCharts, exportIndex, compactIndex, packSegment, unpackSegment, refRows, writeMeta, setDocRanges, META_COLS, status, sourceCounts, listDocs, panelsOf, thumbKey, refThumb, pearson, sameSeries, confirmChartHits, cleanSeries
 };

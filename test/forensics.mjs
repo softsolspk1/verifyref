@@ -93,6 +93,88 @@ assert.ok(!cf.some(f => f.kind === 'chart' && [f.a.panel, f.b.panel].includes('c
 const cR = analyse(chart(vals, { order: -1, colors: [[30, 160, 60]] }), 'c4');
 assert.ok(F.forensicFindings([cA, cR], {}).some(f => f.kind === 'chart'), 'reversed order found');
 
+// Report 407: GraphPad-style charts (one colour per group, error bars with caps, nested significance brackets, "###" marks
+// and tick labels) and line charts with black square markers and a legend. The brackets' legs and top lines and the
+// markers were read as 6 "bars", and the dark text as "curves": four false chart findings and 30 database matches
+const GROUPS = [[0, 100, 0], [0, 0, 0], [255, 0, 0], [120, 0, 160], [255, 160, 60], [190, 100, 30]];
+function canvas(w, h) { const d = new Uint8ClampedArray(w * h * 4).fill(255); return { width: w, height: h, data: d, set(x, y, c) { if (x < 0 || y < 0 || x >= w || y >= h) return; const i = (y * w + x) * 4; d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; }, rect(x0, y0, x1, y1, c) { for (let x = Math.round(x0); x < Math.round(x1); x++) for (let y = Math.round(y0); y < Math.round(y1); y++) this.set(x, y, c); } }; }
+function axes(cv, w, h) {
+  cv.rect(48, 20, 50, h - 40, [0, 0, 0]); cv.rect(48, h - 40, w - 10, h - 38, [0, 0, 0]);
+  for (let k = 0; k < 4; k++) { const y = 20 + k * (h - 60) / 3; cv.rect(42, y, 48, y + 2, [0, 0, 0]); cv.rect(28, y - 5, 38, y + 5, [0, 0, 0]); } // ticks + tick numbers
+  for (let x = 60; x < w - 20; x += 7) cv.rect(x, h - 25, x + 4, h - 15, [0, 0, 0]);                                                  // x-axis text
+}
+function prismBars(values, { scale = 1, brackets = [[2, 3], [2, 5]], err = 0.12 } = {}) {
+  const w = 420, h = 340, cv = canvas(w, h), base = h - 40, bw = 36;
+  axes(cv, w, h);
+  const xs = values.map((_, k) => 70 + k * 56);
+  values.forEach((v, k) => {
+    const top = base - v * scale, x = xs[k], e = v * scale * err;
+    cv.rect(x, top, x + bw, base, GROUPS[k]);
+    cv.rect(x + bw / 2 - 1, top - e, x + bw / 2 + 1, top, GROUPS[k]);                  // error bar
+    cv.rect(x + bw / 2 - 7, top - e - 2, x + bw / 2 + 7, top - e, GROUPS[k]);          // cap
+    cv.rect(x + 8, top - e - 16, x + 28, top - e - 6, k === 1 ? [0, 0, 0] : GROUPS[k]); // "***" / "###"
+  });
+  brackets.forEach(([a, b], i) => {                                                     // significance brackets, nested
+    const y = 28 + i * 18, xa = xs[a] + bw / 2, xb = xs[b] + bw / 2;
+    cv.rect(xa - 1, y, xa + 2, y + 14 + i * 6, [0, 0, 0]); cv.rect(xb - 1, y, xb + 2, y + 14 + i * 10, [0, 0, 0]); cv.rect(xa - 1, y, xb + 2, y + 3, [0, 0, 0]);
+    cv.rect((xa + xb) / 2 - 8, y - 12, (xa + xb) / 2 + 8, y - 3, [0, 0, 0]);
+  });
+  return cv;
+}
+function prismLines(curves) {
+  const w = 420, h = 260, cv = canvas(w, h), base = h - 40;
+  axes(cv, w, h);
+  const xs = [60, 120, 180, 240, 300];
+  curves.forEach((ys, k) => {
+    const c = GROUPS[k];
+    for (let i = 0; i < 4; i++) for (let t = 0; t <= 60; t++) { const x = xs[i] + t, y = base - (ys[i] + (ys[i + 1] - ys[i]) * t / 60); cv.rect(x, y - 1, x + 1, y + 1, c); }
+    ys.forEach((y, i) => cv.rect(xs[i] - 5, base - y - 5, xs[i] + 5, base - y + 5, c)); // markers (squares)
+    cv.rect(380, 30 + k * 16, 390, 40 + k * 16, c);                                       // legend marker
+  });
+  return cv;
+}
+{
+  const read = cv => analyse(cv, 'x').forensic.series;
+  const a = prismBars([20, 80, 28, 62, 52, 30], { scale: 3 });
+  const sa = read(a).filter(s => s.kind === 'bars');
+  console.log('GraphPad bars:', read(a).map(s => `${s.kind}[${s.n}]${s.kind === 'bars' ? ' ' + s.values.join('/') : ''}`).join(', '));
+  assert.ok(sa.length === 1 && sa[0].n === 6, 'one-colour-per-group bars read as one series of 6 bars');
+  assert.ok(F.pearson(sa[0].values, [20, 80, 28, 62, 52, 30]) > 0.999, 'their heights read');
+  assert.ok(!read(a).some(s => s.kind === 'line'), 'no curve read from a bar chart');
+  // the same brackets over different data (report 407: Fig. 4 panel 4 vs Fig. 5 panel 1)
+  const P = [
+    analyse(prismBars([20, 80, 28, 62, 52, 30], { scale: 3 }), 'b1'),
+    analyse(prismBars([95, 15, 120, 62, 85, 112], { scale: 2 }), 'b2'),
+    analyse(prismBars([40, 90, 50, 30, 60, 70], { scale: 2.5, brackets: [[2, 3], [2, 5], [1, 4]] }), 'b3'),
+    analyse(prismLines([[10, 12, 9, 8, 11], [10, 60, 75, 95, 140], [12, 45, 35, 25, 18], [11, 42, 38, 36, 22], [12, 44, 40, 38, 25], [11, 43, 30, 22, 20]]), 'l1'),
+    analyse(prismLines([[30, 35, 33, 31, 30], [70, 115, 120, 130, 135], [60, 75, 70, 60, 50], [65, 80, 82, 80, 78], [62, 78, 76, 72, 70], [64, 76, 70, 66, 62]]), 'l2')
+  ];
+  for (const p of P.slice(3)) assert.ok(!p.forensic.series.some(s => s.kind === 'bars'), 'line-chart markers are not bars');
+  const ff = F.forensicFindings(P, {}).filter(f => f.kind === 'chart');
+  console.log('GraphPad charts, different data:', ff.map(f => `${f.a.panel}~${f.b.panel} ${f.description}`).join('; ') || 'none');
+  assert.strictEqual(ff.length, 0, 'different data in charts of one layout: no chart finding');
+  // the same data re-plotted at another scale is still found
+  const dup = F.forensicFindings([analyse(prismBars([20, 80, 28, 62, 52, 30], { scale: 3 }), 'd1'), analyse(prismBars([20, 80, 28, 62, 52, 30], { scale: 2.2, brackets: [[1, 4]] }), 'd2')], {}).filter(f => f.kind === 'chart');
+  assert.ok(dup.length >= 1, 're-scaled GraphPad chart with the same data found');
+  // the image databases and earlier manuscripts use the stricter rule (src/imageRefs.js sameSeries) on the stored fingerprints:
+  // a re-plotted copy is still found there, a different chart of the same layout is not
+  const { createRequire } = await import('module');
+  const REFS = createRequire(import.meta.url)('../src/imageRefs.js');
+  const fp = (cv, id) => REFS.cleanSeries(F.seriesFingerprints([{ label: id, forensic: analyse(cv, id).forensic }]));
+  const same = (A, B) => A.some(a => B.some(b => REFS.sameSeries(a, b)));
+  const orig = fp(prismBars([20, 80, 28, 62, 52, 30], { scale: 3 }), 'o');
+  assert.ok(same(orig, fp(prismBars([20, 80, 28, 62, 52, 30], { scale: 2.2, brackets: [[1, 4]] }), 'r')), 'database: re-plotted bar chart found');
+  assert.ok(!same(orig, fp(prismBars([24, 80, 30, 58, 55, 30], { scale: 3 }), 'n')), 'database: similar but different bar data not matched');
+  // curves: a copied line chart brings all its curves, so a curve counts with a second curve of the same chart matching
+  // the same source chart (REFS.confirmChartHits)
+  const hitsOf = (A, B) => REFS.confirmChartHits(A.flatMap(a => B.map(b => ({ chart: a.label, source: 'S', kind: a.kind, correlation: REFS.sameSeries(a, b) }))).filter(h => h.correlation));
+  const curves = [[20, 70, 50, 30, 25], [10, 60, 75, 95, 140], [12, 45, 35, 25, 18], [15, 90, 120, 60, 40]];
+  const lo = fp(prismLines(curves), 'lo');
+  assert.ok(lo.filter(s => s.kind === 'line').length >= 2, 'coloured curves read');
+  assert.ok(hitsOf(lo, fp(prismLines(curves.map(c => c.map(y => y * 0.8))), 'lr')).length >= 2, 'database: re-scaled line chart found');
+  assert.strictEqual(hitsOf(lo, fp(prismLines([[30, 35, 33, 31, 30], [70, 115, 120, 130, 135], [60, 75, 70, 60, 50], [40, 60, 90, 100, 95]]), 'lx')).length, 0, 'database: other curves not matched');
+}
+
 // Report 217: four micrographs on a flat grey slide canvas are separate panels, and the plain canvas between them is not an
 // "unnaturally smooth" area; "smoother noise" and "smooth" read one noise grid, so together they are not a strong finding
 {

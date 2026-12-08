@@ -425,9 +425,14 @@ export function chartSeries(img, box) {
     else c = 1;
     cls[i] = c; cnt.set(c, (cnt.get(c) || 0) + 1);
   }
-  // axis lines and frames: dark rows / columns that span most of the plot
-  for (let y = 0; y < h; y++) { let d = 0; for (let x = 0; x < w; x++) if (cls[y * w + x] === 0) d++; if (d > w * 0.5) for (let x = 0; x < w; x++) if (cls[y * w + x] === 0) cls[y * w + x] = -1; }
-  for (let x = 0; x < w; x++) { let d = 0; for (let y = 0; y < h; y++) if (cls[y * w + x] === 0) d++; if (d > h * 0.5) for (let y = 0; y < h; y++) if (cls[y * w + x] === 0) cls[y * w + x] = -1; }
+  // axis lines and frames: thin dark rows / columns that span most of the plot (a black bar taller than half the plot is
+  // as dark over its columns, but it is wide: report 407 lost its black bar)
+  const rowDark = new Uint8Array(h), colDark = new Uint8Array(w);
+  for (let y = 0; y < h; y++) { let d = 0; for (let x = 0; x < w; x++) if (cls[y * w + x] === 0) d++; rowDark[y] = d > w * 0.5; }
+  for (let x = 0; x < w; x++) { let d = 0; for (let y = 0; y < h; y++) if (cls[y * w + x] === 0) d++; colDark[x] = d > h * 0.5; }
+  const thin = (flags, n, max) => { const out = new Uint8Array(n); for (let i = 0; i < n;) { if (!flags[i]) { i++; continue; } let j = i; while (j < n && flags[j]) j++; if (j - i <= max) out.fill(1, i, j); i = j; } return out; };
+  const axisRow = thin(rowDark, h, Math.max(4, h * 0.012)), axisCol = thin(colDark, w, Math.max(4, w * 0.012));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if ((axisRow[y] || axisCol[x]) && cls[y * w + x] === 0) cls[y * w + x] = -1;
   const series = [];
   for (const [c, total] of cnt) {
     if (total < w * h * 0.004) continue;
@@ -442,19 +447,25 @@ export function chartSeries(img, box) {
       if (okc && s0 < 0) s0 = x;
       else if (!okc && s0 >= 0) { if (x - s0 >= (c === 0 ? 8 : 5)) segs.push({ x0: s0, x1: x - 1 }); s0 = (x < w && solid(x)) ? x : -1; }
     }
-    if (segs.length >= 3) {
-      const bases = segs.map(s => bot[(s.x0 + s.x1) >> 1]);
-      const base = median(bases);
-      const vals = segs.map(s => base - mean(Array.from(top.subarray(s.x0, s.x1 + 1))));
-      if (vals.every(v => v >= 6) && segs.length <= 40) {
-        series.push({ kind: 'bars', colour: c, values: vals.map(v => Math.round(v * 10) / 10), n: vals.length, spread: (Math.max(...vals) - Math.min(...vals)) / Math.max(...vals), size: h });
-        continue;
-      }
-    }
-    // curve
+    const bars = barValues(joinSplit(segs, top, bot).map(s => ({ ...s, bot: bot[(s.x0 + s.x1) >> 1], top: mean(Array.from(top.subarray(s.x0, s.x1 + 1))) })), h);
+    if (bars) { series.push({ kind: 'bars', colour: c, ...bars }); continue; }
+    // curve: only a coloured line. Dark and grey pixels also hold the axis labels, tick numbers, error bars, significance
+    // brackets and legend text, so their column averages are no curve (report 407: bar charts read as matching "curves")
+    if (c < 10) continue;
+    // the curve's own stretch of columns: the widest group of columns without a long gap, so the legend marker of this
+    // colour beside the plot (at the same place in every chart of a figure set, report 407) is not read as its end
     let x0 = -1, x1 = -1, present = 0;
-    for (let x = 0; x < w; x++) if (num[x] >= 1) { if (x0 < 0) x0 = x; x1 = x; present++; }
-    if (present >= 30 && x1 - x0 >= w * 0.3 && present >= (x1 - x0) * 0.35) {
+    const gapMax = Math.max(6, w * 0.04);
+    for (let x = 0, g0 = -1, g1 = -1, n = 0, last = -1e9; x <= w; x++) {
+      const on = x < w && num[x] >= 1;
+      if (on && x - last > gapMax) { if (g0 >= 0 && g1 - g0 > x1 - x0) { x0 = g0; x1 = g1; present = n; } g0 = x; n = 0; }
+      if (on) { g1 = x; n++; last = x; }
+      if (x === w && g0 >= 0 && g1 - g0 > x1 - x0) { x0 = g0; x1 = g1; present = n; }
+    }
+    // a line is thin: bars of this colour (two groups drawn in one colour family) fill whole columns
+    let thick = 0;
+    for (let x = x0; x <= x1; x++) if (num[x] > Math.max(8, h * 0.12)) thick++;
+    if (present >= 30 && x1 - x0 >= w * 0.3 && present >= (x1 - x0) * 0.35 && thick <= present * 0.15) {
       const ys = [];
       for (let x = x0; x <= x1; x++) ys.push(num[x] ? sumY[x] / num[x] : null);
       let prev = null;
@@ -472,7 +483,71 @@ export function chartSeries(img, box) {
       if (range >= h * 0.08) series.push({ kind: 'line', colour: c, values: v.map(y => Math.round(y * 10) / 10), n: 48, spread: range / h, wiggle: std(resid) / range, size: h });
     }
   }
+  // a bar chart with one colour per group (as GraphPad Prism draws it): no colour has 3 bars of its own, so the bars of all
+  // colours standing on the one baseline are read together, left to right
+  if (!series.some(s => s.kind === 'bars')) {
+    const top = new Int16Array(w).fill(-1), bot = new Int16Array(w).fill(-1);
+    for (let x = 0; x < w; x++) {
+      // the longest solid run of non-white pixels in the column: the bar, not the tick label under it or the error bar,
+      // bracket or asterisks above it (the axis line between them was removed above)
+      let best = 0;
+      for (let y = 0; y < h;) {
+        if (cls[y * w + x] < 0) { y++; continue; }
+        const y0 = y;
+        while (y < h && cls[y * w + x] >= 0) y++;
+        if (y - y0 > best) { best = y - y0; top[x] = y0; bot[x] = y - 1; }
+      }
+      if (best < 3) top[x] = bot[x] = -1;
+    }
+    const segs = [];
+    let s0 = -1;
+    for (let x = 0; x <= w; x++) {
+      const okc = x < w && top[x] >= 0 && (s0 < 0 || (Math.abs(top[x] - top[x - 1]) <= 3 && Math.abs(bot[x] - bot[x - 1]) <= 3));
+      if (okc && s0 < 0) s0 = x;
+      else if (!okc && s0 >= 0) { if (x - s0 >= 5) segs.push({ x0: s0, x1: x - 1 }); s0 = (x < w && top[x] >= 0) ? x : -1; }
+    }
+    const joined = joinSplit(segs, top, bot);
+    const bars = barValues(joined.map(s => ({ ...s, bot: median(Array.from(bot.subarray(s.x0, s.x1 + 1))), top: median(Array.from(top.subarray(s.x0, s.x1 + 1))) })), h);
+    if (bars) series.push({ kind: 'bars', colour: -2, ...bars });
+  }
   return series;
+}
+
+/**
+ * Flat-topped segments split by the error bar standing on the bar: the columns between them rise higher from the same
+ * bottom (the error bar's line), and both parts have the same top -> joined into one bar
+ */
+function joinSplit(segs, top, bot) {
+  const out = [];
+  const mid = s => (s.x0 + s.x1) >> 1;
+  for (const s of segs) {
+    const p = out[out.length - 1];
+    if (p && s.x0 - p.x1 - 1 <= Math.max(8, (s.x1 - p.x0 + 1) * 0.6) && Math.abs(top[mid(p)] - top[mid(s)]) <= 3 && Math.abs(bot[mid(p)] - bot[mid(s)]) <= 3) {
+      let rises = true;
+      for (let x = p.x1 + 1; x < s.x0 && rises; x++) rises = top[x] >= 0 && top[x] < top[mid(p)] - 2 && Math.abs(bot[x] - bot[mid(p)]) <= 3;
+      if (rises) { p.x1 = s.x1; continue; }
+    }
+    out.push({ ...s });
+  }
+  return out;
+}
+
+/**
+ * Bar heights of flat-topped segments, or null when they are not the bars of one chart: bars stand on one baseline and have
+ * about the same width. Significance brackets (legs and top line, report 407), error-bar caps, legend boxes and the square
+ * markers of a line chart are flat-topped too, but they end at different heights or differ in width.
+ */
+function barValues(segs, h) {
+  if (segs.length < 3 || segs.length > 40) return null;
+  const base = Math.max(...segs.map(s => s.bot));
+  const tol = Math.max(2, h * 0.015);
+  const onBase = segs.filter(s => base - s.bot <= tol);
+  if (onBase.length < 3 || onBase.length < segs.length * 0.75) return null;
+  const widths = onBase.map(s => s.x1 - s.x0 + 1);
+  if (Math.max(...widths) > 1.6 * Math.min(...widths) + 2) return null;
+  const vals = onBase.map(s => base - s.top);
+  if (!vals.every(v => v >= 6)) return null;
+  return { values: vals.map(v => Math.round(v * 10) / 10), n: vals.length, spread: (Math.max(...vals) - Math.min(...vals)) / Math.max(...vals), size: h };
 }
 
 const sameHue = (a, b) => { const x = a.colour, y = b.colour; if (x < 10 || y < 10) return x === y; const d = Math.abs(((x - 10) >> 1) - ((y - 10) >> 1)); return Math.min(d, 12 - d) <= 1; };
@@ -488,7 +563,9 @@ export function compareSeries(a, b, sameChart = false) {
       const c = pearson(a.values, rev ? [...b.values].reverse() : b.values);
       if (!best || c > best.corr) best = { corr: c, reversed: rev };
     }
-    const need = a.n >= 6 ? 0.995 : 0.998;
+    // a copy read again agrees to 0.999 or better; different measures of the same groups (glucose and HbA1c of control,
+    // diabetic and treated rats) can follow one pattern closely, and few bars agree by chance easily
+    const need = a.n >= 6 ? 0.998 : a.n === 5 ? 0.999 : 0.9995;
     if (best.corr < need) return null;
     return { ...best, level: a.n >= 6 ? 'high' : 'medium' };
   }

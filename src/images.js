@@ -99,8 +99,8 @@ const CATEGORIES = ['duplication', 'manipulation', 'ai', 'chart'];
 
 const cap = (s, n) => (typeof s === 'string' && s.length <= n ? s : null);
 
-// ---- graph & chart data compared with earlier manuscripts (same rules as public/js/images/forensics.js compareSeries)
-const { sameSeries, cleanSeries } = REFS;
+// ---- graph & chart data compared with earlier manuscripts (the image databases' rules: src/imageRefs.js sameSeries)
+const { sameSeries, confirmChartHits, cleanSeries } = REFS;
 
 async function compareChartsWithEarlier(charts, { excludeCode = null, excludeCheck = null } = {}) {
   if (!earlierOn() || !charts.length) return [];
@@ -111,10 +111,11 @@ async function compareChartsWithEarlier(charts, { excludeCode = null, excludeChe
     if (excludeCheck && r.check_id === excludeCheck) continue;
     for (const t of cleanSeries(r.data?.charts)) for (const m of charts) {
       const c = sameSeries(m, t);
-      if (c) out.push({ chart: m.label, checkId: r.check_id, manuscriptCode: r.manuscript_code, title: r.title, label: t.label, correlation: Math.round(c * 1000) / 1000, date: r.created_at });
+      if (c) out.push({ chart: m.label, source: `${r.check_id}|${t.label}`, kind: m.kind, checkId: r.check_id, manuscriptCode: r.manuscript_code, title: r.title, label: t.label, correlation: c, date: r.created_at });
     }
   }
-  return out.sort((a, b) => b.correlation - a.correlation).slice(0, 30);
+  return confirmChartHits(out).map(({ source, kind, ...h }) => ({ ...h, correlation: Math.round(h.correlation * 1000) / 1000 }))
+    .sort((a, b) => b.correlation - a.correlation).slice(0, 30);
 }
 
 /** Sanitise and store a browser analysis; returns { id, earlier } */

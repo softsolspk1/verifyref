@@ -52,6 +52,20 @@ async function screeningOf(userId, id) {
   return r && !r._unavailable ? { ...r, id: c.id } : null;
 }
 
+/**
+ * No report picked: the user's latest Full Screening Report of the same manuscript (its title, or its manuscript
+ * number), so the screening scores are read without the editor finding it. -> its id or null
+ */
+async function sameManuscriptScreening(userId, text, msNo) {
+  const title = String(P.extractManuscriptMeta(text).title || '').trim();
+  if (title.length < 20 && !msNo) return null;
+  const rows = await db.all("SELECT id, title, manuscript_code FROM checks WHERE user_id = $1 AND kind = 'manuscript' ORDER BY id DESC LIMIT 300", [userId]).catch(() => []);
+  const { titleSimilarity } = require('../text');
+  const code = s => String(s || '').replace(/\D+/g, '');
+  const hit = rows.find(r => (msNo && code(msNo).length >= 3 && code(r.manuscript_code) === code(msNo)) || (title.length >= 20 && r.title && titleSimilarity(title, r.title) >= 0.9));
+  return hit ? hit.id : null;
+}
+
 router.post('/galley', mod, upload.fields([{ name: 'file', maxCount: 1 }, { name: 'figures', maxCount: 30 }, { name: 'checklist', maxCount: 5 }]), wrap(async (req, res) => {
   const f = req.files?.file?.[0];
   if (!f) return res.status(400).json({ success: false, message: 'Choose the manuscript file (Word or PDF).' });
@@ -66,7 +80,7 @@ router.post('/galley', mod, upload.fields([{ name: 'file', maxCount: 1 }, { name
   }
   const sheet = await G.analyse(text, {
     filename: f.originalname, buffer: f.buffer, figures, checklists,
-    screening: await screeningOf(req.user.id, b.screeningId),
+    screening: await screeningOf(req.user.id, b.screeningId || (String(b.ai || '').trim() || String(b.si || '').trim() ? null : await sameManuscriptScreening(req.user.id, text, String(b.msNo || '').trim()))),
     scores: { ai: b.ai, si: b.si, single: b.single },
     paperList: String(b.paperList || '').slice(0, 4000),
     manuscriptNo: String(b.msNo || '').trim()

@@ -43,3 +43,14 @@ CASES.forEach(([raw, want], i) => {
 console.log(`Module 2 compliance (hard): ${pass}/${CASES.length}`);
 fails.forEach(f => console.log('FAIL', f));
 assert.strictEqual(pass, CASES.length);
+
+// a book or a book chapter read as a journal: the live server abbreviates any name word by word (ISSN LTWA), so a
+// title with no volume is a book and not asked to be abbreviated; a journal with its volume still is (8 Dec 2026)
+{
+  const ltwa = name => ({ title: name, isoAbbrev: name.split(' ').map(w => `${w.slice(0, 4)}.`).join(' '), source: 'ISSN LTWA' });
+  const jr = raw => { const ref = { ...parseReferenceEntry(raw), raw, index: 1 }; return checkEntry(ref, null, ltwa(require('../src/checks/compliance').journalNameOf?.(ref) || ref.journal || 'X')).deviations.filter(d => d.rule === 'journal' && d.severity !== 'info'); };
+  assert.strictEqual(jr('Wang F (2020). Ultrasound reactors. Modeling and Simulation of Sono-Processes, pp. 1-30.').length, 0, 'a book is not a journal');
+  assert.strictEqual(jr('Wang F (2020). Ultrasound reactors. Modeling and Simulation of Sono-Processes, 2020: 1-30.').length, 0, 'the year is not a volume');
+  assert.ok(jr('Li C, Zhao D and Sun E (2019). Isofraxidin and atherosclerosis. Food Chemistry, 59(1): 10-15.').length, 'a journal with its volume is still abbreviated');
+  console.log('Module 2 compliance: book titles are not journal names');
+}

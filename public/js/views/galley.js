@@ -20,7 +20,7 @@ export async function renderGalleys(view) {
       novelty (what the conclusion adds to the five closest published papers, in one or two sentences, or the published paper that already reached it),
       declarations, screening scores, personal pronouns, repeated text and placeholders, word limits, the reporting checklist, supplementary material, journal
       abbreviations and italic “et al.”. Cloudflare Workers AI reads the judgement points (title vs abstract, the Introduction’s gap and aim, limitations,
-      novelty). Each answer shows what it was read from and where to correct; points that need the figures looked at are left for the editor. Download the
+      novelty). Each answer shows what it was read from and where to correct; Word charts are read from their data and the figure pictures by an AI model (panel letters, axis titles, printed values) for the editor to confirm; a missing Full Screening Report is looked up by the manuscript’s title. Download the
       result as the journal’s Word form.</p></div></div>
     <div class="card">
       <div class="dropzone" id="dz">
@@ -94,7 +94,21 @@ export async function renderGalley(view, id) {
     if (!fs.length) return s.sources?.docx ? '<p class="muted" style="font-size:13px">No pictures were found in the Word file (upload the figure files to check them).</p>' : '';
     const n = fs.reduce((a, f) => a + f.pics.length, 0);
     const pic = p => `<figure style="margin:0;max-width:260px">${p.thumbKey || p.thumbData ? `<a href="/api/galley/${id}/figure/${p.k}" target="_blank" rel="noopener"><img src="/api/galley/${id}/figure/${p.k}" alt="${esc(p.name)}" loading="lazy" style="max-width:100%;max-height:220px;border:1px solid var(--border);border-radius:6px;background:#fff"></a>` : '<div class="muted" style="font-size:12px;padding:20px 8px;border:1px dashed var(--border);border-radius:6px">No preview (EMF / WMF picture)</div>'}
-      <figcaption class="muted" style="font-size:11.5px">${esc(p.name)} · ${esc(p.format || '')}${p.width ? ` · ${p.width}×${p.height}px` : ''}${p.dpi ? ` · ${p.dpi} dpi` : ''}</figcaption></figure>`;
+      <figcaption class="muted" style="font-size:11.5px">${esc(p.name)} · ${esc(p.format || '')}${p.width ? ` · ${p.width}×${p.height}px` : ''}${p.dpi ? ` · ${p.dpi} dpi` : ''}${read(p)}</figcaption></figure>`;
+  // what was read from the picture: a Word chart's data, or the AI reading (panel letters, axis titles, printed values)
+  const read = p => {
+    const c = p.chart, r = p.read, bits = [];
+    if (c) {
+      if (c.yTitle || c.xTitle) bits.push(`Axes: Y “${esc(c.yTitle || '—')}”, X “${esc(c.xTitle || '—')}”`);
+      for (const s of c.series.slice(0, 6)) bits.push(`${esc(s.name || 'Series')}: ${s.vals.slice(0, 12).map((v, i) => `${s.cats[i] ? `${esc(s.cats[i])} ` : ''}${esc(String(+(+v).toPrecision(4)))}${s.errs.length ? ` ± ${esc(String(+(+(s.errs[i] ?? s.errs[0])).toPrecision(3)))}` : ''}`).join('; ')}`);
+    } else if (r) {
+      if (r.panels?.length) bits.push(`Panels: ${r.panels.map(x => `${esc(x.label)} (${esc(x.corner)}${x.bold ? ', bold' : ', not bold'})`).join(', ')}`);
+      if (r.yAxis || r.xAxis) bits.push(`Axes: Y “${esc(r.yAxis || '—')}”, X “${esc(r.xAxis || '—')}”`);
+      if (r.values?.length) bits.push(`Values printed: ${r.values.slice(0, 20).map(esc).join(', ')}`);
+      if (bits.length) bits.unshift('<span class="badge b-info">AI</span>');
+    }
+    return bits.length ? `<div style="margin-top:3px;line-height:1.35">${bits.join('<br>')}</div>` : '';
+  };
     return `<details class="g-figures" style="margin:8px 0 4px" open><summary><b>Review the ${fs.filter(f => f.n != null).length} figure(s) and ${n} picture(s) in the Word file</b></summary>
       ${fs.map(f => `<div style="margin:10px 0 14px"><div><b>${f.n == null ? 'Pictures near no figure caption' : esc(f.caption)}</b></div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px">${f.pics.length ? f.pics.map(pic).join('') : '<span class="muted" style="font-size:12px">No picture found at this caption in the Word file</span>'}</div></div>`).join('')}</details>`;

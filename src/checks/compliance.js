@@ -100,7 +100,14 @@ function checkEntry(ref, record, nlm = null) {
     const jname = journalNameOf(ref, p);
     // NLM Catalog abbreviation when the journal is in it (authoritative); otherwise the record's or the ISO 4 word table
     const fullNlmTitle = nlm && normalizeJournal(jname) === normalizeJournal(nlm.title) && normalizeJournal(nlm.isoAbbrev) !== normalizeJournal(nlm.title);
-    if (jname && jname.split(/\s+/).length > 1 && (fullNlmTitle || UNABBREVIATED.test(jname))) {
+    // a book chapter ("In: Pretreatment of Lignocellulosic Biomass for Bioenergy Production") and a book read as a
+    // journal (no volume, no "32(1): 5-9", a name no journal list knows, only abbreviated word by word): not a journal
+    // name to abbreviate (galley G.P isofraxidin, 8 Dec 2026: two book titles asked to become "Model. Simul. ...")
+    // (the year written where a volume stands, "Sono-Processes, 2020: 1-30", is not a volume)
+    const yr = ref.year ? String(ref.year) : null;
+    const volume = ref.volume && String(ref.volume) !== yr ? ref.volume : null;
+    const notJournal = /^In:\s/i.test(jname || '') || (!volume && !/\d\s*(?:\(\s*\d|:\s*\d)/.test(yr ? source.split(yr).join(' ') : source) && (!nlm || nlm.source === 'ISSN LTWA') && !record?.journalAbbrev);
+    if (jname && !notJournal && jname.split(/\s+/).length > 1 && (fullNlmTitle || UNABBREVIATED.test(jname))) {
       const exp = nlm?.isoAbbrev || record?.journalAbbrev || abbreviateJournal(jname);
       add('journal', `Journal name abbreviated (ISO / NLM abbreviation${nlm ? `, from the ${nlm.source === 'ISSN LTWA' ? 'ISSN List of Title Word Abbreviations' : /^JabRef/.test(nlm.source || '') ? nlm.source : 'NLM Catalog'}` : ''})`, jname, exp);
     }

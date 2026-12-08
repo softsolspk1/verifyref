@@ -161,6 +161,41 @@ function paraOf(xml, styles = null) {
   }
   return { text, ital };
 }
+/**
+ * A Word chart (word/charts/chartN.xml, or a newer chartEx): its kind, title, axis titles and every series with the
+ * values Word keeps with it (the cache of the chart's data sheet), error bars and data labels. -> { kind, title,
+ * xTitle, yTitle, series: [{ name, cats, vals, errs }], labels } or null
+ */
+function readChart(xml) {
+  if (!xml) return null;
+  const txt = s => decodeXml((String(s || '').match(/<a:t>[^<]*<\/a:t>|<c:v>[^<]*<\/c:v>|<cx:v>[^<]*<\/cx:v>/g) || []).map(t => t.replace(/<[^>]+>/g, '')).join('')).replace(/\s+/g, ' ').trim();
+  const pts = s => {
+    const out = [];
+    for (const m of String(s || '').matchAll(/<c:pt\b[^>]*\bidx="(\d+)"[^>]*>\s*<c:v>([^<]*)<\/c:v>|<cx:pt\b[^>]*\bidx="(\d+)"[^>]*>([^<]*)<\/cx:pt>/g)) out[+(m[1] ?? m[3])] = decodeXml(m[2] ?? m[4]).trim();
+    return Array.from(out, v => v ?? '');
+  };
+  const titleOf = s => { const t = (String(s || '').match(/<(?:c|cx):title>([\s\S]*?)<\/(?:c|cx):title>/) || [])[1]; return t ? txt(t) : ''; };
+  const plot = (xml.match(/<c:plotArea>([\s\S]*?)<\/c:plotArea>/) || [])[1] || xml;
+  const kind = ((plot.match(/<c:(bar|bar3D|line|line3D|scatter|pie|pie3D|doughnut|area|area3D|radar|bubble|stock)Chart>/) || [])[1] || (/<cx:chart/.test(xml) ? 'chartex' : 'chart')).replace(/3D$/, '');
+  const bar = (plot.match(/<c:barDir val="(\w+)"/) || [])[1];
+  const series = (plot.match(/<c:ser>[\s\S]*?<\/c:ser>|<cx:series\b[\s\S]*?<\/cx:series>/g) || []).map(s => {
+    const name = txt((s.match(/<(?:c|cx):tx>([\s\S]*?)<\/(?:c|cx):tx>/) || [])[1]);
+    const cats = pts((s.match(/<c:(?:cat|xVal)>([\s\S]*?)<\/c:(?:cat|xVal)>/) || [])[1]);
+    const vals = pts((s.match(/<c:(?:val|yVal)>([\s\S]*?)<\/c:(?:val|yVal)>/) || [])[1] || (/<cx:series/.test(s) ? s : ''));
+    const eb = (s.match(/<c:errBars>([\s\S]*?)<\/c:errBars>/) || [])[1] || '';
+    const errs = pts((eb.match(/<c:plus>([\s\S]*?)<\/c:plus>/) || [])[1]);
+    const fixed = (eb.match(/<c:val val="([\d.]+)"/) || [])[1];
+    return { name, cats, vals: vals.filter(v => v !== ''), errs: errs.length ? errs : fixed ? [fixed] : [] };
+  });
+  // the axes' titles: the value axis is the Y axis of a column chart, the X axis of a bar chart (bars drawn sideways)
+  const axes = (plot.match(/<c:(?:valAx|catAx|dateAx|serAx)>[\s\S]*?<\/c:(?:valAx|catAx|dateAx|serAx)>/g) || []).map(a => ({ val: a.startsWith('<c:valAx'), pos: (a.match(/<c:axPos val="(\w)"/) || [])[1], title: titleOf(a) }));
+  const vertical = axes.find(a => a.pos === 'l' || a.pos === 'r'), horizontal = axes.find(a => a.pos === 'b' || a.pos === 't');
+  const yTitle = vertical?.title || (bar === 'bar' ? axes.find(a => !a.val)?.title : axes.find(a => a.val)?.title) || '';
+  const xTitle = horizontal?.title || (bar === 'bar' ? axes.find(a => a.val)?.title : axes.find(a => !a.val)?.title) || '';
+  const chartTitle = titleOf((xml.match(/<c:chart>([\s\S]*?)<c:plotArea>/) || [])[1]);
+  const labels = /<c:showVal val="1"\/>/.test(plot);
+  return series.length ? { kind: bar === 'bar' ? 'bar' : kind === 'bar' ? 'column' : kind, title: chartTitle, xTitle, yTitle, series, labels } : null;
+}
 /** Paragraphs (in order, tables marked) and tables of a .docx: { paras: [{ text, ital, table? }], tables: [{ rows, before, after }] } */
 async function readDocx(buffer, filename = '') {
   if (!buffer || !(/\.docx$/i.test(filename) || (buffer[0] === 0x50 && buffer[1] === 0x4b))) return null;
@@ -183,13 +218,26 @@ async function readDocx(buffer, filename = '') {
     }
     const pics = [];
     const picsOf = (x, at) => {
-      // DrawingML pictures, older VML pictures, and embedded objects (a chart or graph pasted as an object: its preview)
+      // DrawingML pictures (each picture of a group: a figure's panels grouped into one drawing), older VML pictures,
+      // embedded objects (a chart or graph pasted as an object: its preview) and Word's own charts (their data)
       const UNIT = { pt: 1 / 72, in: 1, cm: 1 / 2.54, mm: 1 / 25.4, px: 1 / 96 };
       for (const d of x.match(/<w:drawing\b[^>]*>[\s\S]*?<\/w:drawing>|<w:pict\b[^>]*>[\s\S]*?<\/w:pict>|<w:object\b[^>]*>[\s\S]*?<\/w:object>/g) || []) {
-        const id = (d.match(/<a:blip\b[^>]*\br:embed="([^"]+)"/) || d.match(/<v:imagedata\b[^>]*\br:id="([^"]+)"/) || [])[1];
         const cx = +((d.match(/<wp:extent\b[^>]*\bcx="(\d+)"/) || [])[1] || 0);
         const w = d.match(/\bwidth:\s*([\d.]+)\s*(pt|in|cm|mm|px)/);
-        if (id && target[id]) pics.push({ at, file: target[id], inches: cx ? cx / 914400 : w ? +w[1] * UNIT[w[2]] : null });
+        const whole = cx ? cx / 914400 : w ? +w[1] * UNIT[w[2]] : null;
+        const parts = d.match(/<pic:pic\b[\s\S]*?<\/pic:pic>/g) || [];
+        if (parts.length > 1) {
+          for (const p of parts) {
+            const id = (p.match(/<a:blip\b[^>]*\br:embed="([^"]+)"/) || [])[1];
+            const pcx = +((p.match(/<a:ext\b[^>]*\bcx="(\d+)"/) || [])[1] || 0);
+            if (id && target[id]) pics.push({ at, file: target[id], inches: pcx ? pcx / 914400 : whole });
+          }
+          continue;
+        }
+        const chart = (d.match(/<(?:c|cx):chart\b[^>]*\br:id="([^"]+)"/) || [])[1];
+        if (chart && target[chart]) { pics.push({ at, file: target[chart], inches: whole, chart: true }); continue; }
+        const id = (d.match(/<a:blip\b[^>]*\br:embed="([^"]+)"/) || d.match(/<v:imagedata\b[^>]*\br:id="([^"]+)"/) || [])[1];
+        if (id && target[id]) pics.push({ at, file: target[id], inches: whole });
       }
     };
     const paras = [], tables = [];
@@ -673,7 +721,7 @@ Answer with JSON only, following this schema: ${JSON.stringify(schema)}`;
  * [{ name, format, width, height, dpi, thumb: Buffer | null }] }] (n null: pictures near no caption). Logos and symbols
  * (narrower than an inch in print or 80 pixels) are left out.
  */
-async function figuresOf(word, caps) {
+async function figuresOf(word, caps, { readable = false } = {}) {
   if (!word?.pics?.length || !word.media) return [];
   let sharp = null;
   try { sharp = require('sharp'); } catch (e) { /* no thumbnails */ }
@@ -688,12 +736,22 @@ async function figuresOf(word, caps) {
     seen.add(`${pic.file}@${pic.at}`);
     const buf = await word.media(pic.file).catch(() => null);
     if (!buf) continue;
+    if (pic.chart) {
+      const chart = readChart(buf.toString('utf8'));
+      if (!chart) continue;
+      const info = { name: path.basename(pic.file), format: 'Word chart', width: null, height: null, dpi: null, thumb: null, chart, at: pic.at };
+      if (sharp) info.thumb = await sharp(Buffer.from(chartSvg(chart))).jpeg({ quality: 80 }).toBuffer().catch(() => null);
+      kept.push(info);
+      continue;
+    }
     const info = { name: path.basename(pic.file), format: path.extname(pic.file).slice(1).toUpperCase().replace('JPEG', 'JPG'), width: null, height: null, dpi: null, thumb: null };
     if (sharp) {
       try {
         const md = await sharp(buf, { failOn: 'none' }).metadata();
         info.width = md.width || null; info.height = md.height || null;
         info.thumb = await sharp(buf, { failOn: 'none' }).flatten({ background: '#ffffff' }).resize({ width: 520, height: 520, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 72 }).toBuffer();
+        // a larger copy for the AI reading of the figure (panel letters, axis labels, printed values): not stored
+        if (readable) info.full = await sharp(buf, { failOn: 'none' }).flatten({ background: '#ffffff' }).resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
       } catch (e) { /* EMF / WMF and unreadable pictures: listed without a thumbnail */ }
     }
     if ((pic.inches != null && pic.inches < 1) || (info.width != null && info.width < 80)) continue;
@@ -712,6 +770,191 @@ async function figuresOf(word, caps) {
     (c ? out.get(c.n) : loose).pics.push(info);
   }
   return [...[...out.values()].sort((a, b) => a.n - b.n), ...(loose.pics.length ? [loose] : [])];
+}
+
+/** A Word chart drawn as a picture for the review (its data, not Word's look): columns, bars, lines or points with the
+ * axis titles. -> SVG text */
+function chartSvg(c) {
+  const W = 520, H = 360, L = 64, R = 14, T = c.title ? 30 : 14, B = 70;
+  const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const ser = c.series.map(s => ({ ...s, v: s.vals.map(Number) }));
+  const all = ser.flatMap(s => s.v.map((v, i) => v + (Number(s.errs[i] ?? s.errs[0]) || 0))).filter(Number.isFinite);
+  const lo = Math.min(0, ...ser.flatMap(s => s.v).filter(Number.isFinite)), hi = Math.max(...all, lo + 1);
+  const y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+  const COL = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#4b5563'];
+  const cats = (ser.find(s => s.cats.length)?.cats || ser[0].v.map((x, i) => String(i + 1)));
+  const n = Math.max(1, ...ser.map(s => s.v.length));
+  const slot = (W - L - R) / n;
+  let g = '';
+  ser.forEach((s, k) => {
+    if (/column|bar|chartex/.test(c.kind)) {
+      const bw = slot * 0.8 / ser.length;
+      s.v.forEach((v, i) => {
+        if (!Number.isFinite(v)) return;
+        const x = L + i * slot + slot * 0.1 + k * bw, e = Number(s.errs[i] ?? s.errs[0]) || 0;
+        g += `<rect x="${x}" y="${Math.min(y(v), y(0))}" width="${bw * 0.9}" height="${Math.abs(y(0) - y(v))}" fill="${COL[k % 8]}"/>`;
+        if (e) g += `<line x1="${x + bw * 0.45}" x2="${x + bw * 0.45}" y1="${y(v + e)}" y2="${y(v - e)}" stroke="#111"/>`;
+      });
+    } else {
+      const p = s.v.map((v, i) => (Number.isFinite(v) ? `${L + (i + 0.5) * slot},${y(v)}` : null)).filter(Boolean);
+      if (c.kind !== 'scatter') g += `<polyline points="${p.join(' ')}" fill="none" stroke="${COL[k % 8]}" stroke-width="2"/>`;
+      g += p.map(q => `<circle cx="${q.split(',')[0]}" cy="${q.split(',')[1]}" r="3" fill="${COL[k % 8]}"/>`).join('');
+    }
+  });
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map(f => lo + (hi - lo) * f).map(v => `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end" font-size="11">${+v.toPrecision(3)}</text>`).join('');
+  const labs = cats.slice(0, n).map((t, i) => `<text x="${L + (i + 0.5) * slot}" y="${H - B + 14}" text-anchor="end" font-size="10" transform="rotate(-35 ${L + (i + 0.5) * slot} ${H - B + 14})">${esc(String(t).slice(0, 18))}</text>`).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" font-family="Arial, sans-serif"><rect width="100%" height="100%" fill="#fff"/>
+    ${c.title ? `<text x="${W / 2}" y="18" text-anchor="middle" font-size="13" font-weight="bold">${esc(c.title.slice(0, 70))}</text>` : ''}
+    <line x1="${L}" y1="${T}" x2="${L}" y2="${H - B}" stroke="#333"/><line x1="${L}" y1="${y(lo)}" x2="${W - R}" y2="${y(lo)}" stroke="#333"/>${ticks}${labs}${g}
+    ${c.yTitle ? `<text x="14" y="${(T + H - B) / 2}" text-anchor="middle" font-size="12" transform="rotate(-90 14 ${(T + H - B) / 2})">${esc(c.yTitle.slice(0, 50))}</text>` : ''}
+    ${c.xTitle ? `<text x="${(L + W) / 2}" y="${H - 6}" text-anchor="middle" font-size="12">${esc(c.xTitle.slice(0, 60))}</text>` : ''}</svg>`;
+}
+
+/**
+ * The pictures of the figures read by a vision model (Workers AI): each picture's panel letters (where and whether
+ * bold), axis titles and the numbers printed in it. Nothing is spent when Workers AI is not set up. Mutates each
+ * picture: pic.read = { kind, panels: [{ label, corner, bold }], yAxis, xAxis, values } ; and removes pic.full.
+ */
+async function readFigures(figs) {
+  const pics = figs.filter(f => f.n != null).flatMap(f => f.pics.filter(p => p.full).map(p => ({ f, p })));
+  const W = require('../workersAi');
+  const model = W.modelName(process.env.GALLEY_VISION_MODEL) || W.modelName(process.env.GALLEY_AI_MODEL) || '@cf/meta/llama-4-scout-17b-16e-instruct';
+  const on = W.enabled() && process.env.GALLEY_FIGURE_AI !== 'off';
+  const todo = on ? pics.slice(0, Number(process.env.GALLEY_FIGURE_AI_MAX) || 30) : [];
+  const schema = { type: 'object', additionalProperties: false, required: ['kind', 'panels', 'yAxis', 'xAxis', 'values'], properties: {
+    kind: { type: 'string', enum: ['graph', 'photo', 'micrograph', 'diagram', 'structure', 'network', 'table', 'other'] },
+    panels: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['label', 'corner', 'bold'], properties: { label: { type: 'string' }, corner: { type: 'string', enum: ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'top-centre', 'elsewhere'] }, bold: { type: 'boolean' } } } },
+    yAxis: { type: 'string' }, xAxis: { type: 'string' }, values: { type: 'array', items: { type: 'string' } } } };
+  const system = 'You read one figure of a scientific manuscript for a journal\'s galley proof. Report only what is drawn in the picture; never guess. '
+    + 'panels: the panel letters drawn in the picture (A, B, a, b, (A) ...), with the corner of its own panel each one stands in, and bold: true only when its strokes are clearly thicker than the tick numbers and other text; [] when none is drawn. '
+    + 'yAxis / xAxis: the axis titles exactly as written, with their units; the Y-axis title is usually written vertically (rotated 90 degrees) along the left axis: read it too. "" only when the picture has no axes or truly no title on that axis; with several panels give the first panel\'s. '
+    + 'values: the numbers printed inside the plot as data labels or annotations (not the axis tick numbers, not panel letters); [] when none.';
+  const deadline = Date.now() + (Number(process.env.GALLEY_FIGURE_AI_TIMEOUT_MS) || 120000);
+  let next = 0, failed = 0;
+  const work = async () => {
+    while (next < todo.length && Date.now() < deadline && failed < 3) {
+      const { f, p } = todo[next++];
+      try {
+        const r = await W.chat({ model, system, schema, maxTokens: 700, timeout: 45000, reasoning: null,
+          user: [{ type: 'text', text: `Figure ${f.n} of the manuscript. Its caption: ${clip(f.caption, 600)}` }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${p.full.toString('base64')}` } }] });
+        const j = r.json;
+        if (j && Array.isArray(j.panels)) p.read = { kind: j.kind, panels: j.panels.slice(0, 12).map(x => ({ label: String(x.label || '').replace(/[^A-Za-z]/g, '').slice(0, 2), corner: x.corner, bold: !!x.bold })).filter(x => x.label), yAxis: clip(String(j.yAxis || ''), 120), xAxis: clip(String(j.xAxis || ''), 120), values: (j.values || []).map(String).filter(v => /\d/.test(v)).slice(0, 60), model };
+      } catch (e) { failed++; console.warn(`[galley] figure reading unavailable: ${e.message.slice(0, 160)}`); }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, todo.length) }, work));
+  for (const { p } of pics) delete p.full;
+  for (const f of figs) for (const p of f.pics) delete p.full;
+  return todo.filter(x => x.p.read).length;
+}
+
+const UNIT_OF = s => (String(s || '').match(/[([]\s*([^()[\]]{1,30}?)\s*[)\]]\s*$/) || String(s || '').match(/,\s*([^,]{1,20})$/) || [])[1] || '';
+const normUnit = u => String(u || '').toLowerCase().replace(/\s+/g, '').replace(/μ|µ/g, 'u').replace(/[·⋅]/g, '.').replace(/litre|liter/g, 'l');
+const CONTENT = w => w.length >= 4 && !/^(?:with|from|that|this|than|were|each|after|time|value|values|level|levels|rate|unit|units|total|mean|data)$/.test(w);
+
+/**
+ * The three figure points answered from the figures' data: Word charts' own values and axis titles, and the vision
+ * reading of the pictures. figs: figuresOf() with readFigures() done; results: the Results text; caps: the captions;
+ * main: the main text. -> { values, panels, axes } answers, each null when nothing could be read for it
+ */
+function figureChecks(figs, { results, caps, main, withoutTables }) {
+  const capOf = n => caps.find(c => n >= c.n && n <= c.to)?.body || '';
+  const out = { values: null, panels: null, axes: null };
+  const numbered = figs.filter(f => f.n != null && f.pics.length);
+  const charts = numbered.filter(f => f.pics.some(p => p.chart));
+  const read = numbered.filter(f => f.pics.some(p => p.read));
+  if (!charts.length && !read.length) return out;
+  const ai = read.length > 0;
+  const tag = n => `Fig. ${n}`;
+  // ---- the values the Results quote from each figure: a Word chart's data, or the numbers printed in a picture
+  {
+    const known = new Map();
+    for (const f of numbered) {
+      const vals = f.pics.flatMap(p => (p.chart ? p.chart.series.flatMap(s => [...s.vals, ...s.errs, ...s.cats.filter(c => /^\s*-?\d+(?:\.\d+)?\s*$/.test(c))]) : p.read?.values || []));
+      const nums = numbersIn(vals.join(' | '));
+      if (nums.length) for (let k = f.n; k <= (f.to || f.n); k++) known.set(k, { nums, chart: f.pics.some(p => p.chart) });
+    }
+    const R1 = withoutTables(results || main);
+    const bad = [], seen = new Set();
+    let checked = 0;
+    for (const s of R1.split(/(?<=[.!?])\s+(?=[A-Z(])/)) {
+      let from = 0;
+      const cites = [...s.matchAll(/\bFig(?:ure)?s?\.?\s*(\d+)|\bTables?\s*\d+/gi)];
+      cites.forEach((c, ci) => {
+        let seg = s.slice(from, c.index);
+        from = c.index + c[0].length;
+        if (!c[1]) return;
+        const n = +c[1], k = known.get(n);
+        if (!k) return;
+        // "As shown in Fig. 3, the yield was 4.52%": the values after the only citation of the sentence
+        if (!/\d/.test(seg) && ci === cites.length - 1) seg = s.slice(from);
+        const xs = uniq([...seg.matchAll(/(?<![\w.])\d+\.\d+(?:\s*%)?|(?<![\w.])\d+\s*%/g)].filter(v => !/(?:\bp|\bP|[χtFrZ]²?|df|R²?|r)\s*[=<>≤≥]\s*$/.test(seg.slice(Math.max(0, v.index - 6), v.index))).map(v => v[0].replace(/\s+/g, '')))
+          .filter(x => !/^0\.0[15]$|^0\.001$/.test(x));
+        const miss = xs.filter(x => !hasNumber(x, k.nums));
+        // a sentence whose values are none of the figure's cites it for context; a picture shows only some of its values
+        if (!xs.length || (xs.length >= 2 && miss.length === xs.length)) return;
+        checked += k.chart ? xs.length : xs.length - miss.length;
+        seen.add(n);
+        if (k.chart) for (const x of miss) bad.push(`${x} (${tag(n)}): not among the chart’s values – “${clip(s, 150)}”`);
+      });
+    }
+    const noVals = numbered.filter(f => ![...Array((f.to || f.n) - f.n + 1)].some((x, i) => known.has(f.n + i))).map(f => f.n);
+    if (checked) out.values = ans(bad.length ? 'no' : 'yes', `${bad.length ? `${bad.length} of ${checked}` : `All ${checked}`} value(s) the Results quote from ${[...seen].map(tag).join(', ')} ${bad.length ? 'are not in the figure’s data' : 'match the figure’s data'}${noVals.length ? `; ${noVals.map(tag).join(', ')} print no values: the editor compares them` : ''}`, bad, charts.length && !ai ? 'auto' : 'ai');
+    else if (known.size) out.values = ans(null, `Values read from ${[...known.keys()].map(tag).join(', ')}${charts.length ? ' (Word chart data)' : ''}; the Results text quotes none of them${noVals.length ? `; ${noVals.map(tag).join(', ')} print no values` : ''} – the editor compares the text with the figures`, [], 'manual');
+  }
+  // ---- panel letters: bold and in the top-left corner of each panel
+  if (read.length) {
+    const det = [];
+    let withPanels = 0;
+    const seenLetters = [];
+    for (const f of read) {
+      const cap = capOf(f.n);
+      const inCap = uniq([...cap.matchAll(/\(([A-Ha-h])\)|(?:^|[\s;,.])([A-H])[:.)]\s/g)].map(m => (m[1] || m[2])));
+      const ps = f.pics.filter(p => p.read).flatMap(p => p.read.panels);
+      if (!ps.length && !inCap.length) continue;
+      withPanels++;
+      if (!ps.length) { if (inCap.length >= 2 && f.pics.filter(p => p.read).length < inCap.length) det.push(`${tag(f.n)}: the caption names panels ${inCap.join(', ')} but no panel letters are drawn in the figure`); continue; }
+      // (bold is not judged: on 8 Dec 2026 the vision models called a plainly bold "A" not bold - the editor looks)
+      const off = ps.filter(p => p.corner !== 'top-left');
+      if (off.length) det.push(`${tag(f.n)}: panel letter(s) ${off.map(p => `${p.label} (${p.corner})`).join(', ')} not in the top-left corner`);
+      const drawn = uniq(ps.map(p => p.label));
+      const cases = (a => [a.some(x => /[A-Z]/.test(x)), a.some(x => /[a-z]/.test(x))]);
+      const [dU, dL] = cases(drawn), [cU, cL] = cases(inCap);
+      if (dU && dL) det.push(`${tag(f.n)}: panel letters in mixed case (${drawn.join(', ')}) – use one case`);
+      else if (inCap.length && ((dU && cL && !cU) || (dL && cU && !cL))) det.push(`${tag(f.n)}: letters drawn as ${drawn.join(', ')} but the caption writes ${inCap.join(', ')} – use one case`);
+      seenLetters.push(`${tag(f.n)}: ${drawn.join(', ')}`);
+    }
+    out.panels = !withPanels ? ans('na', `No panel letters in the ${read.length} figure(s) read (read by AI)`, [], 'ai')
+      : det.length ? ans('no', `${det.length} panel-letter problem(s) in ${withPanels} figure(s) with panels (read by AI; the editor confirms)`, det, 'ai')
+        : ans(null, `Panel letters in the top-left corner and in one case in all ${withPanels} figure(s) with panels (read by AI); the editor checks only that they are bold`, seenLetters, 'ai');
+  }
+  // ---- axis titles and units against the legend and the text
+  {
+    const det = [], ok = [];
+    const text = String(main || '').toLowerCase();
+    for (const f of numbered) {
+      const cap = capOf(f.n).toLowerCase();
+      for (const p of f.pics) {
+        const ax = p.chart ? { y: p.chart.yTitle, x: p.chart.xTitle, graph: true, how: 'chart' } : p.read ? { y: p.read.yAxis, x: p.read.xAxis, graph: p.read.kind === 'graph', how: 'AI' } : null;
+        if (!ax || !ax.graph) continue;
+        // (a title the vision model did not see is not reported missing: it misses some titles written vertically)
+        if (!ax.y) { if (p.chart) det.push(`${tag(f.n)} (${p.name}): no Y-axis title in the chart`); continue; }
+        const unit = UNIT_OF(ax.y);
+        const words = (ax.y.replace(/[([][^)\]]*[)\]]/g, ' ').toLowerCase().match(/[a-z][a-z-]+/g) || []).filter(CONTENT);
+        const inLegend = words.filter(w => cap.includes(w.slice(0, -1))), inText = words.filter(w => text.includes(w.slice(0, -1)));
+        const u = normUnit(unit);
+        const unitUsed = !u || u === '%' ? true : [cap, text].some(t => normUnit(t).includes(u));
+        const probs = [];
+        if (words.length && !inLegend.length && !inText.length) probs.push('its quantity is named neither in the legend nor in the text');
+        if (!unitUsed) probs.push(`the unit “${unit}” is used neither in the legend nor in the text`);
+        if (!unit && /\b(?:concentration|content|yield|dose|weight|time|temperature|volume|activity|level)\b/i.test(ax.y)) probs.push('no unit');
+        if (probs.length) det.push(`${tag(f.n)} Y axis “${ax.y}” (${ax.how}): ${probs.join('; ')}`);
+        else ok.push(`${tag(f.n)} Y axis “${ax.y}” (${ax.how})`);
+      }
+    }
+    if (det.length || ok.length) out.axes = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} Y-axis title(s) not matching the legends or the text${ai ? ' (read by AI; the editor confirms)' : ''}` : `All ${ok.length} Y-axis titles name a quantity and unit used in the legends and the text${ai ? ' (read by AI)' : ''}`, [...det, ...ok.slice(0, 10)], ai ? 'ai' : 'auto');
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ the analysis
@@ -1027,10 +1270,14 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
         if ((s.match(/\t/g) || []).length >= 3 || /\bequation\b/i.test(s) || (s.match(/\d\s*[A-Z]{0,2}\s*[+−–-]\s*\d+\.\d+/g) || []).length >= 3) continue;
         // each number belongs to the citation that follows it ("45.2 U/L (Table 1) ... 32.5% (Fig. 2)")
         let from = 0;
-        for (const c of s.matchAll(/\bTables?\s*(\d+)|\bFig(?:ure)?s?\.?\s*\d+/gi)) {
-          const seg = s.slice(from, c.index);
+        const cites = [...s.matchAll(/\bTables?\s*(\d+)|\bFig(?:ure)?s?\.?\s*\d+/gi)];
+        for (const [ci, c] of cites.entries()) {
+          let seg = s.slice(from, c.index);
           from = c.index + c[0].length;
           if (!c[1]) continue;
+          // "Table 2 shows that the yield was 4.52%", "As listed in Table 3, ...": the values after the sentence's last
+          // citation (G.P isofraxidin, 8 Dec 2026: 10 tables, "the Results text quotes no values from them")
+          if (!/\d\.\d|\d\s*%/.test(seg) && ci === cites.length - 1) seg = s.slice(from);
           const n = +c[1];
           const tt = tables.filter(t => t.number === n).map(t => t.rows.flat().join(' | ')).join(' | ');
           if (!tt) continue;
@@ -1053,7 +1300,9 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   // (and the Word file's paragraphs: captions in text boxes, or in the table cell under a figure)
   const caps = figureCaptions([...lines, ...(word?.paras || []).map(p => p.text)]);
   // the Word file's pictures matched to their captions, for the editor to review (with thumbnails)
-  const figs = await figuresOf(docx, caps).catch(() => []);
+  const figs = await figuresOf(docx, caps, { readable: true }).catch(() => []);
+  // the pictures read by the vision model (panel letters, axis titles, printed values) while the rules go on
+  const figReadP = readFigures(figs).catch(e => { console.warn(`[galley] figure reading failed: ${e.message.slice(0, 160)}`); for (const f of figs) for (const p of f.pics) delete p.full; return 0; });
   const capLines = new Set(caps.map(c => c.text));
   const textNoCaps = lines.filter(l => !capLines.has(l.trim())).join('\n');
   const subject = subjectAbbreviations(title, (body.match(/\b(?:key\s*words?|index terms)\s*[:.–-]\s*([^\n]+)/i) || [])[1] || '');
@@ -1113,6 +1362,13 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     }
   }
   items['fig-axes'] = ans(hasFigs ? null : 'na', hasFigs ? 'Axis labels are drawn inside the figures: the editor compares them with the legends and the text' : 'The manuscript has no figures', [], hasFigs ? 'manual' : 'auto');
+  await figReadP;
+  if (hasFigs && figs.length) {
+    const fc = figureChecks(figs, { results, caps, main, withoutTables });
+    if (fc.values) items['results-figures'] = fc.values;
+    if (fc.panels) items['fig-panels'] = fc.panels;
+    if (fc.axes) items['fig-axes'] = fc.axes;
+  }
   {
     // the caption's text after its label ("Fig. 24x ABTS⁺ ...": the panel letter "x" is not a magnification)
     const micro = caps.filter(c => /microscop|micrograph|histolog|histopatholog|\bH\s*&\s*E\b|\bstain(?:ed|ing)\b|immunohisto|immunofluoresc|confocal|\bTEM\b|\bSEM\b(?= (?:image|micrograph|analysis|of))|magnification|(?:^|\s)[×x]\s?\d{2,4}\b|\b\d{2,4}\s?[×x](?=[\s,.;)])/i.test(c.body));
@@ -1582,4 +1838,4 @@ async function toDocx(sheet) {
   return z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
-module.exports = { analyse, finish, applyEdits, toDocx, readDocx, SECTIONS, ITEMS };
+module.exports = { analyse, finish, applyEdits, toDocx, readDocx, SECTIONS, ITEMS, _readFigures: readFigures, _figureChecks: figureChecks, _readChart: readChart };

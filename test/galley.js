@@ -163,6 +163,53 @@ async function styledManuscript() {
   return Packer.toBuffer(doc);
 }
 
+/** Written as the isofraxidin G.P (8 Dec 2026): a native Word chart for Fig. 1, Results quoting values after "Table 1
+ * shows", a book chapter and a book in the references */
+async function chartManuscript() {
+  const doc = new Document({ sections: [{ children: [
+    p('Ultrasound-assisted enzymatic extraction of isofraxidin from Acanthopanax senticosus'),
+    p('Hua Li1, Wei Wang1'),
+    p('1College of Pharmacy, Harbin University of Commerce, Harbin, China'),
+    p('*Corresponding author: hua.li@hrbcu.edu.cn'),
+    p('Abstract'),
+    p('Background: Isofraxidin is a coumarin of Acanthopanax senticosus. Objectives: To optimise its extraction. Methods: Solvents and ultrasound were compared. Results: Ethanol gave the highest rate. Conclusion: The method is efficient.'),
+    p('Keywords: Extraction; Isofraxidin; Ultrasound'),
+    p('Introduction'),
+    p('Isofraxidin protects against atherosclerosis (Li et al., 2019). Ultrasound speeds extraction (Wang, 2020). This study aimed to optimise the extraction.'),
+    p('Results'),
+    p('The extraction rate with ethanol was 4.52% and with methanol 3.10% (Fig. 1). Water gave 2.95% (Fig. 1). Table 1 shows that the optimum rate was 5.83% at 60 °C and 5.21% at 50 °C.'),
+    p('[[CHART]]'),
+    p('Fig. 1: Effect of extraction solvents on the extraction rate of isofraxidin. Data are mean ± SD (n = 3).'),
+    p('Table 1: Extraction rate at each temperature'),
+    new Table({ rows: [
+      new TableRow({ children: ['Temperature (°C)', 'Extraction rate (%)'].map(cell) }),
+      new TableRow({ children: ['50', '5.21'].map(cell) }),
+      new TableRow({ children: ['60', '5.83'].map(cell) })
+    ] }),
+    p('Discussion'),
+    p('Ethanol dissolves coumarins best. A limitation is the single plant source; future studies should test other species.'),
+    p('References'),
+    p('Kumar A and Sharma B (2019). Ultrasound pretreatment of biomass. In: Pretreatment of Lignocellulosic Biomass for Bioenergy Production, pp. 45-60.'),
+    p('Li C, Zhao D and Sun E (2019). Isofraxidin and atherosclerosis. Phytomedicine, 59(1): 10-15.'),
+    p('Wang F (2020). Modeling and Simulation of Sono-Processes.')
+  ] }] });
+  const z = await JSZip.loadAsync(await Packer.toBuffer(doc));
+  const chart = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><c:chart><c:plotArea><c:barChart><c:barDir val="col"/><c:ser><c:idx val="0"/><c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>Extraction rate</c:v></c:pt></c:strCache></c:strRef></c:tx>
+    <c:errBars><c:errDir val="y"/><c:errBarType val="both"/><c:errValType val="cust"/><c:plus><c:numRef><c:numCache><c:pt idx="0"><c:v>0.12</c:v></c:pt><c:pt idx="1"><c:v>0.09</c:v></c:pt><c:pt idx="2"><c:v>0.05</c:v></c:pt></c:numCache></c:numRef></c:plus></c:errBars>
+    <c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Ethanol</c:v></c:pt><c:pt idx="1"><c:v>Methanol</c:v></c:pt><c:pt idx="2"><c:v>Water</c:v></c:pt></c:strCache></c:strRef></c:cat>
+    <c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>4.5213</c:v></c:pt><c:pt idx="1"><c:v>3.1</c:v></c:pt><c:pt idx="2"><c:v>1.95</c:v></c:pt></c:numCache></c:numRef></c:val></c:ser></c:barChart>
+    <c:catAx><c:axPos val="b"/><c:title><c:tx><c:rich><a:p><a:r><a:t>Solvent</a:t></a:r></a:p></c:rich></c:tx></c:title></c:catAx><c:valAx><c:axPos val="l"/><c:title><c:tx><c:rich><a:p><a:r><a:t>Extraction rate (%)</a:t></a:r></a:p></c:rich></c:tx></c:title></c:valAx></c:plotArea></c:chart></c:chartSpace>`;
+  z.file('word/charts/chart1.xml', chart);
+  let rels = await z.file('word/_rels/document.xml.rels').async('string');
+  z.file('word/_rels/document.xml.rels', rels.replace('</Relationships>', '<Relationship Id="rIdChart1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="charts/chart1.xml"/></Relationships>'));
+  let ct = await z.file('[Content_Types].xml').async('string');
+  z.file('[Content_Types].xml', ct.replace('</Types>', '<Override PartName="/word/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/></Types>'));
+  const drawing = '<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:extent cx="4572000" cy="2743200"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="rIdChart1"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+  const xml = await z.file('word/document.xml').async('string');
+  z.file('word/document.xml', xml.replace(/<w:r>(?:(?!<w:r>)[\s\S])*?\[\[CHART\]\][\s\S]*?<\/w:r>/, drawing));
+  return z.generateAsync({ type: 'nodebuffer' });
+}
+
 (async () => {
   const app = require('../server');
   const port = await app.start({ port: 0 });
@@ -298,6 +345,27 @@ async function styledManuscript() {
     assert.strictEqual(st.sheet.tables[0].rows.length, 3, 'every table row kept');
     await call('DELETE', `/api/galley/${st.id}`);
     ok('styled italics, pictures at their captions with thumbnails, short table titles and the study’s own genes');
+  }
+
+  // written as the isofraxidin G.P: a Word chart's values and axis title, table values after "Table 1 shows", books
+  {
+    const cf = new FormData();
+    cf.append('file', new Blob([await chartManuscript()]), 'isofraxidin.docx');
+    const ch = await (await call('POST', '/api/galley', null, cf)).json();
+    assert.ok(ch.success, `chart checklist: ${ch.message}`);
+    const C = k => ch.sheet.items[k];
+    const f1 = ch.sheet.figures.find(f => f.n === 1);
+    assert.ok(f1 && f1.pics.length === 1 && f1.pics[0].format === 'Word chart' && f1.pics[0].thumbData, `the Word chart is Fig. 1's picture, drawn: ${JSON.stringify(ch.sheet.figures.map(f => [f.n, f.pics.map(x => x.name)]))}`);
+    assert.deepStrictEqual(f1.pics[0].chart.series[0].vals, ['4.5213', '3.1', '1.95'], 'the chart’s values are read');
+    assert.strictEqual(f1.pics[0].chart.yTitle, 'Extraction rate (%)', 'its Y-axis title');
+    assert.strictEqual(C('results-figures').value, 'no', `2.95% is not the chart’s 1.95: ${C('results-figures').evidence}`);
+    assert.ok(C('results-figures').details.length === 1 && /2\.95%/.test(C('results-figures').details[0]) && /2 of 3|1 of 3/.test(C('results-figures').evidence), `only 2.95% named: ${JSON.stringify(C('results-figures'))}`);
+    assert.strictEqual(C('fig-axes').value, 'yes', `the Y-axis title matches the legend: ${JSON.stringify(C('fig-axes'))}`);
+    assert.strictEqual(C('results-tables').value, 'yes', `the values after “Table 1 shows” are compared: ${C('results-tables').evidence}`);
+    assert.ok(/All 2 /.test(C('results-tables').evidence), C('results-tables').evidence);
+    assert.ok(!C('journal-abbrev').details.some(d => /Pretreatment|Sono-Processes/.test(d)), `book titles are not journal names: ${JSON.stringify(C('journal-abbrev').details)}`);
+    await call('DELETE', `/api/galley/${ch.id}`);
+    ok('Word chart read as Fig. 1 (values, axis title), table values after their citation, book titles not abbreviated');
   }
 
   await call('DELETE', `/api/galley/${er.id}`);

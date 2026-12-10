@@ -359,7 +359,8 @@ async function chartManuscript() {
     assert.deepStrictEqual(f1.pics[0].chart.series[0].vals, ['4.5213', '3.1', '1.95'], 'the chart’s values are read');
     assert.strictEqual(f1.pics[0].chart.yTitle, 'Extraction rate (%)', 'its Y-axis title');
     assert.strictEqual(C('results-figures').value, 'no', `2.95% is not the chart’s 1.95: ${C('results-figures').evidence}`);
-    assert.ok(C('results-figures').details.length === 1 && /2\.95%/.test(C('results-figures').details[0]) && /2 of 3|1 of 3/.test(C('results-figures').evidence), `only 2.95% named: ${JSON.stringify(C('results-figures'))}`);
+    // the one value to correct, then the values that were found (so the answer shows what it rests on)
+    assert.ok(C('results-figures').details.filter(d => /not among/.test(d)).length === 1 && /2\.95%/.test(C('results-figures').details[0]) && C('results-figures').details.some(d => /4\.52%.*found in the chart/.test(d)) && /2 of 3|1 of 3/.test(C('results-figures').evidence), `only 2.95% named: ${JSON.stringify(C('results-figures'))}`);
     assert.strictEqual(C('fig-axes').value, 'yes', `the Y-axis title matches the legend: ${JSON.stringify(C('fig-axes'))}`);
     assert.strictEqual(C('results-tables').value, 'yes', `the values after “Table 1 shows” are compared: ${C('results-tables').evidence}`);
     assert.ok(/All 2 /.test(C('results-tables').evidence), C('results-tables').evidence);

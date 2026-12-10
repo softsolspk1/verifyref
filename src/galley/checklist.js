@@ -25,7 +25,7 @@ const SECTIONS = [
   ['abstract', 'Abstract', [
     ['abs-headings', 'Are required structural subheadings (Background, Objectives, Methods, Results, Conclusion) present?'],
     ['abs-words', 'Does the total Abstract word count comply strictly with the journal’s maximum character/word limit (e.g., ≤ 300 words)?'],
-    ['abs-numbers', 'Do the numerical data in the abstract results subsection match the main Results section?'],
+    ['abs-numbers', 'Do the data in the abstract results subsection match the main Results section?'],
     ['p-values', 'Is the symbol for p-values formatted strictly as lowercase, italicized "p" throughout the text, tables, and figure legends?'],
     ['abbreviations', 'Are all abbreviations spelled out in full upon their first appearance?']]],
   ['keywords', 'Keywords', [
@@ -153,8 +153,8 @@ function paraOf(xml, styles = null) {
     const pr = (r.match(/<w:rPr>[\s\S]*?<\/w:rPr>/) || [''])[0];
     const rStyle = (pr.match(/<w:rStyle\s+w:val="([^"]+)"/) || [])[1];
     const it = italicOf(pr) ?? (styles && rStyle ? styles.char[rStyle] : undefined) ?? fromPara;
-    for (const m of r.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\/>|<w:sym\b[^>]*?w:char="([0-9A-Fa-f]+)"[^>]*\/>/g)) {
-      const t = m[1] !== undefined ? decodeXml(m[1]) : m[2] ? symChar(m[2]) : ' ';
+    for (const m of r.matchAll(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\/>|<w:noBreakHyphen\/>|<w:sym\b[^>]*?w:char="([0-9A-Fa-f]+)"[^>]*\/>/g)) {
+      const t = m[1] !== undefined ? decodeXml(m[1]) : m[2] ? symChar(m[2]) : m[0] === '<w:noBreakHyphen/>' ? '-' : ' ';
       text += t;
       for (let k = 0; k < t.length; k++) ital.push(!!it);
     }
@@ -245,8 +245,21 @@ async function readDocx(buffer, filename = '') {
     const re = /<w:tbl>[\s\S]*?<\/w:tbl>|<w:p[ >][\s\S]*?<\/w:p>/g;
     for (const m of body.matchAll(re)) {
       if (m[0].startsWith('<w:tbl>')) {
-        const rows = (m[0].match(/<w:tr[ >][\s\S]*?<\/w:tr>/g) || []).map(tr => (tr.match(/<w:tc>[\s\S]*?<\/w:tc>/g) || []).map(tc => (tc.match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []).map(p => paraOf(p, styles).text).join(' ').trim()));
-        tables.push({ rows, at: paras.length });
+        // a merged cell (w:gridSpan) keeps the columns under it: its text, then empty cells it covers (spans: its width),
+        // so a header "No | Factor" over five columns stands over them (10 Dec 2026: headers shifted left)
+        const spans = [];
+        const rows = (m[0].match(/<w:tr[ >][\s\S]*?<\/w:tr>/g) || []).map(tr => {
+          const row = [], span = [];
+          for (const tc of tr.match(/<w:tc>[\s\S]*?<\/w:tc>/g) || []) {
+            const n = Math.min(20, Math.max(1, +((tc.match(/<w:gridSpan\s+w:val="(\d+)"/) || [])[1] || 1)));
+            row.push((tc.match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []).map(p => paraOf(p, styles).text).join(' ').trim());
+            span.push(n);
+            for (let k = 1; k < n; k++) { row.push(''); span.push(0); }
+          }
+          spans.push(span);
+          return row;
+        });
+        tables.push({ rows, spans: spans.some(s => s.some(n => n !== 1)) ? spans : null, at: paras.length });
         // the cells' paragraphs count for the formatting checks too (p-values and "et al." in tables); a figure placed in
         // a table cell is a picture there
         for (const p of m[0].match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []) { picsOf(p, paras.length); const q = paraOf(p, styles); if (q.text.trim()) paras.push({ ...q, table: tables.length }); }
@@ -559,6 +572,13 @@ const AIM_RE = new RegExp(String.raw`[^.]*\b(?:aim(?:ed|s)?\b|objectives? (?:of|
 const LIM_RE = /[^.\n]*\b(?:limitations?|limited by|shortcomings?|drawbacks?|a weakness|caveats?|small sample size|sample size was (?:small|limited)|should be interpreted with caution|cannot (?:be )?(?:fully )?(?:rule[sd]? out|exclude[sd]?|discriminate|determine[sd]?|establish(?:ed)?|generali[sz]ed?)|was not (?:assessed|measured|evaluated|possible)|were not (?:assessed|measured|evaluated|available)|lacks? (?:of )?(?:a |an )?(?:control|clinical|validation|long-term|in vivo|follow-up|data|replication|randomi[sz]ation|blinding))\b[^.\n]*(?:\.|$)/im;
 const FUT_RE = /[^.\n]*\b(?:future (?:studies|research|work|investigations?|trials?|directions?|perspectives?|experiments?)|in the future|for further (?:studies|research|work)|further (?:studies|research|investigations?|work|trials?|experiments?|validation|evaluation)|warrants? (?:further|future)|(?:should|could|will|need to|needs to|must) be (?:explored|investigated|studied|examined|evaluated|validated|confirmed|tested|conducted|addressed)|remains? to be (?:determined|explored|investigated|elucidated))\b[^.\n]*(?:\.|$)/im;
 
+/** A sentence the AI quoted, when it really stands in the text (its letters, ignoring spacing and punctuation), else '' */
+function quoted(q, text) {
+  const k = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const qk = k(q);
+  return qk.length >= 25 && k(text).includes(qk.slice(0, Math.min(qk.length, 80))) ? clip(q, 400) : '';
+}
+
 // ------------------------------------------------------------------ the AI reading (three judgement questions)
 
 async function aiJudge({ title, abstract, intro, discussion }) {
@@ -571,9 +591,10 @@ async function aiJudge({ title, abstract, intro, discussion }) {
     properties: {
       titleMatchesAbstract: { type: 'boolean' }, titleReason: { type: 'string' },
       gapStated: { type: 'boolean' }, objectiveStated: { type: 'boolean' }, introReason: { type: 'string' },
-      limitationsStated: { type: 'boolean' }, futureDirectionsStated: { type: 'boolean' }, limitationsAtEnd: { type: 'boolean' }, discussionReason: { type: 'string' }
+      limitationsStated: { type: 'boolean' }, futureDirectionsStated: { type: 'boolean' }, limitationsAtEnd: { type: 'boolean' }, discussionReason: { type: 'string' },
+      gapSentence: { type: 'string' }, aimSentence: { type: 'string' }, limitationSentence: { type: 'string' }, futureSentence: { type: 'string' }
     },
-    required: ['titleMatchesAbstract', 'titleReason', 'gapStated', 'objectiveStated', 'introReason', 'limitationsStated', 'futureDirectionsStated', 'limitationsAtEnd', 'discussionReason'],
+    required: ['titleMatchesAbstract', 'titleReason', 'gapStated', 'objectiveStated', 'introReason', 'limitationsStated', 'futureDirectionsStated', 'limitationsAtEnd', 'discussionReason', 'gapSentence', 'aimSentence', 'limitationSentence', 'futureSentence'],
     additionalProperties: false
   };
   const system = `You check an accepted manuscript of a pharmaceutical sciences journal before typesetting. Answer from the text only.
@@ -581,6 +602,7 @@ titleMatchesAbstract: the title names the same subject, design and main finding/
 gapStated: the Introduction says what is not yet known (a knowledge gap). objectiveStated: it states the study's aim or objectives.
 limitationsStated / futureDirectionsStated: the Discussion (or the text after it) states the study's limitations / future research directions;
 limitationsAtEnd: they come at the end of the Discussion. Each reason is one short sentence quoting or naming what decided it.
+gapSentence / aimSentence / limitationSentence / futureSentence: the sentence of the text that states the knowledge gap / the aim / a limitation / a future direction, copied word for word; "" when the text has none.
 Answer with JSON only, following this schema: ${JSON.stringify(schema)}`;
   const user = `Title: ${title}\n\nAbstract: ${clip(abstract, 3000)}\n\nIntroduction: ${clip(intro, 6000)}\n\nEnd of the Discussion: ${String(discussion || '').slice(-4000)}`;
   try {
@@ -725,8 +747,11 @@ async function figuresOf(word, caps, { readable = false } = {}) {
   if (!word?.pics?.length || !word.media) return [];
   let sharp = null;
   try { sharp = require('sharp'); } catch (e) { /* no thumbnails */ }
+  // a caption matched by its letters and digits: the Word paragraph has non-breaking spaces and hyphens where the text
+  // has plain ones (G.P manuscript, 10 Dec 2026: every picture listed "near no figure caption")
+  const capKey = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
   const capAt = [];
-  word.paras.forEach((p, i) => { const t = p.text.trim(); const c = t && caps.find(x => x.text === t); if (c && !capAt.some(x => x.n === c.n)) capAt.push({ at: i, n: c.n, caption: c.text }); });
+  word.paras.forEach((p, i) => { const t = capKey(p.text); const c = t && caps.find(x => capKey(x.text) === t); if (c && !capAt.some(x => x.n === c.n)) capAt.push({ at: i, n: c.n, caption: c.text }); });
   const out = new Map(caps.map(c => [c.n, { n: c.n, to: c.to, caption: clip(c.text, 400), pics: [] }]));
   const loose = { n: null, caption: '', pics: [] };
   const seen = new Set(), kept = [];
@@ -779,7 +804,12 @@ function chartSvg(c) {
   const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   const ser = c.series.map(s => ({ ...s, v: s.vals.map(Number) }));
   const all = ser.flatMap(s => s.v.map((v, i) => v + (Number(s.errs[i] ?? s.errs[0]) || 0))).filter(Number.isFinite);
-  const lo = Math.min(0, ...ser.flatMap(s => s.v).filter(Number.isFinite)), hi = Math.max(...all, lo + 1);
+  // columns and bars stand on zero; lines and points use the data's own range (0.029-0.033 was drawn as a flat line)
+  const fin = ser.flatMap(s => s.v).filter(Number.isFinite);
+  const bars = /column|bar|chartex/.test(c.kind);
+  const dmin = fin.length ? Math.min(...fin) : 0, dmax = all.length ? Math.max(...all) : 1;
+  const pad = (dmax - dmin) * 0.1 || Math.abs(dmax) * 0.1 || 1;
+  const lo = bars ? Math.min(0, dmin) : dmin - pad, hi = bars ? Math.max(dmax, lo + 1) : dmax + pad;
   const y = v => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
   const COL = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#4b5563'];
   const cats = (ser.find(s => s.cats.length)?.cats || ser[0].v.map((x, i) => String(i + 1)));
@@ -848,6 +878,42 @@ async function readFigures(figs) {
   return todo.filter(x => x.p.read).length;
 }
 
+/** The sentences of a text: split at sentence ends and paragraph ends, without the figure and table captions (a paragraph
+ * without a full stop was read as one "sentence" with the captions after it, 10 Dec 2026) */
+const sentencesOf = text => String(text || '').split(/(?<=[.!?])\s+(?=[A-Z(])|\n+/).map(s => s.trim())
+  .filter(s => s && !/^(?:fig(?:ure)?s?\.?|table)\s*S?\d+[A-Za-z]{0,2}(?:\s*[-–]\s*\d+[A-Za-z]{0,2})?\s*[.:]/i.test(s));
+
+/**
+ * What the Results text says about each figure or table: per number, the sentences citing it and the values quoted with
+ * it (a number belongs to the citation after it; a sentence's only citation at its start takes the values after it).
+ * p-values, test statistics and the usual significance levels are not values. -> Map(n -> { sentences, values: [{ x, s }] })
+ */
+function quotesOf(text, kind) {
+  const out = new Map();
+  const at = n => { if (!out.has(n)) out.set(n, { sentences: [], values: [] }); return out.get(n); };
+  for (const s of sentencesOf(text)) {
+    if ((s.match(/\t/g) || []).length >= 3 || /\bequation\b/i.test(s) || (s.match(/\d\s*[A-Z]{0,2}\s*[+−–-]\s*\d+\.\d+/g) || []).length >= 3) continue;
+    const cites = [...s.matchAll(/\bTables?\s*(\d+)|\bFig(?:ure)?s?\.?\s*(\d+)/gi)];
+    let from = 0;
+    cites.forEach((c, ci) => {
+      let seg = s.slice(from, c.index);
+      from = c.index + c[0].length;
+      const n = kind === 'table' ? c[1] : c[2];
+      if (!n) return;
+      if (!/\d\.\d|\d\s*%/.test(seg) && ci === cites.length - 1) seg = s.slice(from);
+      const q = at(+n);
+      if (!q.sentences.includes(s)) q.sentences.push(s);
+      for (const v of seg.matchAll(/(?<![\w.])\d+\.\d+(?:\s*%)?|(?<![\w.])\d+\s*%/g)) {
+        if (/(?:\bp|\bP|[χtFrZ]²?|df|R²?|r)\s*[=<>≤≥]\s*$/.test(seg.slice(Math.max(0, v.index - 6), v.index))) continue;
+        const x = v[0].replace(/\s+/g, '');
+        if (/^0\.0[15]$|^0\.001$/.test(x) || q.values.some(y => y.x === x)) continue;
+        q.values.push({ x, s });
+      }
+    });
+  }
+  return out;
+}
+
 const UNIT_OF = s => (String(s || '').match(/[([]\s*([^()[\]]{1,30}?)\s*[)\]]\s*$/) || String(s || '').match(/,\s*([^,]{1,20})$/) || [])[1] || '';
 const normUnit = u => String(u || '').toLowerCase().replace(/\s+/g, '').replace(/μ|µ/g, 'u').replace(/[·⋅]/g, '.').replace(/litre|liter/g, 'l');
 const CONTENT = w => w.length >= 4 && !/^(?:with|from|that|this|than|were|each|after|time|value|values|level|levels|rate|unit|units|total|mean|data)$/.test(w);
@@ -875,9 +941,9 @@ function figureChecks(figs, { results, caps, main, withoutTables }) {
       if (nums.length) for (let k = f.n; k <= (f.to || f.n); k++) known.set(k, { nums, chart: f.pics.some(p => p.chart) });
     }
     const R1 = withoutTables(results || main);
-    const bad = [], seen = new Set();
+    const bad = [], good = [], seen = new Set();
     let checked = 0;
-    for (const s of R1.split(/(?<=[.!?])\s+(?=[A-Z(])/)) {
+    for (const s of sentencesOf(R1)) {
       let from = 0;
       const cites = [...s.matchAll(/\bFig(?:ure)?s?\.?\s*(\d+)|\bTables?\s*\d+/gi)];
       cites.forEach((c, ci) => {
@@ -890,16 +956,20 @@ function figureChecks(figs, { results, caps, main, withoutTables }) {
         if (!/\d/.test(seg) && ci === cites.length - 1) seg = s.slice(from);
         const xs = uniq([...seg.matchAll(/(?<![\w.])\d+\.\d+(?:\s*%)?|(?<![\w.])\d+\s*%/g)].filter(v => !/(?:\bp|\bP|[χtFrZ]²?|df|R²?|r)\s*[=<>≤≥]\s*$/.test(seg.slice(Math.max(0, v.index - 6), v.index))).map(v => v[0].replace(/\s+/g, '')))
           .filter(x => !/^0\.0[15]$|^0\.001$/.test(x));
-        const miss = xs.filter(x => !hasNumber(x, k.nums));
+        // a percentage drawn as a fraction ("82.4%" in the text, 0.824 in the chart's data, "55%" on a 0.55 axis)
+        const asFraction = x => /%$/.test(x) && hasNumber(String(+(parseFloat(x) / 100).toFixed(6)), k.nums);
+        const miss = xs.filter(x => !hasNumber(x, k.nums) && !asFraction(x));
         // a sentence whose values are none of the figure's cites it for context; a picture shows only some of its values
         if (!xs.length || (xs.length >= 2 && miss.length === xs.length)) return;
         checked += k.chart ? xs.length : xs.length - miss.length;
         seen.add(n);
         if (k.chart) for (const x of miss) bad.push(`${x} (${tag(n)}): not among the chart’s values – “${clip(s, 150)}”`);
+        const hit = xs.filter(x => !miss.includes(x));
+        if (hit.length) good.push(`${tag(n)}: ${hit.join(', ')} found in the ${k.chart ? 'chart’s data' : 'values printed in the figure'}`);
       });
     }
     const noVals = numbered.filter(f => ![...Array((f.to || f.n) - f.n + 1)].some((x, i) => known.has(f.n + i))).map(f => f.n);
-    if (checked) out.values = ans(bad.length ? 'no' : 'yes', `${bad.length ? `${bad.length} of ${checked}` : `All ${checked}`} value(s) the Results quote from ${[...seen].map(tag).join(', ')} ${bad.length ? 'are not in the figure’s data' : 'match the figure’s data'}${noVals.length ? `; ${noVals.map(tag).join(', ')} print no values: the editor compares them` : ''}`, bad, charts.length && !ai ? 'auto' : 'ai');
+    if (checked) out.values = ans(bad.length ? 'no' : 'yes', `${bad.length ? `${bad.length} of ${checked}` : `All ${checked}`} value(s) the Results quote from ${[...seen].map(tag).join(', ')} ${bad.length ? 'are not in the figure’s data' : 'match the figure’s data'}${noVals.length ? `; ${noVals.map(tag).join(', ')} print no values: the editor compares them` : ''}`, [...bad, ...good], charts.length && !ai ? 'auto' : 'ai');
     else if (known.size) out.values = ans(null, `Values read from ${[...known.keys()].map(tag).join(', ')}${charts.length ? ' (Word chart data)' : ''}; the Results text quotes none of them${noVals.length ? `; ${noVals.map(tag).join(', ')} print no values` : ''} – the editor compares the text with the figures`, [], 'manual');
   }
   // ---- panel letters: bold and in the top-left corner of each panel
@@ -1075,7 +1145,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const have = numbersIn(where);
     const missing = nums.filter(x => !hasNumber(x, have));
     const part = structured ? 'the abstract’s Results' : 'the abstract';
-    items['abs-numbers'] = !absRes.trim() ? ans('na', 'No abstract to compare') : !nums.length ? ans('na', `No numerical data in ${part}`) :
+    items['abs-numbers'] = !absRes.trim() ? ans('na', 'No abstract to compare') : !nums.length ? ans('na', `No data in ${part}`) :
       ans(missing.length ? 'no' : 'yes', missing.length ? `${missing.length} of ${nums.length} numbers in ${part} are not in the Results section or its tables` : `All ${nums.length} numbers of ${part} are in the Results section or its tables`,
         missing.map(x => `Not found in the Results: ${x} – “${around(absRes, absRes.indexOf(x), x.length, 120)}”`));
   }
@@ -1126,11 +1196,18 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
 
   // ---- Introduction (the editor confirms)
   {
-    const gap = intro.match(GAP_RE);
-    const aim = intro.match(AIM_RE);
-    if (ai) items['intro-gap'] = ans(ai.gapStated && ai.objectiveStated ? 'yes' : 'no', `${ai.introReason} (read by AI; the editor confirms)`, [gap ? `Gap: “${clip(gap[0], 200)}”` : 'No sentence stating a knowledge gap was found', aim ? `Aim: “${clip(aim[0], 200)}”` : 'No sentence stating the aim was found'], 'ai');
+    // the sentence the rules found, else the one the AI quoted (only when it is really in the text): a Yes always shows
+    // the gap and the aim it rests on (10 Dec 2026: "Yes" with "No sentence stating a knowledge gap was found")
+    const gap = intro.match(GAP_RE)?.[0] || quoted(ai?.gapSentence, intro);
+    const aim = intro.match(AIM_RE)?.[0] || quoted(ai?.aimSentence, intro);
+    if (ai) {
+      const yes = ai.gapStated && ai.objectiveStated;
+      // the AI said Yes but no gap or aim sentence could be shown: the editor decides
+      const shown = !yes || (gap && aim);
+      items['intro-gap'] = ans(yes ? (shown ? 'yes' : null) : 'no', `${ai.introReason} (read by AI; the editor confirms)${shown ? '' : ` – the ${!gap ? 'knowledge gap' : 'aim'} could not be pointed to in the text`}`, [gap ? `Gap: “${clip(gap, 200)}”` : 'No sentence stating a knowledge gap was found', aim ? `Aim: “${clip(aim, 200)}”` : 'No sentence stating the aim was found'], 'ai');
+    }
     else items['intro-gap'] = ans(!intro ? 'no' : gap && aim ? 'yes' : 'no', !intro ? 'No Introduction heading was found' : `${gap ? 'A knowledge gap' : 'No knowledge gap'} and ${aim ? 'an aim' : 'no aim'} found in the Introduction (the editor confirms)`,
-      [gap ? `Gap: “${clip(gap[0], 200)}”` : 'No sentence stating a knowledge gap', aim ? `Aim: “${clip(aim[0], 200)}”` : 'No sentence stating the aim'], 'manual');
+      [gap ? `Gap: “${clip(gap, 200)}”` : 'No sentence stating a knowledge gap', aim ? `Aim: “${clip(aim, 200)}”` : 'No sentence stating the aim'], 'manual');
   }
 
   // ---- Materials and Methods
@@ -1264,7 +1341,8 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       const R1 = withoutTables(results || main);
       const bad = [];
       let checked = 0;
-      const sentences = R1.split(/(?<=[.!?])\s+(?=[A-Z(])/);
+      const context = new Set(); // sentences citing a table for context: their values are none of the table's
+      const sentences = sentencesOf(R1);
       for (const s of sentences) {
         // a table row, or an equation citing the table ("Y = 3.8868 + 0.0255A − 0.0538B ...")
         if ((s.match(/\t/g) || []).length >= 3 || /\bequation\b/i.test(s) || (s.match(/\d\s*[A-Z]{0,2}\s*[+−–-]\s*\d+\.\d+/g) || []).length >= 3) continue;
@@ -1286,13 +1364,30 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
           const xs = uniq([...seg.matchAll(/(?<![\w.])\d+\.\d+(?:\s*%)?|(?<![\w.])\d+\s*%/g)].filter(v => !/(?:\bp|\bP|[χtFrZ]²?|df)\s*[=<>≤≥]\s*$/.test(seg.slice(Math.max(0, v.index - 6), v.index))).map(v => v[0].replace(/\s+/g, '')))
             .filter(x => !/^0\.0[15]$|^0\.001$/.test(x));
           const miss = xs.filter(x => !hasNumber(x, have));
-          if (xs.length >= 3 && miss.length >= xs.length * 0.7) continue;
+          if (xs.length >= 3 && miss.length >= xs.length * 0.7) { context.add(s); continue; }
           checked += xs.length;
           for (const x of miss) bad.push(`${x} (Table ${n}): “${clip(s, 160)}”`);
         }
       }
-      items['results-tables'] = !checked ? ans(null, `${tables.length} table(s); the Results text quotes no values from them to compare (the editor checks)`, [], 'manual')
-        : ans(bad.length ? 'no' : 'yes', bad.length ? `${bad.length} of ${checked} values quoted from the tables are not in the table cited` : `All ${checked} values quoted from the tables match the table cited`, bad);
+      // the analysis behind the answer: each table, how the Results cite it and what they quote from it
+      const Q = quotesOf(R1, 'table');
+      const numbered = uniq(tables.filter(t => t.number != null).map(t => t.number)).sort((a, b) => a - b);
+      const perTable = numbered.map(n => {
+        const q = Q.get(n);
+        if (!q) return `Table ${n}: not cited in the Results text`;
+        const have = numbersIn(tables.filter(t => t.number === n).map(t => t.rows.flat().join(' | ')).join(' | '));
+        const own = q.values.filter(v => !context.has(v.s));
+        const vals = own.map(v => `${v.x} ${hasNumber(v.x, have) ? '(in the table)' : '(NOT in the table)'}`);
+        const ctx = q.values.length - own.length;
+        return `Table ${n}: cited ${q.sentences.length}× – ${vals.length ? `values quoted: ${vals.join(', ')}` : `no values quoted from it (“${clip(q.sentences[0], 110)}”)`}${ctx ? `; ${ctx} value(s) in sentences that cite it only for context` : ''}`;
+      });
+      // values of the Results text, cited or not, that stand in a table (the text repeating the tables' results)
+      const allTable = numbersIn(tables.map(t => t.rows.flat().join(' | ')).join(' | '));
+      const loose = uniq((R1.match(/(?<![\w.])\d+\.\d+(?:\s*%)?/g) || []).map(x => x.replace(/\s+/g, '')).filter(x => !/^0\.0[15]$|^0\.001$/.test(x)));
+      const inTables = loose.filter(x => hasNumber(x, allTable));
+      items['results-tables'] = checked ? ans(bad.length ? 'no' : 'yes', bad.length ? `${bad.length} of ${checked} values quoted from the tables are not in the table cited` : `All ${checked} values quoted from the tables match the table cited`, [...bad, ...perTable])
+        : inTables.length ? ans('yes', `The Results text quotes no values next to its table citations; ${inTables.length} of its values are found in the tables (${listOf(inTables, 6)}) and none contradicts them`, perTable)
+          : ans('na', `The Results text cites ${Q.size ? [...Q.keys()].sort((a, b) => a - b).map(n => `Table ${n}`).join(', ') : 'no table'} but quotes no values from the ${tables.length} table(s): there is nothing in the text to mismatch`, perTable);
     }
   }
 
@@ -1368,6 +1463,32 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     if (fc.values) items['results-figures'] = fc.values;
     if (fc.panels) items['fig-panels'] = fc.panels;
     if (fc.axes) items['fig-axes'] = fc.axes;
+  }
+  // the values the Results quote with each figure, when the figures' own values could not be compared: each value
+  // looked for in the tables and the figure's legend; only those shown in the figure alone are left to the editor
+  if (hasFigs && items['results-figures'].how === 'manual') {
+    const Q = quotesOf(withoutTables(results || main), 'fig');
+    const capOf = n => caps.find(c => n >= c.n && n <= c.to)?.body || '';
+    const inTables = numbersIn(tables.map(t => t.rows.flat().join(' | ')).join(' | '));
+    const det = [], only = [];
+    let quoted = 0;
+    for (const n of [...Q.keys()].sort((a, b) => a - b)) {
+      const q = Q.get(n);
+      if (!q.values.length) { det.push(`Fig. ${n}: cited ${q.sentences.length}× without values (“${clip(q.sentences[0], 110)}”)`); continue; }
+      const inCap = numbersIn(capOf(n));
+      const vals = q.values.map(v => {
+        quoted++;
+        if (hasNumber(v.x, inCap)) return `${v.x} (in its legend)`;
+        if (hasNumber(v.x, inTables)) return `${v.x} (in a table too)`;
+        only.push(`${v.x} (Fig. ${n}): “${clip(v.s, 150)}”`);
+        return `${v.x} (shown in the figure only)`;
+      });
+      det.push(`Fig. ${n}: values quoted: ${vals.join(', ')}`);
+    }
+    const figsNamed = [...Q.keys()].sort((a, b) => a - b).map(n => `Fig. ${n}`);
+    items['results-figures'] = !quoted ? ans('na', `The Results text ${figsNamed.length ? `cites ${listOf(figsNamed, 10)}` : 'cites no figure'} but quotes no values from the figures: there is nothing in the text to mismatch`, det)
+      : !only.length ? ans('yes', `All ${quoted} value(s) the Results quote with the figures agree with the figure legends or the tables`, det)
+        : ans(null, `${only.length} of ${quoted} value(s) the Results quote with the figures are shown only in the figures (the pictures could not be read for numbers): compare these ${only.length} with the figures`, [...only, ...det], 'manual');
   }
   {
     // the caption's text after its label ("Fig. 24x ABTS⁺ ...": the panel letter "x" is not a magnification)
@@ -1511,7 +1632,12 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const limAt = lim ? D.indexOf(lim[0]) : -1;
     const limEnd = limAt + (lim ? lim[0].length : 0);
     const end = lim ? limAt >= disc.length || limEnd >= disc.length * 0.6 || disc.slice(limEnd).split(/(?<=[.!?])\s+/).filter(x => x.trim().length > 20).length <= 3 : false;
-    if (ai) items.limitations = ans(ai.limitationsStated && ai.futureDirectionsStated && ai.limitationsAtEnd ? 'yes' : 'no', `${ai.discussionReason} (read by AI)`, [lim ? `Limitation: “${clip(lim[0], 200)}”` : 'No limitation stated', fut ? `Future: “${clip(fut[0], 200)}”` : 'No future direction stated'], 'ai');
+    if (ai) {
+      const limQ = lim?.[0] || quoted(ai.limitationSentence, D), futQ = fut?.[0] || quoted(ai.futureSentence, D);
+      const yes = ai.limitationsStated && ai.futureDirectionsStated && ai.limitationsAtEnd;
+      const shown = !yes || (limQ && futQ);
+      items.limitations = ans(yes ? (shown ? 'yes' : null) : 'no', `${ai.discussionReason} (read by AI)${shown ? '' : ` – the ${!limQ ? 'limitation' : 'future direction'} could not be pointed to in the text: the editor confirms`}`, [limQ ? `Limitation: “${clip(limQ, 200)}”` : 'No limitation stated', futQ ? `Future: “${clip(futQ, 200)}”` : 'No future direction stated'], 'ai');
+    }
     else items.limitations = ans(!D ? 'no' : lim && fut && end ? 'yes' : 'no', !D ? 'No Discussion heading was found' : `${lim ? (end ? 'Limitations at the end of the Discussion' : 'Limitations stated, but not at the end of the Discussion') : 'No limitations stated'}; ${fut ? 'future directions stated' : 'no future directions'}`,
       [lim && `“${clip(lim[0], 200)}”`, fut && `“${clip(fut[0], 200)}”`].filter(Boolean));
   }
@@ -1567,17 +1693,28 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const r = screening || null;
     const pl = r?.plagiarism && !r.plagiarism.error && !r.plagiarism.pending ? r.plagiarism.summary : null;
     const num = v => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
-    const aiPct = num(scores.ai) ?? (num(r?.papermill?.details?.aiWriting?.score) ?? null);
+    // the AI score: typed by the editor, else the report's AI-text detector, its Module 4 indicator or the one next to
+    // the similarity, else the same indicator worked out here from the manuscript's text (local, free): the point never
+    // shows the similarity without an AI score (10 Dec 2026)
+    const reportAi = num(r?.plagiarism?.external?.aiText) ?? num(r?.papermill?.details?.aiWriting?.score) ?? num(r?.plagiarism?.aiWriting?.score);
+    let ownAi = null;
+    if (num(scores.ai) == null && reportAi == null) { try { ownAi = num(require('../integrity/aiWriting').analyzeAiWriting(body)?.details?.score); } catch (e) { ownAi = null; } }
+    const aiPct = num(scores.ai) ?? reportAi ?? ownAi;
+    const aiFrom = num(scores.ai) != null ? 'entered by the editor' : reportAi != null ? (num(r?.plagiarism?.external?.aiText) != null ? 'AI-text detector of the Full Screening Report' : 'AI-writing indicator of the Full Screening Report') : ownAi != null ? 'AI-writing indicator worked out from this manuscript' : '';
     const si = num(scores.si) ?? num(pl?.similarity);
     const single = num(scores.single) ?? num(pl?.largestSource);
     const parts = [], bad = [];
-    if (aiPct != null) { parts.push(`AI ${aiPct}%`); if (aiPct > 30) bad.push(`AI ${aiPct}% (no more than 30%)`); }
-    if (si != null) { parts.push(`overall similarity ${si}%`); if (si > 19) bad.push(`Overall similarity ${si}% (no more than 19%)`); }
-    if (single != null) { parts.push(`largest single source ${single}%`); if (single > 5) bad.push(`Largest single source ${single}% (no more than 5%)`); }
-    const source = num(scores.ai) != null || num(scores.si) != null || num(scores.single) != null ? 'entered by the editor' : r ? 'from the Full Screening Report' : '';
+    if (aiPct != null) { parts.push(`AI ${aiPct}% (${aiFrom})`); if (aiPct > 30) bad.push(`AI ${aiPct}% (no more than 30%)`); }
+    const from = k => (num(scores[k]) != null ? 'entered by the editor' : 'Full Screening Report');
+    if (si != null) { parts.push(`overall similarity ${si}% (${from('si')})`); if (si > 19) bad.push(`Overall similarity ${si}% (no more than 19%)`); }
+    if (single != null) { parts.push(`largest single source ${single}% (${from('single')})`); if (single > 5) bad.push(`Largest single source ${single}% (no more than 5%)`); }
     const missing = [aiPct == null && 'AI', si == null && 'overall similarity', single == null && 'individual similarity'].filter(Boolean);
+    // each score against its threshold, so a Yes shows what it rests on
+    const each = [aiPct != null && `AI score: ${aiPct}% – limit 30% – ${aiPct > 30 ? 'above' : 'within'} (${aiFrom})`, si != null && `Overall similarity (SI): ${si}% – limit 19% – ${si > 19 ? 'above' : 'within'} (${from('si')})`,
+      single != null && `Largest individual source: ${single}% – limit 5% – ${single > 5 ? 'above' : 'within'} (${from('single')})`, ...missing.map(m => `${m}: not available – pick the Full Screening Report or type it`)].filter(Boolean);
+    const aiNote = aiPct != null && num(scores.ai) == null && num(r?.plagiarism?.external?.aiText) == null ? ['AI: the portal’s AI-writing indicator (vocabulary and sentence patterns), not a detector score – type the detector’s % if the journal used one'] : [];
     items.screening = !parts.length ? ans(null, 'No screening scores: pick the manuscript’s Full Screening Report or type the AI and similarity percentages', [], 'manual')
-      : ans(bad.length ? 'no' : missing.length ? null : 'yes', `${parts.join(', ')} (${source})${missing.length ? `; not available: ${missing.join(', ')}` : ''}`, [...bad, ...(aiPct != null && num(scores.ai) == null ? ['AI: the portal’s AI-writing indicator (vocabulary and sentence patterns), not a detector score – type the detector’s % if the journal used one'] : [])], missing.length && !bad.length ? 'manual' : 'auto');
+      : ans(bad.length ? 'no' : missing.length ? null : 'yes', `${parts.join(', ')}${missing.length ? `; not available: ${missing.join(', ')}` : ''}`, [...bad, ...each, ...aiNote], missing.length && !bad.length ? 'manual' : 'auto');
   }
   {
     const list = String(paperList || '').trim();
@@ -1729,7 +1866,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     title, filename, articleType: type, items, comments: '',
     // the tables read from the file, for the editor to review (a few rows of each)
     figures: figs,
-    tables: tables.slice(0, 30).map(t => ({ number: t.number, supplementary: t.supplementary, caption: clip(t.caption, 300), footnote: clip(t.footnote, 500), size: [t.rows.length, Math.max(0, ...t.rows.map(r => r.length))], rows: t.rows.slice(0, 80).map(r => r.slice(0, 12).map(c => clip(c, 80))) })),
+    tables: tables.slice(0, 30).map(t => ({ number: t.number, supplementary: t.supplementary, caption: clip(t.caption, 300), footnote: clip(t.footnote, 500), size: [t.rows.length, Math.max(0, ...t.rows.map(r => r.length))], rows: t.rows.slice(0, 80).map(r => r.slice(0, 12).map(c => clip(c, 80))), ...(t.spans ? { spans: t.spans.slice(0, 80).map(r => r.slice(0, 12)) } : {}) })),
     sources: { docx: !!docx, doc: !docx && !!word, tables: tables.length, figureFiles: figures.length, checklists: checklists.map(c => c.name), screeningId: screening?.id || null, ai: ai?.model || null },
     checkedAt: new Date().toISOString()
   };

@@ -88,13 +88,37 @@ export async function renderGalley(view, id) {
   const choice = (key, a) => `<span class="rs-choice">${['yes', 'no', 'na'].map(o => `<label class="rs-opt ${a?.value === o ? 'on' : ''}"><input type="radio" name="g-${key}" value="${o}" ${a?.value === o ? 'checked' : ''}> ${VAL[o][0]}</label>`).join('')}${a && a.value !== a.auto ? ' <span class="badge b-info" title="Changed by the editor">edited</span>' : ''}${a?.value == null ? ' <span class="badge b-warn">to check</span>' : ''}</span>`;
   const tag = a => (a?.how === 'ai' ? ' <span class="badge b-info" title="Read by an AI model; the editor confirms">AI</span>' : a?.how === 'manual' ? ' <span class="badge b-neutral" title="Needs the editor’s eye">editor</span>' : '');
 
+  // the findings of the checklist's points about one figure or table, shown above it in the review: the detail lines
+  // naming it ("Table 3: statistical test", "Fig. 2: missing ...", "4.5 (Table 1): ...")
+  const POINTS = { table: ['table-order', 'table-captions', 'table-footnotes', 'decimals', 'results-tables'], fig: ['fig-order', 'fig-captions', 'fig-panels', 'fig-axes', 'fig-scale', 'results-figures'] };
+  const findingsFor = (s, kind, from, to = from) => {
+    const label = kind === 'table' ? 'Table' : 'Fig\\.';
+    const re = new RegExp(`(?:^|\\()${label}\\s*(\\d+)(?:\\s*[–-]\\s*(\\d+))?\\b`);
+    const out = [];
+    for (const k of POINTS[kind]) {
+      const a = s.items[k];
+      if (!a || a.value === 'yes' || a.value === 'na') continue;
+      for (const d of a.details || []) {
+        const m = d.match(re);
+        // (the analysis lines of points 18 and 19 count only where they report a value to correct or compare)
+        const neutral = /^(?:Fig\.|Table) \d+: (?:cited|not cited|values quoted)/.test(d) && !/NOT in the table|figure only/.test(d);
+        if (!m || neutral) continue;
+        const a0 = +m[1], b0 = m[2] ? +m[2] : a0;
+        if (b0 >= from && a0 <= to) out.push(d);
+      }
+    }
+    return out.length ? `<ul class="g-issues">${out.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '';
+  };
+  // a table row with its merged cells over their columns (spans: 0 for a column a merged cell covers)
+  const rowHtml = (r, span, head) => r.map((c, j) => (span && span[j] === 0 ? '' : `<${head ? 'th' : 'td'}${span && span[j] > 1 ? ` colspan="${span[j]}"` : ''}>${esc(c)}</${head ? 'th' : 'td'}>`)).join('');
+
   // the figures of the Word file, for the editor to review: each caption with the pictures placed at it
   const figuresReview = s => {
     const fs = s.figures || [];
     if (!fs.length) return s.sources?.docx ? '<p class="muted" style="font-size:13px">No pictures were found in the Word file (upload the figure files to check them).</p>' : '';
     const n = fs.reduce((a, f) => a + f.pics.length, 0);
     const pic = p => `<figure style="margin:0;max-width:260px">${p.thumbKey || p.thumbData ? `<a href="/api/galley/${id}/figure/${p.k}" target="_blank" rel="noopener"><img src="/api/galley/${id}/figure/${p.k}" alt="${esc(p.name)}" loading="lazy" style="max-width:100%;max-height:220px;border:1px solid var(--border);border-radius:6px;background:#fff"></a>` : '<div class="muted" style="font-size:12px;padding:20px 8px;border:1px dashed var(--border);border-radius:6px">No preview (EMF / WMF picture)</div>'}
-      <figcaption class="muted" style="font-size:11.5px">${esc(p.name)} · ${esc(p.format || '')}${p.width ? ` · ${p.width}×${p.height}px` : ''}${p.dpi ? ` · ${p.dpi} dpi` : ''}${read(p)}</figcaption></figure>`;
+      <figcaption class="muted" style="font-size:11.5px">${esc(p.name)} · ${esc(p.format || '')}${p.width ? ` · ${p.width}×${p.height}px` : ''}${p.dpi ? ` · ${p.dpi} dpi` : ''}${p.format && p.format !== 'Word chart' && !(p.format === 'TIFF' && p.dpi >= 570) ? ' <span class="badge b-bad">not TIFF 600 dpi</span>' : ''}${read(p)}</figcaption></figure>`;
   // what was read from the picture: a Word chart's data, or the AI reading (panel letters, axis titles, printed values)
   const read = p => {
     const c = p.chart, r = p.read, bits = [];
@@ -111,6 +135,7 @@ export async function renderGalley(view, id) {
   };
     return `<details class="g-figures" style="margin:8px 0 4px" open><summary><b>Review the ${fs.filter(f => f.n != null).length} figure(s) and ${n} picture(s) in the Word file</b></summary>
       ${fs.map(f => `<div style="margin:10px 0 14px"><div><b>${f.n == null ? 'Pictures near no figure caption' : esc(f.caption)}</b></div>
+        ${f.n == null ? '' : findingsFor(s, 'fig', f.n, f.to || f.n)}
         <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:6px">${f.pics.length ? f.pics.map(pic).join('') : '<span class="muted" style="font-size:12px">No picture found at this caption in the Word file</span>'}</div></div>`).join('')}</details>`;
   };
   // the tables read from the manuscript, for the editor to review: title, size, every row and the footnote
@@ -119,7 +144,8 @@ export async function renderGalley(view, id) {
     if (!ts.length) return s.sources && (s.sources.docx || s.sources.doc) ? '<p class="muted" style="font-size:13px">No tables were read from the file (a table pasted as a picture or embedded object is not read).</p>' : '';
     return `<details class="g-tables" style="margin:8px 0 4px" open><summary><b>Review the ${ts.length} table(s) read from the manuscript</b></summary>
       ${ts.map(t => `<div style="margin:10px 0 14px"><div><b>${esc(t.caption || '(no title)')}</b> <span class="muted">· ${t.size[0]} rows × ${t.size[1]} columns${t.supplementary ? ' · supplementary' : ''}</span></div>
-        <div style="overflow-x:auto"><table class="t" style="font-size:12px;margin-top:4px">${t.rows.map((r, i) => `<tr>${r.map(c => (i ? `<td>${esc(c)}</td>` : `<th>${esc(c)}</th>`)).join('')}</tr>`).join('')}</table></div>
+        ${t.number != null ? findingsFor(s, 'table', t.number) : ''}
+        <div style="overflow-x:auto"><table class="t g-rt" style="font-size:12px;margin-top:4px">${t.rows.map((r, i) => `<tr>${rowHtml(r, t.spans?.[i], !i)}</tr>`).join('')}</table></div>
         ${t.size[0] > t.rows.length ? `<div class="muted" style="font-size:12px">… ${t.size[0] - t.rows.length} more row(s)</div>` : ''}
         <div class="muted" style="font-size:12px;margin-top:2px">${t.footnote ? `Footnote: ${esc(t.footnote)}` : 'No footnote under the table'}</div></div>`).join('')}</details>`;
   };
@@ -147,7 +173,7 @@ export async function renderGalley(view, id) {
             const a = s.items[it.key] || {};
             const tone = a.value === 'no' ? 'g-no' : a.value == null ? 'g-open' : '';
             return `<tr class="${tone}"><td class="num">${n}</td><td>${esc(it.label)}${tag(a)}</td><td>${choice(it.key, a)}</td>
-              <td class="rs-ev">${esc(a.evidence || '')}${a.details?.length ? `<details ${a.value === 'no' ? 'open' : ''}><summary>${a.details.length} detail(s)</summary><ul class="g-det">${a.details.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
+              <td class="rs-ev">${esc(a.evidence || '')}${a.details?.length ? `<details ${a.value === 'no' || a.value == null ? 'open' : ''}><summary>${a.details.length} detail(s)</summary><ul class="g-det">${a.details.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
                 <input class="g-note no-print" data-note="${it.key}" value="${esc(a.note || '')}" placeholder="Editor’s note">${a.note ? `<div class="print-only">Editor: ${esc(a.note)}</div>` : ''}</td></tr>`;
           }).join('')}</table>${sec.key === 'tables' ? tablesReview(s) : sec.key === 'figures' ? figuresReview(s) : ''}`).join('')}
         <div class="field" style="margin-top:14px"><label for="g-comments">Comments (printed on the checklist)</label><textarea id="g-comments" rows="3" placeholder="Notes to the authors or the production team">${esc(s.comments || '')}</textarea></div>

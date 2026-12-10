@@ -80,7 +80,9 @@ router.post('/galley', mod, upload.fields([{ name: 'file', maxCount: 1 }, { name
   }
   const sheet = await G.analyse(text, {
     filename: f.originalname, buffer: f.buffer, figures, checklists,
-    screening: await screeningOf(req.user.id, b.screeningId || (String(b.ai || '').trim() || String(b.si || '').trim() ? null : await sameManuscriptScreening(req.user.id, text, String(b.msNo || '').trim()))),
+    // the report is looked up even when some scores are typed: the typed ones win, the others come from it (a typed
+    // similarity left the AI score out)
+    screening: await screeningOf(req.user.id, b.screeningId || await sameManuscriptScreening(req.user.id, text, String(b.msNo || '').trim())),
     scores: { ai: b.ai, si: b.si, single: b.single },
     paperList: String(b.paperList || '').slice(0, 4000),
     manuscriptNo: String(b.msNo || '').trim()

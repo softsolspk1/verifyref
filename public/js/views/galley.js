@@ -1,7 +1,8 @@
 // views/galley.js - the PJPS Galley Proof Checklist: upload the accepted manuscript (and the figure files and reporting
-// checklist the authors sent), pick its Full Screening Report or type the screening scores, and the journal's 42-point
-// checklist is answered, each answer with the evidence it was read from and the places to correct. The editor changes
-// any answer (saved at once) and downloads the checklist as the journal's Word form.
+// checklist and supplementary files the authors sent), pick its Full Screening Report or type the screening scores, and
+// the journal's 75-point checklist is answered, each answer with the evidence it was read from and the places to
+// correct; every No goes to the Report (parameter, non-compliance, location, corrective action). The editor changes
+// any answer (saved at once) and downloads the checklist with its Report as the journal's Word form.
 import { api, esc, $, $$, toast, download, dropzone, fmtDate } from '../core.js';
 
 const OUTCOME = {
@@ -14,14 +15,15 @@ const badgeOf = o => `<span class="badge b-${OUTCOME[o]?.[1] || 'neutral'}">${es
 export async function renderGalleys(view) {
   view.innerHTML = `
     <div class="page-head"><div><h1>Galley Proof Checklist</h1>
-      <p>Upload the accepted manuscript and the PJPS Galley Proof Checklist is answered from it: title page, structured abstract and its numbers, p-values in
-      lowercase italics, abbreviations, keywords, methods details (chemicals, criteria, cell lines, software versions), results against the tables, figures and
-      tables in order with complete legends, titles, header rows and footnotes (every table read from the file is shown for review), figure files (TIFF, 600 dpi),
-      novelty (what the conclusion adds to the five closest published papers, in one or two sentences, or the published paper that already reached it),
-      declarations, screening scores, personal pronouns, repeated text and placeholders, word limits, the reporting checklist, supplementary material, journal
-      abbreviations and italic “et al.”. Cloudflare Workers AI reads the judgement points (title vs abstract, the Introduction’s gap and aim, limitations,
-      novelty). Each answer shows what it was read from and where to correct; Word charts are read from their data and the figure pictures by an AI model (panel letters, axis titles, printed values) for the editor to confirm; a missing Full Screening Report is looked up by the manuscript’s title. Download the
-      result as the journal’s Word form.</p></div></div>
+      <p>Upload the accepted manuscript and the 75 points of the PJPS Galley Proof Checklist are answered from it: title page; the abstract (subheadings, background,
+      word count, design, group names, its data and statements against the main Results); p-values, litre symbols, italic species names and Latin phrases,
+      abbreviations and keywords; reference recency; methods details and the Methods against the Abstract; the Results against the Methods, the tables and the
+      figures (values, trends, panels, units, sharpness, TIFF 600 dpi); tables; the Discussion against the Results; novelty against the five closest published
+      papers; the Conclusion against the Discussion and the objectives; declarations and trial registration; screening scores; language and word limits; the
+      reporting checklist (locations, excerpts, sub-items, NA reasons); supplementary files; references (abbreviations, italic “et al.”, a/b letters, book
+      chapters); and Modules 1–5, PJPS Scribe and the Preliminary Review Sheet from the Full Screening Report. Cloudflare Workers AI reads the judgement points
+      and the figure pictures, and every AI finding quotes the manuscript. Every No goes to the <b>Report</b> with its location (heading and page) and the
+      corrective action, in the manuscript’s order. Download the checklist and its Report as the journal’s Word form.</p></div></div>
     <div class="card">
       <div class="dropzone" id="dz">
         <input type="file" id="file" accept=".docx,.doc,.pdf,.odt,.rtf,.txt" hidden>
@@ -33,6 +35,7 @@ export async function renderGalleys(view) {
         <div class="field" style="margin:0"><label for="g-screen">Full Screening Report of this manuscript <span class="muted">(screening scores and integrity results)</span></label><select id="g-screen"><option value="">— none —</option></select></div>
         <div class="field" style="margin:0"><label for="g-figs">Figure files sent by the authors <span class="muted">(optional: format and dpi)</span></label><input type="file" id="g-figs" multiple accept=".tif,.tiff,.jpg,.jpeg,.png"></div>
         <div class="field" style="margin:0"><label for="g-check">Reporting checklist (CONSORT, STROBE, ARRIVE, PRISMA …) <span class="muted">(optional)</span></label><input type="file" id="g-check" multiple accept=".docx,.doc,.pdf,.odt,.rtf,.txt"></div>
+        <div class="field" style="margin:0"><label for="g-supp">Supplementary files <span class="muted">(optional: Fig. S / Table S compared with the text)</span></label><input type="file" id="g-supp" multiple accept=".docx,.doc,.pdf,.odt,.rtf,.txt,.xlsx"></div>
       </div>
       <details style="margin-top:12px"><summary><b>Screening scores and Paper List</b> <span class="muted">(optional — when they were checked outside the portal)</span></summary>
         <div class="row" style="gap:14px;margin-top:10px;flex-wrap:wrap">
@@ -53,9 +56,10 @@ export async function renderGalleys(view) {
     fd.append('file', f);
     for (const g of $('#g-figs', view).files) fd.append('figures', g);
     for (const g of $('#g-check', view).files) fd.append('checklist', g);
+    for (const g of $('#g-supp', view).files) fd.append('supplementary', g);
     for (const [k, id] of [['msNo', 'g-msno'], ['screeningId', 'g-screen'], ['ai', 'g-ai'], ['si', 'g-si'], ['single', 'g-single'], ['paperList', 'g-plist']]) fd.append(k, $(`#${id}`, view).value.trim());
     busy.hidden = false;
-    busy.textContent = `Reading ${f.name}, answering the checklist and finding the five closest published papers for the novelty point (about one to two minutes)…`;
+    busy.textContent = `Reading ${f.name}, answering the 75 points (the AI reads the sections and figures) and finding the five closest published papers for the novelty point (about one to three minutes)…`;
     try {
       const d = await api('/api/galley', { form: fd });
       location.hash = `#/galley/${d.id}`;
@@ -90,7 +94,7 @@ export async function renderGalley(view, id) {
 
   // the findings of the checklist's points about one figure or table, shown above it in the review: the detail lines
   // naming it ("Table 3: statistical test", "Fig. 2: missing ...", "4.5 (Table 1): ...")
-  const POINTS = { table: ['table-order', 'table-captions', 'table-footnotes', 'decimals', 'results-tables'], fig: ['fig-order', 'fig-captions', 'fig-panels', 'fig-axes', 'fig-scale', 'results-figures'] };
+  const POINTS = { table: ['table-order', 'table-captions', 'table-footnotes', 'decimals', 'results-tables'], fig: ['fig-order', 'fig-captions', 'fig-panels', 'fig-axes', 'fig-sharp', 'fig-trends', 'fig-scale', 'results-figures'] };
   const findingsFor = (s, kind, from, to = from) => {
     const label = kind === 'table' ? 'Table' : 'Fig\\.';
     const re = new RegExp(`(?:^|\\()${label}\\s*(\\d+)(?:\\s*[–-]\\s*(\\d+))?\\b`);
@@ -160,7 +164,7 @@ export async function renderGalley(view, id) {
         <div class="row no-print" style="gap:8px"><a class="btn btn-sm" href="#/galley">← All checklists</a><button class="btn btn-sm" onclick="window.print()">Print</button><button class="btn btn-sm btn-primary" id="g-dl">Download Word form</button></div></div>
       <div class="card rs-sheet">
         <div class="rs-head"><b>PAKISTAN JOURNAL OF PHARMACEUTICAL SCIENCES</b><h2>GALLEY PROOF CHECKLIST</h2></div>
-        <div class="row" style="gap:12px;align-items:center;flex-wrap:wrap"><label for="g-ms"><b>MS No</b></label><input id="g-ms" value="${esc(s.msNo || '')}" style="max-width:180px"></div>
+        <div class="row" style="gap:12px;align-items:center;flex-wrap:wrap"><label for="g-ms"><b>MS No</b></label><input id="g-ms" value="${esc(s.msNo || '')}" style="max-width:180px"><label for="g-ver"><b>Version Number</b></label><input id="g-ver" value="${esc(s.version || '')}" style="max-width:120px"></div>
         <textarea id="g-title" rows="2" class="rs-title" style="margin-top:8px">${esc(s.title || '')}</textarea>
         <div class="risk-banner risk-${{ good: 'low', warn: 'medium', bad: 'high' }[otone] || 'medium'}" style="margin:14px 0"><div class="risk-level">${oicon}</div>
           <div><b>${esc(olabel)}</b><div class="muted">${sm.yes} Yes · ${sm.no} No · ${sm.na} NA${sm.open ? ` · ${sm.open} for the editor to check` : ''} — of ${sm.total} points. Article type: ${esc(s.articleType?.kind || '—')}.
@@ -172,10 +176,15 @@ export async function renderGalley(view, id) {
             n++;
             const a = s.items[it.key] || {};
             const tone = a.value === 'no' ? 'g-no' : a.value == null ? 'g-open' : '';
-            return `<tr class="${tone}"><td class="num">${n}</td><td>${esc(it.label)}${tag(a)}</td><td>${choice(it.key, a)}</td>
-              <td class="rs-ev">${esc(a.evidence || '')}${a.details?.length ? `<details ${a.value === 'no' || a.value == null ? 'open' : ''}><summary>${a.details.length} detail(s)</summary><ul class="g-det">${a.details.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
+            return `<tr class="${tone}"><td class="num">${n}</td><td title="${esc(it.parameter ? `${it.parameter}: ${it.about}` : '')}">${esc(it.label)}${tag(a)}</td><td>${choice(it.key, a)}</td>
+              <td class="rs-ev">${esc(a.evidence || '')}${a.value === 'no' && a.where ? `<div class="muted" style="font-size:12px;margin-top:3px"><b>Location:</b> ${esc(a.where)}</div>` : ''}${a.details?.length ? `<details ${a.value === 'no' || a.value == null ? 'open' : ''}><summary>${a.details.length} detail(s)</summary><ul class="g-det">${a.details.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
                 <input class="g-note no-print" data-note="${it.key}" value="${esc(a.note || '')}" placeholder="Editor’s note">${a.note ? `<div class="print-only">Editor: ${esc(a.note)}</div>` : ''}</td></tr>`;
           }).join('')}</table>${sec.key === 'tables' ? tablesReview(s) : sec.key === 'figures' ? figuresReview(s) : ''}`).join('')}
+        <h3 id="g-report">Report <span class="muted" style="font-weight:normal;font-size:13px">— every point answered No, in the manuscript’s order</span></h3>
+        ${(s.report || []).length ? `<div style="overflow-x:auto"><table class="t rs-t g-t"><tr><th style="width:42px">S. No.</th><th style="width:16%">Parameter</th><th>Non-Compliance</th><th style="width:18%">Location (Heading &amp; page No.)</th><th style="width:24%">Corrective Action</th></tr>
+          ${s.report.map(r => `<tr class="g-no"><td class="num">${r.n}</td><td><b>${esc(r.parameter)}</b><div class="muted" style="font-size:11.5px">${esc(r.section)}</div></td><td class="rs-ev">${esc(r.finding)}</td><td>${esc(r.location)}</td><td>${esc(r.action)}</td></tr>`).join('')}</table></div>
+          <p class="muted" style="font-size:12px;margin:4px 0 0">Cross-section points list both locations. ${s.pages === 'word' ? 'Page numbers are those of the Word file’s own layout.' : 'Page numbers are approximate (“p. ~n”): the file does not keep its page layout.'}</p>`
+          : '<p class="muted">No point is answered No.</p>'}
         <div class="field" style="margin-top:14px"><label for="g-comments">Comments (printed on the checklist)</label><textarea id="g-comments" rows="3" placeholder="Notes to the authors or the production team">${esc(s.comments || '')}</textarea></div>
         <p class="muted" style="font-size:12px;margin:6px 0 0">Answered from the manuscript file: italics and tables are read from the Word file; references are checked with the PJPS style rules (Module 2) and the NLM / ISO journal abbreviations;
         figure files are checked for TIFF at 600 dpi. Points marked <span class="badge b-info">AI</span> were read by an AI model and points marked <span class="badge b-neutral">editor</span> need the figures or the Paper List looked at — confirm them before signing off.</p>
@@ -185,6 +194,7 @@ export async function renderGalley(view, id) {
     $$('[data-note]', view).forEach(el => (el.onchange = () => save({ notes: { [el.dataset.note]: el.value } })));
     const onBlur = (sel, key) => { const el = $(sel, view); if (el) el.onchange = () => save({ [key]: el.value }); };
     onBlur('#g-ms', 'msNo');
+    onBlur('#g-ver', 'version');
     onBlur('#g-title', 'title');
     onBlur('#g-comments', 'comments');
   }

@@ -1,12 +1,16 @@
-// galley/checklist.js - the PJPS Galley Proof Checklist (the journal's own form, galley-proof-checklist.docx): 40
-// questions in 15 sections, answered from the accepted manuscript before it is typeset. Each answer is Yes / No / NA
-// with the evidence it was read from and the places to correct; the editor can change any answer. Read from the Word
-// file itself (italic "p" and "et al.", tables and their footnotes, the figures in it), the figure files the authors
-// sent, the reporting checklist they attached, and - when the editor picks one - the manuscript's Full Screening Report
-// (similarity, AI-writing and integrity results). Questions that need the figures looked at (values drawn in a graph,
-// panel letters, axis labels) are marked for the editor. A Workers AI model (GALLEY_AI_MODEL, else Llama 4 Scout)
-// reads three judgement questions (title vs abstract, the Introduction's gap and aim, limitations); rules answer them
-// when it is not set or does not answer. Web platform and desktop alike.
+// galley/checklist.js - the PJPS Galley Proof Checklist (the journal's own form, galley-proof-checklist.docx, Dec 2026
+// edition): 75 questions in 17 sections, answered from the accepted manuscript before it is typeset. Each answer is
+// Yes / No / NA with the evidence it was read from and the places to correct; the editor can change any answer. Every
+// No goes to the Report (parameter, non-compliance, location with heading and page, corrective action), in the order of
+// the manuscript. Read from the Word file itself (italic "p", "et al." and species names, tables and their footnotes, the
+// figures in it, its page breaks), the figure files and supplementary files the authors sent, the reporting checklist
+// they attached, and - when the editor picks one - the manuscript's Full Screening Report (similarity, AI-writing and
+// Modules 1-5, PJPS Scribe, Preliminary Review Sheet). Cloudflare Workers AI (GALLEY_AI_MODEL, else Llama 4 Scout)
+// reads the judgement questions - title vs abstract, the abstract's background and design, group names, the abstract
+// against the Methods and Results, Results vs Methods, Discussion vs Results, the Conclusion vs the Discussion and the
+// objectives, limitations, novelty, the species names to italicise and the figures (panels, axes, values, trends,
+// sharpness); every AI finding must quote the manuscript, and the rules answer when it is not set or does not answer.
+// Web platform and desktop alike.
 const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
@@ -17,50 +21,69 @@ const TEMPLATE = path.join(__dirname, 'galley-proof-checklist.docx');
 
 // ------------------------------------------------------------------ the form
 
+// the questions as printed on the journal's form (PJPS Galley Proof Checklist, Dec 2026), in its order
 const SECTIONS = [
   ['title', 'Title Page', [
     ['title-complete', "Are the title, authors' names, and affiliations accurate and complete?"],
     ['email', "Is the corresponding author's email address present in a valid format?"],
     ['title-abstract', 'Is the title aligned with the Abstract?']]],
   ['abstract', 'Abstract', [
-    ['abs-headings', 'Are required structural subheadings (Background, Objectives, Methods, Results, Conclusion) present?'],
+    ['abs-headings', 'Are required structural subheadings (Background, Objectives, Methods, Results, Conclusion) present, except for narrative review articles?'],
+    ['abs-background', 'Does the background establish the clinical problem before stating the knowledge gap?'],
     ['abs-words', 'Does the total Abstract word count comply strictly with the journal’s maximum character/word limit (e.g., ≤ 300 words)?'],
+    ['abs-design', 'Is the specific experimental design mentioned in the abstract?'],
+    ['abs-groups', 'Are the study group names mentioned in the abstract the same as those in other sections?'],
     ['abs-numbers', 'Do the data in the abstract results subsection match the main Results section?'],
+    ['abs-text', 'Does the text in the abstract results subsection match the text of the main Results section?'],
     ['p-values', 'Is the symbol for p-values formatted strictly as lowercase, italicized "p" throughout the text, tables, and figure legends?'],
+    ['liter', "Is the symbol for liter capitalized ('L', including prefixed units such as mL, μL, and L) consistently throughout the manuscript?"],
+    ['italics', 'Are scientific/botanical names (genus and species, e.g., “Curcuma longa”), Latin phrases (e.g., “in vivo”, “in vitro”, “in silico”), genes/alleles, and other required terms italicized consistently?'],
     ['abbreviations', 'Are all abbreviations spelled out in full upon their first appearance?']]],
   ['keywords', 'Keywords', [
-    ['keywords', 'Are 3 to 5 keywords provided, with the first word capitalized, alphabetized, and separated by semicolons?']]],
+    ['keywords', 'Are keywords provided, with the first word capitalized, alphabetized, and separated by semicolons?'],
+    ['kw-present', 'Are all keywords mentioned in the manuscript?']]],
   ['introduction', 'Introduction', [
-    ['intro-gap', 'Does it identify knowledge gaps and objectives? (Manual)']]],
+    ['intro-gap', 'Does it identify knowledge gaps and objectives?'],
+    ['ref-recency', 'Are references generally within the last 5 years unless they are seminal, foundational, methodologically specific, or the only available direct evidence for a fact?']]],
   ['methods', 'Materials and Methods', [
     ['chemicals', 'Are chemical/drug names, purity percentages, CAS numbers, Catalog numbers, trade names, and manufacturer locations (City, Country) fully specified?'],
+    ['methods-abstract', 'Is the method section aligned with the abstract?'],
     ['criteria', 'Are inclusion and exclusion criteria clearly present?'],
     ['cell-lines', 'Are cell line authentication criteria included for cell studies?'],
     ['computational', 'Are database/tool names, version/release numbers, access dates, cutoffs, software/packages, and reproducibility details provided for computational studies?'],
     ['stat-software', 'Are the full statistical software name, version number, publisher, and country provided?']]],
   ['results', 'Results', [
-    ['brackets', 'Are back-to-back bracketed expressions combined into a single set of brackets separated by a semicolon (;) rather than placed side-by-side?'],
+    ['results-methods', 'Is the results section aligned with the materials and methods section?'],
+    ['brackets', 'Are adjacent bracketed or parenthetical expressions combined into a single set separated by a semicolon (;), except when an abbreviation in brackets precedes a citation?'],
     ['variation', 'Are data variations reported consistently as Mean ± SD, Mean ± SEM, or Median (Range or IQR) across the text, tables, and figures?'],
-    ['results-figures', 'Do the numerical values in the Results text match the data shown in the figures?'],
-    ['results-tables', 'Do the numerical values in the Results text match the data shown in the tables?']]],
+    ['results-figures', 'Do the numerical values mentioned in the Results text align with the data shown in the figures, including supplementary figures if available?'],
+    ['results-tables', 'Do the numerical values mentioned in the Results text align with the data shown in the tables, including supplementary tables if available?']]],
   ['figures', 'Figures', [
     ['fig-order', 'Are all figures cited in sequential numerical order (Fig. 1, Fig. 2...) without missing or misordered callouts in the text?'],
-    ['fig-tiff', 'Are all figures high-resolution images in TIFF format at 600 DPI?'],
-    ['fig-panels', 'Are panel labels (uppercase or lowercase letters: A/a, B/b, C/c, etc.) bold and placed in the top-left corner of each figure?'],
+    ['fig-panels', 'Are panel labels (A/a, B/b, C/c, etc.) formatted in bold in the top-left corner of multi-panel figures and described in the corresponding figure captions?'],
     ['fig-captions', 'Does each figure caption define all abbreviations used and state the data format (e.g., mean ± SD), sample size, statistical test(s), and meaning of significance symbols?'],
-    ['fig-axes', 'Do all figure Y-axis labels and units match the figure legends and main text?'],
-    ['fig-scale', 'Do microscopy images include both scale bars and magnification?']]],
+    ['fig-axes', 'Do all figure units match the figure captions?'],
+    ['fig-sharp', 'Are all figures sharp and free of blur or distortion?'],
+    ['fig-trends', 'Do figure findings and trends align with the Results text?'],
+    ['fig-scale', 'Do microscopy images include both scale bars and magnification?'],
+    ['fig-tiff', 'Are all figures high-resolution images in TIFF format at 600 DPI?']]],
   ['tables', 'Tables', [
     ['table-order', 'Are all tables cited in sequential numerical order (Table 1, Table 2...) without missing or misordered callouts in the text?'],
     ['table-captions', 'Does each table have a numbered, descriptive title (Table 1: …), a header row naming its columns, and no empty columns or rows?'],
     ['table-footnotes', 'Does each table footnote define all abbreviations used and state the data format (e.g., mean ± SD), sample size, statistical test(s), and meaning of significance symbols?'],
     ['decimals', 'Is a consistent number of decimal places used within each given variable?']]],
   ['discussion', 'Discussion', [
+    ['discussion-results', 'Is the discussion section aligned with the results section?'],
     ['limitations', 'Are limitations & future directions provided at the end of the discussion?']]],
   ['novelty', 'Novelty', [
-    ['novelty', 'Is what is new in the conclusion clear against the five closest published papers (summarised in one or two sentences), and is the same conclusion not already published?']]],
+    ['novelty', 'Is what is new in the conclusion clear against the five closest published papers (summarized in one or two sentences), and is the same conclusion not already published?']]],
+  ['conclusion', 'Conclusion', [
+    ['concl-discussion', 'Is the conclusion section aligned with the discussion section?'],
+    ['concl-objectives', 'Does the Conclusion completely reflect the objectives?'],
+    ['concl-novel', 'Does this study present a novel conclusion not previously reported in the literature?']]],
   ['declarations', 'Declarations', [
     ['declarations', 'Are Acknowledgments, Authors’ contributions, Funding, Data availability statement, Ethical approval, & Conflict of interest provided?'],
+    ['trial-reg', 'If the study is a clinical trial, are its registration status (prospective or retrospective in a WHO Primary Registry such as ClinicalTrials.gov, ISRCTN, or IRCT), IRB/Ethics Committee approval number, and justification for any delayed registration clearly reported as applicable (or marked NA for non-trials)?'],
     ['screening', 'Do screening scores meet journal thresholds (Artificial Intelligence [AI] NMT 30%, Overall Similarity Index [SI] NMT 19%, and Individual SI NMT 5%)?'],
     ['paper-list', 'Do all author names match the Paper List exactly?']]],
   ['language', 'Language and Style', [
@@ -68,22 +91,211 @@ const SECTIONS = [
     ['duplicates', 'Has the text been checked to eliminate duplicate headings, repetitive text, or unfilled placeholders?'],
     ['word-count', 'Does the main text word count (excluding the abstract and bibliography) comply with PJPS article limits: original research (≤ 8,000 words), review (≤ 12,000 words), mini-review (≤ 4,000 words), case report (≤ 2,000 words), or perspective (≤ 4,000 words)?']]],
   ['checklist', 'Checklist', [
-    ['reporting-checklist', 'Is the required reporting checklist attached with valid page numbers indicated?']]],
+    ['reporting-checklist', 'Is the required reporting checklist attached (e.g., CONSORT, STROBE, ARRIVE, PRISMA)?'],
+    ['chk-locations', 'Does each item list the main heading, subheading, and exact page number (e.g., Materials and Methods; Study design; page 2)?'],
+    ['chk-excerpts', 'Does the location field include exact text excerpts copied directly from the manuscript?'],
+    ['chk-subitems', 'Are all applicable checklist items and sub-items (a, b, c, etc.) addressed separately, supported by matching comments, and fully reported in the manuscript?'],
+    ['chk-ethics', 'Does the Ethical Approval section mention the applicable reporting checklist (if required)?'],
+    ['chk-na', 'Are all "Not applicable" items clearly justified, with no "Not reported" placeholders used?']]],
   ['supporting', 'Supporting Information', [
-    ['supplementary', 'Are supplementary files, figures, and tables consistently cited (e.g., Fig. S1, Table S1)?']]],
+    ['supplementary', 'Are supplementary files, figures, and tables consistently cited (e.g., Fig. S1, Table S1)?'],
+    ['supp-figures', 'Do the supplementary figures align with the text mentioned in the manuscript?'],
+    ['supp-tables', 'Do the supplementary tables align with the text mentioned in the manuscript?']]],
   ['references', 'References', [
     ['journal-abbrev', 'Are the journal abbreviations correct according to PJPS guidelines?'],
-    ['et-al', 'Is the Latin term "et al." italicized consistently?']]],
+    ['et-al', 'Is the Latin term "et al." italicized consistently?'],
+    ['ref-letters', 'Are multiple papers by the same author in the same year distinguished using lowercase letters after the year (e.g., Smith et al., 2026a; Smith et al., 2026b), and are different authors sharing the same surname and year distinguished using their initials (e.g., Li X et al., 2026; Li H et al., 2026)?'],
+    ['book-format', 'Are book/book-chapter references formatted in the required order: Chapter Author(s) (Year). Chapter Title. In: Book Editors (eds.), Book Title (Abbrev.), Edition, Publisher, City/Location, pp. Page Range?']]],
   ['integrity', 'Data integrity software', [
-    ['integrity', 'Are the data integrity software results satisfactory?']]]
+    ['int-m1', 'Is the manuscript free of findings in Module 1 (unverified/fabricated citations, retractions, broken links, predatory/hijacked journals, duplicate entries, excessive self-citation/PJPS citation patterns, regional journals marked "Not indexed", or references older than 5 years)?'],
+    ['int-m2', 'Is the manuscript free of style deviations and unmatched entries in Module 2 (authors, year, title, journal abbreviation, volume/issue/pages, ordering, and a/b letters)?'],
+    ['int-m3', 'Is the manuscript free of findings in Module 3 (in-text vs. reference-list mismatches, claims lacking support in cited sources, or abnormal citation patterns such as self-citation, stacking, or citation blocks)?'],
+    ['int-m4', 'Is the manuscript free of integrity findings in Module 4 (tortured phrases, templates, similarity/AI flags, statistical/GRIM/value anomalies, missing pharmaceutical/ethics/trial details, or author/affiliation mismatches)?'],
+    ['int-m5', 'Is the manuscript free of findings in Module 5 (duplicated/reused panels, rotated/mirrored/cropped/resized matches, overlapping regions, or internal cloning)?'],
+    ['int-scribe', 'Is the manuscript free of findings in PJPS Scribe (language, grammar, medical/laboratory term confusions, units, drug/species names, and journal conventions)?'],
+    ['int-review', 'Is the manuscript free of findings in the Preliminary Review Sheet (scope/novelty, article type, applicable reporting guideline checklist and flow diagram, and PJPS formatting requirements)?'],
+    ['integrity', 'Are the data integrity software results satisfactory to proceed with the manuscript to the next step?']]]
 ];
 const ITEMS = SECTIONS.flatMap(([sec, , items]) => items.map(([key, label]) => ({ key, label, section: sec })));
-// the 40 rows of the journal's printed form (galley-proof-checklist.docx), in its order; the points added since (table
-// titles, novelty) are added to the downloaded form as rows of their own
-const FORM_KEYS = ['title-complete', 'email', 'title-abstract', 'abs-headings', 'abs-words', 'abs-numbers', 'p-values', 'abbreviations', 'keywords', 'intro-gap',
-  'chemicals', 'criteria', 'cell-lines', 'computational', 'stat-software', 'brackets', 'variation', 'results-figures', 'results-tables', 'fig-order', 'fig-tiff',
-  'fig-panels', 'fig-captions', 'fig-axes', 'fig-scale', 'table-order', 'table-footnotes', 'decimals', 'limitations', 'declarations', 'screening', 'paper-list',
-  'pronouns', 'duplicates', 'word-count', 'reporting-checklist', 'supplementary', 'journal-abbrev', 'et-al', 'integrity'];
+// every row of the printed form, in its order (the Word export ticks them by key)
+const FORM_KEYS = ITEMS.map(i => i.key);
+
+// each point's parameter (the Report's "Parameter" column) and what it targets (PJPS Galley Proof Checklist Details,
+// Dec 2026): shown with the question, and given to the AI reading as the definition of the check
+const PARAMS = {
+  'title-complete': ["Title, authors' names, and affiliations", 'Metadata errors: misspelled author names, missing co-authors, wrong departmental/institutional affiliations, or mismatches with the submission portal.'],
+  email: ["Corresponding author's email", 'Contact defects: invalid syntax, institutional typos, or no contact point for editorial proofs and post-publication queries.'],
+  'title-abstract': ['Title alignment with Abstract', 'Internal scope inconsistency: a title promising outcomes, species, or study designs that contradict the Abstract.'],
+  'abs-headings': ['Structural subheadings', 'Unstructured abstracts or missing mandatory sections (Background, Objectives, Methods, Results, Conclusion), except for narrative review articles.'],
+  'abs-background': ['Clinical problem before knowledge gap', 'Logical narrative flaw: jumping straight to study aims without establishing the clinical/scientific relevance or what remains unknown.'],
+  'abs-words': ['Abstract word count', 'Exceeding the 300-word ceiling, which causes indexing truncation in databases like PubMed.'],
+  'abs-design': ['Experimental design in Abstract', 'Methodological opacity: not saying whether the study is randomized, observational, in vitro, in vivo, cross-sectional, or computational.'],
+  'abs-groups': ['Study group name consistency', 'Terminology drift: groups called "Group A/B" in the Abstract but "Control/High-dose" in the Methods/Results.'],
+  'abs-numbers': ['Abstract Results data vs. main Results data', 'Quantitative discrepancies between the Abstract Results and the main Results: sample sizes, means, SD/SEM, medians/IQR, percentages, confidence intervals, effect sizes, p-values, test values, rounding or units for the same parameter, and numbers in the Abstract missing from or contradicted by the main Results.'],
+  'abs-text': ['Abstract Results text vs. main Results text', 'Narrative mismatches: a finding described in the Abstract as increasing, decreasing or significant when the main Results report a null effect or the opposite direction; over-stated claims; inconsistent group labels, doses, time points or outcome terms; findings added to or omitted from the Abstract.'],
+  'p-values': ['Lowercase italicized p', 'Statistical notation errors: uppercase P, upright p, or inconsistent symbols across the text, tables and captions.'],
+  liter: ["Capitalized liter ('L')", 'SI unit typography: lowercase l (confused with the numeral 1 or capital I) in ml, μl, l.'],
+  italics: ['Italicization of Latin/binomial/gene names', 'Taxonomic and nomenclature errors: genus/species (Curcuma longa), Latin phrases (in vivo, in vitro, in silico) or gene symbols not in italics.'],
+  abbreviations: ['Abbreviations spelled out at first appearance', 'Undefined acronyms, or the same abbreviation defined several times.'],
+  keywords: ['Keyword formatting', 'Missing semicolons, uncapitalized first keyword, or non-alphabetical order.'],
+  'kw-present': ['Keywords present in manuscript', 'Keywords that never appear in the title, abstract or body text.'],
+  'intro-gap': ['Knowledge gaps and objectives', 'Literature summaries that fail to state what is missing in current evidence or the specific hypothesis/objective tested.'],
+  'ref-recency': ['Reference recency (≤ 5 years)', 'Relying on obsolete literature when recent evidence exists.'],
+  chemicals: ['Chemical/drug specifications', 'Reagent grade/purity, CAS/catalog numbers, trade names, or manufacturer city/country omitted.'],
+  'methods-abstract': ['Methods aligned with Abstract', 'Study designs, cohorts, sample sizes, criteria, assays, techniques, doses, routes, durations, statistics or endpoints described in the Methods but omitted, contradicted or stated differently in the Abstract, and methods in the Abstract absent from the Methods.'],
+  criteria: ['Inclusion and exclusion criteria', 'Missing or vague eligibility rules for human, animal, cell or sample-based studies: thresholds, age or sex ranges, exclusions, washout windows, sample quality cutoffs.'],
+  'cell-lines': ['Cell line authentication', 'Unauthenticated or misidentified cell lines without STR profiling or source verification.'],
+  computational: ['Computational tool reproducibility', 'Software versions, database release/access dates, cutoffs or parameters omitted.'],
+  'stat-software': ['Statistical software details', 'Statistics without the exact software, version, publisher and country.'],
+  'results-methods': ['Results aligned with Methods', 'Results, assays, subgroups, time points or endpoints never described in the Methods; planned outcomes missing from the Results; mismatched sample counts or conditions.'],
+  brackets: ['Adjacent parenthetical expressions', '(Group A) (n = 10) instead of (Group A; n = 10), while keeping [Abbreviation] (Citation).'],
+  variation: ['Consistent data variation format', 'Switching between SD and SEM, or mixing Mean ± SD and Median/IQR for the same variable.'],
+  'results-figures': ['Results text vs. figures (including supplementary)', 'Values stated in the Results text that differ from or cannot be found in the figures: bar heights, points, error bars, fold changes, percentages, sample counts, axis scales, units, group order, time points.'],
+  'results-tables': ['Results text vs. tables (including supplementary)', 'Values in the Results text that differ from or are absent from the tables: means, SD/SEM, medians, counts, percentages, CIs, p-values, totals, denominators, rounding, units.'],
+  'fig-order': ['Sequential figure citation', 'Fig. 3 cited before Fig. 2, a figure number skipped, or a figure never cited.'],
+  'fig-panels': ['Bold top-left panel labels', 'Missing, misordered, unbolded or undescribed panel letters (A, B, C).'],
+  'fig-captions': ['Self-contained figure captions', 'Captions without abbreviation definitions, SD/SEM, n, statistical tests or significance thresholds.'],
+  'fig-axes': ['Figure units matching captions', 'Axis labels in one unit (mg/mL) while the caption says another (μg/mL, %).'],
+  'fig-sharp': ['Image sharpness and distortion', 'Pixelation, compression blur or stretched aspect ratios.'],
+  'fig-trends': ['Figure trends matching Results text', 'The text claiming an increase, decrease, peak, plateau or significant difference that the figure does not show; misread dose-response or time-course curves; inconsistent group rankings.'],
+  'fig-scale': ['Microscopy scale bars and magnification', 'Micrographs without scale bars or magnification.'],
+  'fig-tiff': ['600 DPI TIFF resolution', 'Low-resolution JPEGs/PNGs that lose fine detail in typesetting.'],
+  'table-order': ['Sequential table citation', 'Tables cited out of order or never cited.'],
+  'table-captions': ['Table structure and completeness', 'Missing or unnumbered titles, vague captions, missing column headers, empty rows or columns, misaligned merged cells.'],
+  'table-footnotes': ['Self-contained table footnotes', 'Tables without definitions of acronyms, SD/SEM, n, tests or significance symbols.'],
+  decimals: ['Consistent decimal places', '12.456 next to 12.5 or 13 within the same variable.'],
+  'discussion-results': ['Discussion aligned with Results', 'Mechanisms never tested, claims beyond the models, doses or cohorts studied, non-significant trends treated as proof, numbers from the Results repeated wrongly, exploratory findings presented as primary.'],
+  limitations: ['Limitations and future directions', 'No acknowledgement of the study’s limitations at the end of the Discussion, boilerplate limitations, or no concrete future directions.'],
+  novelty: ['Novelty against 5 closest papers', 'Incremental or redundant publication: the contribution not differentiated from the existing literature.'],
+  'concl-discussion': ['Conclusion aligned with Discussion', 'New claims, mechanisms, recommendations or numbers in the Conclusion that the Discussion never established; contradicting its caveats; tentative points turned into certainties.'],
+  'concl-objectives': ['Conclusion reflecting objectives', 'Aims, hypotheses or endpoints of the Introduction or Abstract left unanswered, or a Conclusion that drifts to goals never set.'],
+  'concl-novel': ['Novel conclusion not previously reported', 'Established knowledge or previously reported findings presented as new.'],
+  declarations: ['Mandatory ethical/transparency statements', 'Missing funding, conflict of interest, author contributions, data availability or ethics approval.'],
+  'trial-reg': ['Clinical trial registration & IRB details', 'Unregistered trials, missing WHO Primary Registry IDs or IRB approval numbers, unexplained retrospective registration.'],
+  screening: ['Similarity & AI screening thresholds', 'Exceeding the PJPS limits (AI > 30%, overall SI > 19%, single source > 5%).'],
+  'paper-list': ['Author names matching Paper List', 'Name differences between the manuscript and the official submission records.'],
+  pronouns: ['Removal of personal pronouns', 'First-person phrasing (I, we, our, us) instead of third-person scientific prose.'],
+  duplicates: ['Duplicate headings, repetitive text, or placeholders', 'Leftover draft notes ([Insert p-value]), repeated paragraphs, duplicated section titles.'],
+  'word-count': ['Main text word count limits', 'Exceeding the PJPS word limit for the article type.'],
+  'reporting-checklist': ['Reporting checklist attached', 'Clinical, animal, observational or review manuscripts without the CONSORT, STROBE, ARRIVE or PRISMA checklist.'],
+  'chk-locations': ['Exact heading, subheading, and page numbers', 'Vague checklist entries ("Methods") instead of exact manuscript coordinates.'],
+  'chk-excerpts': ['Direct text excerpts in location field', 'Items claimed as reported when the manuscript text does not contain them.'],
+  'chk-subitems': ['Sub-items addressed separately and aligned', 'Sub-items (a, b, c) skipped or merged, or mismatched comments.'],
+  'chk-ethics': ['Ethical approval mentioning reporting checklist', 'The reporting guideline not named in the Ethical Approval statement where required.'],
+  'chk-na': ['NA justifications and no "Not reported" placeholders', '"Not reported" used to hide missing steps, or "Not applicable" without a reason.'],
+  supplementary: ['Consistent supplementary citations', 'Fig. S1 vs. Supplementary Figure 1, or supplementary files never cited.'],
+  'supp-figures': ['Supplementary figures aligned with text', 'Claims in the manuscript contradicting the supplementary graphs or blots.'],
+  'supp-tables': ['Supplementary tables aligned with text', 'Statistics in the manuscript contradicting the supplementary tables.'],
+  'journal-abbrev': ['PJPS journal abbreviations', 'Full journal titles or non-standard abbreviations instead of the NLM/PJPS form.'],
+  'et-al': ['Consistent italicization of et al.', '"et al." not in italics in the citations or the reference list.'],
+  'ref-letters': ['Same-author/year (a, b) & same-surname/year initials', 'Two papers of one author and year without a/b, or two authors of the same surname and year without initials.'],
+  'book-format': ['Book/book-chapter reference order', 'Book citations without editors, edition, publisher, place or page ranges.'],
+  'int-m1': ['Module 1 (Check Bibliography)', 'Non-existent or AI-hallucinated references, retracted papers, dead links, predatory/hijacked journals, duplicates, self-citation excess, unindexed or outdated sources.'],
+  'int-m2': ['Module 2 (Reference Style Check & PJPS Converter)', 'Missing DOIs, wrong volume/issue/pages, misordered entries, deviations from PJPS style.'],
+  'int-m3': ['Module 3 (Citations Check)', 'Orphan or missing citations, citations that do not support the claim, citation stacking or blocks.'],
+  'int-m4': ['Module 4 (Paper Mill Detection)', 'Tortured phrases, paper-mill templates, GRIM/statistical impossibilities, duplicated values, implausible doses, missing ethics/trial records, unverified ORCID/ROR.'],
+  'int-m5': ['Module 5 (Image Integrity Detection)', 'Cloned bands, duplicated fields (rotated, mirrored, cropped, rescaled), overlapping panels, cross-manuscript reuse.'],
+  'int-scribe': ['PJPS Scribe', 'Medical malapropisms, wrong drug/species names, unit typos, unsupported claims and grammatical errors.'],
+  'int-review': ['Preliminary Review Sheet', 'Out of scope, missing reporting checklist or flow diagram, structural non-compliance, missing 600 DPI TIFF files.'],
+  integrity: ['Overall software readiness', 'An unresolved scientific, ethical or technical red flag that blocks publication.']
+};
+
+// what must change for the answer to become Yes (the Report's "Corrective Action")
+const FIX = {
+  'title-complete': 'Complete the title page: every author’s full name, and each affiliation with department, institution, city and country; check the spelling against the submission system.',
+  email: 'Give the corresponding author’s e-mail address in a valid form (name@domain), marked “Corresponding author”.',
+  'title-abstract': 'Reword the title (or the Abstract) so both name the same subject, design, population and main finding.',
+  'abs-headings': 'Structure the Abstract under Background, Objectives, Methods, Results and Conclusion.',
+  'abs-background': 'Open the Background with the clinical or scientific problem, then state what remains unknown.',
+  'abs-words': 'Shorten the Abstract to 300 words or fewer.',
+  'abs-design': 'State the study design in the Abstract (e.g., randomized controlled, cross-sectional, in vivo, in vitro, in silico).',
+  'abs-groups': 'Use the same group names in the Abstract as in the Methods, Results, tables and figures.',
+  'abs-numbers': 'Correct the Abstract’s values so each one matches the main Results (or its tables) exactly, with the same rounding and units.',
+  'abs-text': 'Make the Abstract’s Results statements agree with the main Results (direction, significance, groups, doses, time points); remove findings not in the Results.',
+  'p-values': 'Write every p-value with a lowercase italic “p” in the text, tables and figure legends.',
+  liter: 'Write the litre symbol as a capital L throughout (L, mL, μL, mg/mL, mmol/L).',
+  italics: 'Italicise genus and species names, Latin phrases (in vivo, in vitro, in silico, in situ) and gene symbols everywhere they occur.',
+  abbreviations: 'Spell out each abbreviation at its first use in the Abstract and again in the main text, then use only the abbreviation.',
+  keywords: 'List the keywords in alphabetical order, each starting with a capital letter, separated by semicolons.',
+  'kw-present': 'Replace keywords that never occur in the manuscript with terms used in the title, Abstract or text.',
+  'intro-gap': 'State the knowledge gap and the study’s objective(s) at the end of the Introduction.',
+  'ref-recency': 'Replace older references with evidence from the last five years, keeping only seminal, methodological or sole-evidence sources.',
+  chemicals: 'Give each chemical/drug its purity or grade, CAS and catalogue numbers, and the manufacturer with city and country.',
+  'methods-abstract': 'Align the Abstract’s Methods with the Materials and Methods (design, subjects, n, doses, routes, durations, assays, statistics).',
+  criteria: 'State the inclusion and exclusion criteria (thresholds, age/sex or weight ranges, exclusions) in the Materials and Methods.',
+  'cell-lines': 'Name the source of each cell line and state its authentication (STR profiling) and mycoplasma testing.',
+  computational: 'Give the version or release of each tool and database, access dates, cut-off values and the parameters needed to reproduce the analysis.',
+  'stat-software': 'Name the statistical software with its version, publisher and country (e.g., SPSS version 26, IBM Corp., Armonk, NY, USA).',
+  'results-methods': 'Describe in the Methods every analysis reported in the Results, and report every outcome the Methods planned.',
+  brackets: 'Combine adjacent brackets into one, separated by a semicolon, e.g. (Group A; n = 10).',
+  variation: 'Report the variation in one way for each variable (Mean ± SD or Mean ± SEM, or Median with range/IQR) and say which in the text, tables and legends.',
+  'results-figures': 'Correct the values in the Results text so they match the figures.',
+  'results-tables': 'Correct the values in the Results text so they match the tables.',
+  'fig-order': 'Cite every figure in the text in numerical order (Fig. 1, Fig. 2 …) and renumber figures as needed.',
+  'fig-panels': 'Label each panel with a bold letter in its top-left corner and describe every panel in the caption.',
+  'fig-captions': 'Complete each figure caption: define its abbreviations and state the data format (mean ± SD/SEM), n, the statistical test and the meaning of the significance symbols.',
+  'fig-axes': 'Use the same quantities and units on the figure axes as in the captions and text.',
+  'fig-sharp': 'Supply sharp, undistorted originals at full resolution.',
+  'fig-trends': 'Make the Results text describe the trends the figures show (or correct the figures).',
+  'fig-scale': 'Add a scale bar to each micrograph and state the magnification in its caption.',
+  'fig-tiff': 'Supply every figure as a TIFF file at 600 dpi.',
+  'table-order': 'Cite every table in the text in numerical order (Table 1, Table 2 …).',
+  'table-captions': 'Give each table a numbered, descriptive title and a header row naming each column; remove empty rows and columns.',
+  'table-footnotes': 'Add a footnote under each table defining its abbreviations and stating the data format, n, the statistical test and the significance symbols.',
+  decimals: 'Use the same number of decimal places for all values of each variable.',
+  'discussion-results': 'Limit the Discussion to what the Results show; mark untested mechanisms as hypotheses and correct any numbers repeated from the Results.',
+  limitations: 'Add a paragraph at the end of the Discussion stating the study’s limitations and concrete future directions.',
+  novelty: 'State in the Conclusion (one or two sentences) what the study adds to the closest published work.',
+  'concl-discussion': 'Restrict the Conclusion to points established in the Discussion, keeping its caveats.',
+  'concl-objectives': 'Answer each stated objective in the Conclusion.',
+  'concl-novel': 'State what is new in the conclusion compared with the published literature, or present the finding as confirmatory.',
+  declarations: 'Add the missing declarations (Acknowledgments, Authors’ contributions, Funding, Data availability, Ethical approval, Conflict of interest).',
+  'trial-reg': 'Give the trial registry and number (prospective or retrospective, with the reason for late registration) and the ethics committee approval number.',
+  screening: 'Revise the text until the AI score is at most 30%, the overall similarity at most 19% and every single source at most 5%.',
+  'paper-list': 'Make the authors’ names identical to the Paper List (spelling, order, number of authors).',
+  pronouns: 'Rewrite first-person sentences in the third person (e.g., “This study evaluated …”).',
+  duplicates: 'Remove repeated headings and sentences and fill or delete every placeholder.',
+  'word-count': 'Shorten the main text to the word limit of the article type.',
+  'reporting-checklist': 'Attach the completed reporting checklist required for the article type.',
+  'chk-locations': 'Give each checklist item its main heading, subheading and page number.',
+  'chk-excerpts': 'Copy the exact manuscript text into each checklist item’s location field.',
+  'chk-subitems': 'Answer each checklist item and sub-item (a, b, c …) separately, with its location and a matching comment.',
+  'chk-ethics': 'Name the reporting guideline followed (e.g., ARRIVE, CONSORT) in the Ethical Approval statement.',
+  'chk-na': 'Justify each “Not applicable” item and replace every “Not reported” with the reported text or a justification.',
+  supplementary: 'Cite supplementary material in one form only: Fig. S1, Table S1.',
+  'supp-figures': 'Make the text agree with the supplementary figures.',
+  'supp-tables': 'Make the text agree with the supplementary tables.',
+  'journal-abbrev': 'Abbreviate every journal name in the NLM/ISO form PJPS uses.',
+  'et-al': 'Italicise every “et al.” in the citations and the reference list.',
+  'ref-letters': 'Add a/b after the year for the same author and year, and initials for different authors with the same surname and year, in the citations and the list.',
+  'book-format': 'Write book chapters as: Author(s) (Year). Chapter title. In: Editors (eds.), Book title, Edition, Publisher, City, pp. range.',
+  'int-m1': 'Correct or replace the references flagged in Module 1.',
+  'int-m2': 'Correct the reference style deviations listed in Module 2.',
+  'int-m3': 'Resolve the citation mismatches and unsupported citations listed in Module 3.',
+  'int-m4': 'Resolve the integrity signals listed in Module 4.',
+  'int-m5': 'Explain or replace the figures flagged in Module 5.',
+  'int-scribe': 'Correct the language findings listed in PJPS Scribe.',
+  'int-review': 'Correct the points marked No in the Preliminary Review Sheet.',
+  integrity: 'Resolve every data integrity finding above before the manuscript proceeds.'
+};
+// the parts of the manuscript a point is located in when its details quote nothing (cross-section points name both)
+const PARTS = {
+  'title-complete': ['title'], email: ['title'], 'title-abstract': ['title', 'abstract'], 'abs-headings': ['abstract'], 'abs-background': ['abstract'], 'abs-words': ['abstract'],
+  'abs-design': ['abstract'], 'abs-groups': ['abstract', 'methods'], 'abs-numbers': ['abstract', 'results'], 'abs-text': ['abstract', 'results'], abbreviations: ['abstract'],
+  keywords: ['keywords'], 'kw-present': ['keywords'], 'intro-gap': ['introduction'], 'ref-recency': ['references'], chemicals: ['methods'], 'methods-abstract': ['abstract', 'methods'],
+  criteria: ['methods'], 'cell-lines': ['methods'], computational: ['methods'], 'stat-software': ['methods'], 'results-methods': ['methods', 'results'], variation: ['results'],
+  'results-figures': ['results', 'figures'], 'results-tables': ['results', 'tables'], 'fig-order': ['figures'], 'fig-panels': ['figures'], 'fig-captions': ['figures'], 'fig-axes': ['figures'],
+  'fig-sharp': ['figures'], 'fig-trends': ['results', 'figures'], 'fig-scale': ['figures'], 'fig-tiff': ['figures'], 'table-order': ['tables'], 'table-captions': ['tables'],
+  'table-footnotes': ['tables'], decimals: ['tables'], 'discussion-results': ['results', 'discussion'], limitations: ['discussion'], novelty: ['conclusion'],
+  'concl-discussion': ['discussion', 'conclusion'], 'concl-objectives': ['introduction', 'conclusion'], 'concl-novel': ['conclusion'], declarations: ['declarations'],
+  'trial-reg': ['methods', 'declarations'], 'paper-list': ['title'], 'chk-ethics': ['declarations'], supplementary: ['results'], 'supp-figures': ['results'], 'supp-tables': ['results'],
+  'journal-abbrev': ['references'], 'et-al': ['references'], 'ref-letters': ['references'], 'book-format': ['references']
+};
+// (Modules 2 and 3 are about the references, but stay with the data integrity points in the Report's order)
+const LOCATED_IN = { 'int-m1': 'References (Full Screening Report, Module 1)', 'int-m2': 'References (Module 2)', 'int-m3': 'In-text citations and References (Module 3)' };
+// the order of the Report: the manuscript's own order (Title, Abstract, Introduction, Methods, Results, Discussion,
+// Conclusion ...), each point placed by the first part it is located in
+const PART_ORDER = ['title', 'abstract', 'keywords', 'introduction', 'methods', 'results', 'figures', 'tables', 'discussion', 'conclusion', 'declarations', 'references', 'checklist', 'whole', 'screening'];
 
 // ------------------------------------------------------------------ helpers
 
@@ -241,6 +453,18 @@ async function readDocx(buffer, filename = '') {
       }
     };
     const paras = [], tables = [];
+    // the page each paragraph starts on, for the Report's locations: Word's own page breaks as last laid out
+    // (w:lastRenderedPageBreak) when the file keeps them, else the typed page breaks and about 450 words a page
+    const rendered = /<w:lastRenderedPageBreak\/>/.test(body);
+    let page = 1, onPage = 0;
+    const paged = (x, q) => {
+      if (/<w:pageBreakBefore(?:\s+w:val="(?:1|true|on)")?\s*\/>/.test(x) && (onPage || paras.length)) { page++; onPage = 0; }
+      q.page = page;
+      const breaks = rendered ? (x.match(/<w:lastRenderedPageBreak\/>/g) || []).length : (x.match(/<w:br\s+w:type="page"\s*\/>/g) || []).length;
+      if (breaks) { page += breaks; onPage = 0; }
+      else if (!rendered) { onPage += words(q.text); if (onPage >= 450) { page++; onPage = 0; } }
+      return q;
+    };
     // top level: paragraphs and tables in order
     const re = /<w:tbl>[\s\S]*?<\/w:tbl>|<w:p[ >][\s\S]*?<\/w:p>/g;
     for (const m of body.matchAll(re)) {
@@ -262,10 +486,10 @@ async function readDocx(buffer, filename = '') {
         tables.push({ rows, spans: spans.some(s => s.some(n => n !== 1)) ? spans : null, at: paras.length });
         // the cells' paragraphs count for the formatting checks too (p-values and "et al." in tables); a figure placed in
         // a table cell is a picture there
-        for (const p of m[0].match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []) { picsOf(p, paras.length); const q = paraOf(p, styles); if (q.text.trim()) paras.push({ ...q, table: tables.length }); }
+        for (const p of m[0].match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []) { picsOf(p, paras.length); const q = paged(p, paraOf(p, styles)); if (q.text.trim()) paras.push({ ...q, table: tables.length }); }
       } else {
         picsOf(m[0], paras.length);
-        paras.push(paraOf(m[0], styles));
+        paras.push(paged(m[0], paraOf(m[0], styles)));
       }
     }
     describeTables(paras, tables);
@@ -274,7 +498,7 @@ async function readDocx(buffer, filename = '') {
     for (const f of Object.keys(z.files).filter(n => /^word\/(?:footnotes|endnotes|header\d*|footer\d*)\.xml$/.test(n))) {
       for (const p of (await z.file(f).async('string')).match(/<w:p[ >][\s\S]*?<\/w:p>/g) || []) { const q = paraOf(p, styles).text.trim(); if (q) notes.push(q); }
     }
-    return { paras, tables, notes, pics, media: file => z.file(file)?.async('nodebuffer'), formatting: true };
+    return { paras, tables, notes, pics, media: file => z.file(file)?.async('nodebuffer'), formatting: true, pages: rendered ? 'word' : 'estimated' };
   } catch (e) { return null; }
 }
 /** An old Word file (.doc): its text, its text boxes (the title page's corresponding-author box, tables and captions in
@@ -570,13 +794,13 @@ const GAP_RE = new RegExp(String.raw`[^.]*\b(?:(?:remains?|remained) (?:\w+ly )?
 const AIM_RE = new RegExp(String.raw`[^.]*\b(?:aim(?:ed|s)?\b|objectives? (?:of|was|were|is|are)|the purpose of (?:this|the present|our)|this (?:study|work|research|investigation|paper|article)[^.]{0,320}\b(?:to (?:evaluate|investigate|assess|determine|explore|examine|compare|characteri[sz]e|identify|develop|establish|test|analy[sz]e|elucidate|study))` +
   String.raw`|(?:we|this study|the present study|the current study) (?:therefore |thus |hence )?(?:\w+ly )?(?:aimed|sought|set out|investigated|evaluated|examined|assessed|explored|compared|hypothesi[sz]ed|determined|analy[sz]ed|developed|characteri[sz]ed)|the (?:present|current) (?:study|work|investigation|research) (?:was|is|has|therefore|thus|aims?|aimed|evaluated|investigated|examined|assessed|explored|sought|adopted|designed)|here,? we\b|in this (?:study|work),? we\b|hypothesi[sz]ed that)[^.]*\.`, 'i');
 const LIM_RE = /[^.\n]*\b(?:limitations?|limited by|shortcomings?|drawbacks?|a weakness|caveats?|small sample size|sample size was (?:small|limited)|should be interpreted with caution|cannot (?:be )?(?:fully )?(?:rule[sd]? out|exclude[sd]?|discriminate|determine[sd]?|establish(?:ed)?|generali[sz]ed?)|was not (?:assessed|measured|evaluated|possible)|were not (?:assessed|measured|evaluated|available)|lacks? (?:of )?(?:a |an )?(?:control|clinical|validation|long-term|in vivo|follow-up|data|replication|randomi[sz]ation|blinding))\b[^.\n]*(?:\.|$)/im;
-const FUT_RE = /[^.\n]*\b(?:future (?:studies|research|work|investigations?|trials?|directions?|perspectives?|experiments?)|in the future|for further (?:studies|research|work)|further (?:studies|research|investigations?|work|trials?|experiments?|validation|evaluation)|warrants? (?:further|future)|(?:should|could|will|need to|needs to|must) be (?:explored|investigated|studied|examined|evaluated|validated|confirmed|tested|conducted|addressed)|remains? to be (?:determined|explored|investigated|elucidated))\b[^.\n]*(?:\.|$)/im;
+const FUT_RE = /[^.\n]*\b(?:future (?:studies|research|work|investigations?|trials?|directions?|perspectives?|experiments?)|in the future|for further (?:studies|research|work)|further\s+(?:[\w-]+\s+){1,4}(?:studies|research|trials?|investigations?|experiments?|validation)\s+(?:are|is|were|will be|should|would|could|may)|(?:studies|research|trials?|investigations?|validation)\s+(?:are|is) (?:still )?(?:warranted|needed|required)|further (?:studies|research|investigations?|work|trials?|experiments?|validation|evaluation)|warrants? (?:further|future)|(?:should|could|will|need to|needs to|must) be (?:explored|investigated|studied|examined|evaluated|validated|confirmed|tested|conducted|addressed)|remains? to be (?:determined|explored|investigated|elucidated))\b[^.\n]*(?:\.|$)/im;
 
 /** A sentence the AI quoted, when it really stands in the text (its letters, ignoring spacing and punctuation), else '' */
-function quoted(q, text) {
+function quoted(q, text, min = 25) {
   const k = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-  const qk = k(q);
-  return qk.length >= 25 && k(text).includes(qk.slice(0, Math.min(qk.length, 80))) ? clip(q, 400) : '';
+  const qk = k(String(q || '').replace(/…$|\.\.\.$/, ''));
+  return qk.length >= min && k(text).includes(qk.slice(0, Math.min(qk.length, 80))) ? clip(q, 400) : '';
 }
 
 // ------------------------------------------------------------------ the AI reading (three judgement questions)
@@ -592,9 +816,12 @@ async function aiJudge({ title, abstract, intro, discussion }) {
       titleMatchesAbstract: { type: 'boolean' }, titleReason: { type: 'string' },
       gapStated: { type: 'boolean' }, objectiveStated: { type: 'boolean' }, introReason: { type: 'string' },
       limitationsStated: { type: 'boolean' }, futureDirectionsStated: { type: 'boolean' }, limitationsAtEnd: { type: 'boolean' }, discussionReason: { type: 'string' },
-      gapSentence: { type: 'string' }, aimSentence: { type: 'string' }, limitationSentence: { type: 'string' }, futureSentence: { type: 'string' }
+      gapSentence: { type: 'string' }, aimSentence: { type: 'string' }, limitationSentence: { type: 'string' }, futureSentence: { type: 'string' },
+      problemFirst: { type: 'boolean' }, problemSentence: { type: 'string' }, backgroundReason: { type: 'string' },
+      designStated: { type: 'boolean' }, design: { type: 'string' }, designSentence: { type: 'string' }
     },
-    required: ['titleMatchesAbstract', 'titleReason', 'gapStated', 'objectiveStated', 'introReason', 'limitationsStated', 'futureDirectionsStated', 'limitationsAtEnd', 'discussionReason', 'gapSentence', 'aimSentence', 'limitationSentence', 'futureSentence'],
+    required: ['titleMatchesAbstract', 'titleReason', 'gapStated', 'objectiveStated', 'introReason', 'limitationsStated', 'futureDirectionsStated', 'limitationsAtEnd', 'discussionReason', 'gapSentence', 'aimSentence', 'limitationSentence', 'futureSentence',
+      'problemFirst', 'problemSentence', 'backgroundReason', 'designStated', 'design', 'designSentence'],
     additionalProperties: false
   };
   const system = `You check an accepted manuscript of a pharmaceutical sciences journal before typesetting. Answer from the text only.
@@ -603,12 +830,118 @@ gapStated: the Introduction says what is not yet known (a knowledge gap). object
 limitationsStated / futureDirectionsStated: the Discussion (or the text after it) states the study's limitations / future research directions;
 limitationsAtEnd: they come at the end of the Discussion. Each reason is one short sentence quoting or naming what decided it.
 gapSentence / aimSentence / limitationSentence / futureSentence: the sentence of the text that states the knowledge gap / the aim / a limitation / a future direction, copied word for word; "" when the text has none.
+problemFirst: the abstract's Background (its opening part) first states the clinical or scientific problem (why it matters: a disease, a burden, a need) before any knowledge gap or aim; false when it jumps straight to the aim or never states the problem. problemSentence: that problem sentence copied word for word ("" when none). backgroundReason: one short sentence.
+designStated: the abstract names the specific experimental design (e.g. randomized controlled trial, cross-sectional, cohort, case-control, retrospective, in vivo animal study with its model, in vitro cell study, in silico / docking, formulation development with a named design such as Box-Behnken, systematic review); naming only the methods (assays) is not a design. design: the design named ("" when none). designSentence: the abstract sentence naming it, copied word for word.
 Answer with JSON only, following this schema: ${JSON.stringify(schema)}`;
   const user = `Title: ${title}\n\nAbstract: ${clip(abstract, 3000)}\n\nIntroduction: ${clip(intro, 6000)}\n\nEnd of the Discussion: ${String(discussion || '').slice(-4000)}`;
   try {
     const r = await W.chat({ model, system, user, schema, maxTokens: 2000, timeout: Number(process.env.GALLEY_AI_TIMEOUT_MS) || 45000 });
     return r.json && typeof r.json.titleMatchesAbstract === 'boolean' ? { ...r.json, model } : null;
   } catch (e) { console.warn(`[galley] AI reading unavailable: ${e.message.slice(0, 160)}`); return null; }
+}
+
+/**
+ * One Workers AI reading with a JSON schema: -> the answer with its model, or null (not set up, no answer, an error).
+ * deep: the comparisons of two sections, read by a reasoning model (GALLEY_DEEP_MODEL, else Qwen 3.8: on published PJPS
+ * articles with planted contradictions Llama 4 Scout passed "the treatment cures the disease completely in every
+ * patient" as supported by the Results, 12 Dec 2026)
+ */
+async function aiAsk(what, system, user, schema, { maxTokens = 2500, test = j => j, deep = false } = {}) {
+  const W = require('../workersAi');
+  const model = (deep && W.modelName(process.env.GALLEY_DEEP_MODEL)) || (deep ? '@cf/qwen/qwen3.8-27b' : W.modelName(process.env.GALLEY_AI_MODEL) || '@cf/meta/llama-4-scout-17b-16e-instruct');
+  if (!W.enabled() || /^(?:off|0|false|no)$/i.test(process.env.GALLEY_AI || '')) return null;
+  for (let t = 1; t <= 2; t++) {
+    try {
+      const r = await W.chat({ model, system: `${system}\nAnswer with JSON only, following this schema: ${JSON.stringify(schema)}`, user, schema, maxTokens, timeout: Number(process.env.GALLEY_AI_TIMEOUT_MS) || (deep ? 100000 : 60000) });
+      if (r.json && test(r.json)) return { ...r.json, model };
+    } catch (e) {
+      console.warn(`[galley] AI ${what} unavailable: ${e.message.slice(0, 160)}`);
+      // (a refused model or a reading that ran out of time is not asked twice: the request has a time limit)
+      if (/left out for today|HTTP 40[13]|abort|timeout/i.test(e.message)) return null;
+    }
+  }
+  return null;
+}
+const RULES = `Report only real problems an editor would correct: a different number, unit, group name, dose, time point, design or direction of effect, a claim the other section gives no basis for, or a finding missing from one side. Wording differences, summaries and details given in only one place are not problems.
+Every issue quotes the manuscript word for word: aQuote is a short exact passage (6 to 30 words) copied from the FIRST text, bQuote one copied from the SECOND text ("" when the second text has nothing on it); problem says what is wrong in one sentence. An issue you cannot quote is not reported. issues is [] when there is none, and same is then true.
+severity: "major" when a reader would be misled - a contradicted number, direction, significance, group, dose, design or sample, a method or result with no counterpart, or a claim the other text gives no basis for; "minor" for emphasis, interpretation, a recommendation or outlook, or a detail stated in one place only. same is false only when there is a major issue.`;
+
+/**
+ * Two parts of the manuscript compared by the reasoning model: the first read sentence by sentence against the second.
+ * -> { same, issues: [{ aQuote, bQuote, problem }], model } or null
+ */
+function aiCompare(what, task, [aName, aText, aMax], [bName, bText, bMax]) {
+  if (!String(aText || '').trim() || !String(bText || '').trim()) return Promise.resolve(null);
+  const schema = { type: 'object', additionalProperties: false, required: ['same', 'issues'], properties: {
+    same: { type: 'boolean' },
+    issues: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['aQuote', 'bQuote', 'problem', 'severity'], properties: { aQuote: { type: 'string' }, bQuote: { type: 'string' }, problem: { type: 'string' }, severity: { type: 'string', enum: ['major', 'minor'] } } } } } };
+  const system = `You check an accepted manuscript of a pharmaceutical sciences journal before typesetting. You compare its ${aName} (the FIRST text) with its ${bName} (the SECOND text). Answer from the two texts only.
+${task}
+Go through the FIRST text sentence by sentence and check each statement against the SECOND text.
+${RULES}`;
+  const user = `FIRST TEXT – ${aName.toUpperCase()}:\n${clip(aText, aMax || 16000)}\n\nSECOND TEXT – ${bName.toUpperCase()}:\n${clip(bText, bMax || 18000)}`;
+  return aiAsk(what, system, user, schema, { deep: true, maxTokens: 3000, test: j => typeof j.same === 'boolean' && Array.isArray(j.issues) });
+}
+
+/** The Abstract against the Methods and the Results (three comparisons side by side) -> { groups, text, methods } (each null when not read) */
+async function aiAbstract({ abstract, methods, results }) {
+  // each comparison reads its own part of a structured abstract: its Results (and Conclusion) against the Results, its
+  // Methods against the Methods (the whole abstract made every comparison report a method sentence, 12 Dec 2026)
+  const partOf = re => (abstract.match(re) || [])[1] || '';
+  const absResults = partOf(/\b(?:results?|findings)\s*[:.]\s*([\s\S]*?)$/i) || abstract;
+  const absMethods = partOf(/\b(?:methods?|materials and methods|design)\s*[:.]\s*([\s\S]*?)(?=\b(?:results?|findings)\s*[:.]|$)/i) || abstract;
+  const [groups, text, meth] = await Promise.all([
+    aiCompare('group names', `same: the study groups (arms, treatment groups, cohorts, dose groups, control groups) are called by the same names in both texts (e.g. not "Group A/B" in the abstract but "Control/High-dose" in the other). Report ONLY group names that differ - nothing about methods, results or numbers; same is true and issues [] when the abstract names no groups.`,
+      ['Abstract', abstract, 3500], ['Materials and Methods and Results', `${methods}\n\n${results}`, 24000]),
+    aiCompare('abstract vs results', `same: ${PARAMS['abs-text'][1]} A finding of the abstract described with the opposite direction (higher / lower, increased / decreased), a significance the Results do not report, or a result the Results do not contain is a problem.`,
+      ['Abstract’s Results', absResults, 3500], ['Results', results, 20000]),
+    aiCompare('abstract vs methods', `same: ${PARAMS['methods-abstract'][1]} A method, assay, design, sample, dose or duration the abstract names that the Methods never describe (or describe differently) is a problem.`,
+      ['Abstract’s Methods', absMethods, 3500], ['Materials and Methods', methods, 20000])
+  ]);
+  // a group issue names a group (the model reports other differences under any heading)
+  if (groups) groups.issues = groups.issues.filter(x => /\b(?:groups?|arms?|cohorts?|controls?|placebo|vehicle|dose|treated|treatment|untreated|sham|normal)\b/i.test(`${x.aQuote} ${x.bQuote}`));
+  return groups || text || meth ? { groups, text, methods: meth, model: (groups || text || meth).model } : null;
+}
+
+/** The sections against each other: Results vs Methods, Discussion vs Results, Conclusion vs Discussion, and the objectives
+ * answered -> { results, discussion, conclusion, objectives } (each null when not read) */
+async function aiSections({ intro, methods, results, discussion, conclusion, abstract }) {
+  const objSchema = { type: 'object', additionalProperties: false, required: ['objectives', 'unanswered', 'allAnswered', 'reason'], properties: {
+    objectives: { type: 'array', items: { type: 'string' } }, unanswered: { type: 'array', items: { type: 'string' } }, allAnswered: { type: 'boolean' }, reason: { type: 'string' } } };
+  // the conclusion: the section, else the abstract's conclusion with the end of the Discussion
+  const absConcl = (String(abstract || '').match(/\b(?:conclusions?|interpretation)\s*[:.]\s*([\s\S]+)$/i) || [])[1] || '';
+  const concl = conclusion || `${absConcl}\n${String(discussion || '').slice(-1500)}`.trim();
+  const [res, disc, con, obj] = await Promise.all([
+    aiCompare('results vs methods', `same: ${PARAMS['results-methods'][1]} A result whose measurement, assay or analysis the Methods never describe is an orphan result (bQuote ""). Results the Methods describe in other words are fine.`,
+      ['Results', results, 20000], ['Materials and Methods', methods, 18000]),
+    aiCompare('discussion vs results', `same: ${PARAMS['discussion-results'][1]} Comparisons with the literature and mechanisms offered as possibilities ("may", "could", "suggests") are fine; a statement presented as proven by this study that its Results do not show, or a claim of cure, safety or superiority beyond what was tested, is a problem (bQuote "").`,
+      ['Discussion', discussion, 20000], ['Results', results, 20000]),
+    conclusion ? aiCompare('conclusion vs discussion', `same: ${PARAMS['concl-discussion'][1]} A claim, mechanism, recommendation or disease the Discussion never established is a problem (bQuote "").`,
+      ['Conclusion', conclusion, 3000], ['Discussion', discussion, 24000]) : Promise.resolve(null),
+    aiAsk('objectives', `You check an accepted manuscript of a pharmaceutical sciences journal before typesetting. objectives: each aim or objective the Introduction (or the Abstract) states, short. unanswered: those the Conclusion does not answer ([] when it answers all). allAnswered: true when unanswered is []. reason: one short sentence. Answer from the texts only.`,
+      `ABSTRACT:\n${clip(abstract, 2500)}\n\nEND OF THE INTRODUCTION:\n${String(intro || '').slice(-2500)}\n\nCONCLUSION:\n${clip(concl, 2500)}`, objSchema, { deep: true, maxTokens: 1500, test: j => Array.isArray(j.unanswered) })
+  ]);
+  return res || disc || con || obj ? { results: res, discussion: disc, conclusion: con, objectives: obj } : null;
+}
+
+/** The scientific names written in the manuscript (Workers AI): genus-species names and gene symbols -> { names, genes } or null */
+function aiNames({ title, abstract, methods, results }) {
+  const schema = { type: 'object', additionalProperties: false, required: ['names', 'genes'], properties: { names: { type: 'array', items: { type: 'string' } }, genes: { type: 'array', items: { type: 'string' } } } };
+  const system = `List the scientific names of organisms in this manuscript text, exactly as written: binomial names (genus and species, e.g. "Curcuma longa", "Escherichia coli"), their abbreviated forms ("C. longa", "E. coli") and genus names used alone ("Staphylococcus"). Not drug names, chemical names, plant families (-aceae), common names or brand names. genes: gene symbols written as genes (e.g. "TP53", "Nrf2" mRNA, "bcl-2" gene), not proteins. [] when none.`;
+  return aiAsk('species names', system, `${title}\n\n${clip(abstract, 2500)}\n\n${clip(methods, 6000)}\n\n${clip(results, 3000)}`, schema, { maxTokens: 800, test: j => Array.isArray(j.names) });
+}
+
+/**
+ * The trends of the Word charts against what the Results text says about them (Workers AI): charts: [{ n, caption,
+ * data, sentences }] -> { figures: [{ n, agrees, problem, quote }], model } or null
+ */
+function aiChartTrends(charts) {
+  if (!charts.length) return Promise.resolve(null);
+  const schema = { type: 'object', additionalProperties: false, required: ['figures'], properties: { figures: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['n', 'agrees', 'problem', 'quote'], properties: {
+    n: { type: 'integer' }, agrees: { type: 'string', enum: ['yes', 'no', 'unclear'] }, problem: { type: 'string' }, quote: { type: 'string' } } } } } };
+  const system = `For each figure of a manuscript you get its data (the values the chart is drawn from) and the Results sentences citing it. agrees: "no" when a sentence claims an increase, decrease, peak, plateau, ranking or difference that the data do not show (or the opposite); "yes" when the sentences agree with the data; "unclear" when they make no claim the data could check. problem: one sentence ("" when agrees is yes). quote: the sentence that disagrees, copied word for word ("" when none).`;
+  const user = charts.map(c => `Fig. ${c.n}: ${clip(c.caption, 300)}\nData: ${clip(c.data, 1500)}\nResults sentences: ${c.sentences.map(s => `“${clip(s, 300)}”`).join(' ')}`).join('\n\n');
+  return aiAsk('chart trends', system, user, schema, { maxTokens: 1500, test: j => Array.isArray(j.figures) });
 }
 
 // ------------------------------------------------------------------ novelty: the conclusion against the closest papers
@@ -720,12 +1053,13 @@ async function aiNovelty({ title, conclusion, papers }) {
   if (!W.enabled()) return null;
   const schema = {
     type: 'object',
-    properties: { sameConclusionAs: { type: 'integer' }, whatIsNew: { type: 'string' } },
-    required: ['sameConclusionAs', 'whatIsNew'], additionalProperties: false
+    properties: { sameConclusionAs: { type: 'integer' }, whatIsNew: { type: 'string' }, establishedKnowledge: { type: 'boolean' }, knownReason: { type: 'string' } },
+    required: ['sameConclusionAs', 'whatIsNew', 'establishedKnowledge', 'knownReason'], additionalProperties: false
   };
   const system = `You compare the conclusion of a manuscript in pharmaceutical sciences with the five closest published papers.
 sameConclusionAs: the number (1-5) of a paper that already reached the same conclusion (same intervention or exposure, same population or model, same main finding), else 0.
 whatIsNew: one or two sentences saying what the manuscript's conclusion adds to the five papers (new population, model, method, combination, comparison or finding), or, when a paper already reached it, which paper and what is the same. Name papers by number and first title words.
+establishedKnowledge: true when the conclusion only restates established knowledge (textbook pharmacology, a well-known mechanism or effect reported many times) or a minor variation of earlier work presented as new; knownReason: one short sentence.
 Answer with JSON only, following this schema: ${JSON.stringify(schema)}`;
   const user = `Manuscript: ${title}\nConclusion: ${clip(conclusion, 1500)}\n\n${papers.map((p, i) => `${i + 1}. ${p.title} (${[p.journal, p.year].filter(Boolean).join(', ')})\nConclusion: ${clip(conclusionOf(p.abstract), 700)}`).join('\n\n')}`;
   try {
@@ -843,32 +1177,39 @@ function chartSvg(c) {
 /**
  * The pictures of the figures read by a vision model (Workers AI): each picture's panel letters (where and whether
  * bold), axis titles and the numbers printed in it. Nothing is spent when Workers AI is not set up. Mutates each
- * picture: pic.read = { kind, panels: [{ label, corner, bold }], yAxis, xAxis, values } ; and removes pic.full.
+ * picture: pic.read = { kind, panels: [{ label, corner, bold }], yAxis, xAxis, values, quality, agrees, problem, quote } ;
+ * and removes pic.full. sentences: Map(figure number -> the Results sentences citing it), for the trend question.
  */
-async function readFigures(figs) {
+async function readFigures(figs, { sentences = new Map() } = {}) {
   const pics = figs.filter(f => f.n != null).flatMap(f => f.pics.filter(p => p.full).map(p => ({ f, p })));
   const W = require('../workersAi');
   const model = W.modelName(process.env.GALLEY_VISION_MODEL) || W.modelName(process.env.GALLEY_AI_MODEL) || '@cf/meta/llama-4-scout-17b-16e-instruct';
   const on = W.enabled() && process.env.GALLEY_FIGURE_AI !== 'off';
   const todo = on ? pics.slice(0, Number(process.env.GALLEY_FIGURE_AI_MAX) || 30) : [];
-  const schema = { type: 'object', additionalProperties: false, required: ['kind', 'panels', 'yAxis', 'xAxis', 'values'], properties: {
+  const schema = { type: 'object', additionalProperties: false, required: ['kind', 'panels', 'yAxis', 'xAxis', 'values', 'quality', 'agrees', 'problem', 'quote'], properties: {
     kind: { type: 'string', enum: ['graph', 'photo', 'micrograph', 'diagram', 'structure', 'network', 'table', 'other'] },
     panels: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['label', 'corner', 'bold'], properties: { label: { type: 'string' }, corner: { type: 'string', enum: ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'top-centre', 'elsewhere'] }, bold: { type: 'boolean' } } } },
-    yAxis: { type: 'string' }, xAxis: { type: 'string' }, values: { type: 'array', items: { type: 'string' } } } };
+    yAxis: { type: 'string' }, xAxis: { type: 'string' }, values: { type: 'array', items: { type: 'string' } },
+    quality: { type: 'string', enum: ['sharp', 'blurred', 'pixelated', 'distorted'] }, agrees: { type: 'string', enum: ['yes', 'no', 'unclear'] }, problem: { type: 'string' }, quote: { type: 'string' } } };
   const system = 'You read one figure of a scientific manuscript for a journal\'s galley proof. Report only what is drawn in the picture; never guess. '
     + 'panels: the panel letters drawn in the picture (A, B, a, b, (A) ...), with the corner of its own panel each one stands in, and bold: true only when its strokes are clearly thicker than the tick numbers and other text; [] when none is drawn. '
     + 'yAxis / xAxis: the axis titles exactly as written, with their units; the Y-axis title is usually written vertically (rotated 90 degrees) along the left axis: read it too. "" only when the picture has no axes or truly no title on that axis; with several panels give the first panel\'s. '
-    + 'values: the numbers printed inside the plot as data labels or annotations (not the axis tick numbers, not panel letters); [] when none.';
+    + 'values: the numbers printed inside the plot as data labels or annotations (not the axis tick numbers, not panel letters); [] when none. '
+    + 'quality: "sharp" unless the picture is clearly blurred, pixelated (blocky, jagged text) or distorted (stretched or squashed shapes, circles drawn as ovals, letters too wide or narrow). '
+    + 'agrees: when Results sentences are given, "no" if a sentence claims an increase, decrease, peak, plateau, ranking or significant difference that the figure plainly does not show (or shows the opposite), "yes" if the figure shows what the sentences claim, "unclear" if they make no claim the picture could check or no sentences are given. '
+    + 'problem: one sentence ("" unless agrees is no). quote: the disagreeing sentence copied word for word ("" unless agrees is no).';
   const deadline = Date.now() + (Number(process.env.GALLEY_FIGURE_AI_TIMEOUT_MS) || 120000);
   let next = 0, failed = 0;
   const work = async () => {
     while (next < todo.length && Date.now() < deadline && failed < 3) {
       const { f, p } = todo[next++];
       try {
-        const r = await W.chat({ model, system, schema, maxTokens: 700, timeout: 45000, reasoning: null,
-          user: [{ type: 'text', text: `Figure ${f.n} of the manuscript. Its caption: ${clip(f.caption, 600)}` }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${p.full.toString('base64')}` } }] });
+        const said = (sentences.get(f.n) || []).slice(0, 6);
+        const r = await W.chat({ model, system, schema, maxTokens: 900, timeout: 45000, reasoning: null,
+          user: [{ type: 'text', text: `Figure ${f.n} of the manuscript. Its caption: ${clip(f.caption, 600)}\n${said.length ? `Results sentences citing it: ${said.map(x => `“${clip(x, 300)}”`).join(' ')}` : 'No Results sentences cite it.'}` }, { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${p.full.toString('base64')}` } }] });
         const j = r.json;
-        if (j && Array.isArray(j.panels)) p.read = { kind: j.kind, panels: j.panels.slice(0, 12).map(x => ({ label: String(x.label || '').replace(/[^A-Za-z]/g, '').slice(0, 2), corner: x.corner, bold: !!x.bold })).filter(x => x.label), yAxis: clip(String(j.yAxis || ''), 120), xAxis: clip(String(j.xAxis || ''), 120), values: (j.values || []).map(String).filter(v => /\d/.test(v)).slice(0, 60), model };
+        if (j && Array.isArray(j.panels)) p.read = { kind: j.kind, panels: j.panels.slice(0, 12).map(x => ({ label: String(x.label || '').replace(/[^A-Za-z]/g, '').slice(0, 2), corner: x.corner, bold: !!x.bold })).filter(x => x.label), yAxis: clip(String(j.yAxis || ''), 120), xAxis: clip(String(j.xAxis || ''), 120), values: (j.values || []).map(String).filter(v => /\d/.test(v)).slice(0, 60),
+          quality: j.quality || 'sharp', agrees: j.agrees || 'unclear', problem: clip(String(j.problem || ''), 300), quote: clip(String(j.quote || ''), 400), model };
       } catch (e) { failed++; console.warn(`[galley] figure reading unavailable: ${e.message.slice(0, 160)}`); }
     }
   };
@@ -984,6 +1325,9 @@ function figureChecks(figs, { results, caps, main, withoutTables }) {
       if (!ps.length && !inCap.length) continue;
       withPanels++;
       if (!ps.length) { if (inCap.length >= 2 && f.pics.filter(p => p.read).length < inCap.length) det.push(`${tag(f.n)}: the caption names panels ${inCap.join(', ')} but no panel letters are drawn in the figure`); continue; }
+      // every panel drawn is described in the caption
+      const undescribed = uniq(ps.map(p => p.label)).filter(l => !inCap.some(c => c.toLowerCase() === l.toLowerCase()));
+      if (undescribed.length >= 1 && uniq(ps.map(p => p.label)).length >= 2) det.push(`${tag(f.n)}: panel(s) ${undescribed.join(', ')} drawn but not described in the caption`);
       // (bold is not judged: on 8 Dec 2026 the vision models called a plainly bold "A" not bold - the editor looks)
       const off = ps.filter(p => p.corner !== 'top-left');
       if (off.length) det.push(`${tag(f.n)}: panel letter(s) ${off.map(p => `${p.label} (${p.corner})`).join(', ')} not in the top-left corner`);
@@ -1035,7 +1379,7 @@ function figureChecks(figs, { results, caps, main, withoutTables }) {
  * result (or null); scores: { ai, si, single } typed by the editor (percent); paperList: the authors as on the Paper
  * List. -> the checklist { msNo, title, items: { key: answer }, summary, ... }
  */
-async function analyse(text, { filename = '', buffer = null, figures = [], checklists = [], screening = null, scores = {}, paperList = '', manuscriptNo = '' } = {}) {
+async function analyse(text, { filename = '', buffer = null, figures = [], checklists = [], supplements = [], screening = null, scores = {}, paperList = '', manuscriptNo = '' } = {}) {
   text = String(text || '').replace(/\r\n?/g, '\n');
   const sec = P.findReferenceSection(text);
   const body = sec.found ? sec.body : text;
@@ -1069,12 +1413,45 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   const items = {};
   // the slow parts start at once and run while the rules work: the AI reading and the journal-abbreviation lookup
   const aiP = aiJudge({ title, abstract, intro, discussion: discussion + (conclusion ? `\n${conclusion}` : '') });
+  // the cross-section readings (Abstract vs Methods and Results, Results vs Methods, Discussion, Conclusion) and the
+  // species names, side by side with the rules
+  const resultsText = withoutTables(results || '');
+  const discText = withoutTables(discussion);
+  const abstractAiP = abstract && (methods || resultsText) ? aiAbstract({ abstract, methods, results: resultsText }) : Promise.resolve(null);
+  const sectionsAiP = resultsText || discText ? aiSections({ intro, methods, results: resultsText, discussion: discText, conclusion: withoutTables(conclusion), abstract }) : Promise.resolve(null);
+  const namesP = docx ? aiNames({ title, abstract, methods, results: resultsText }) : Promise.resolve(null);
+  // the figures of the Word file and their reading by the vision model, started now: it runs beside the text readings
+  const caps = figureCaptions([...lines, ...(word?.paras || []).map(p => p.text)]);
+  // the Word file's pictures matched to their captions, for the editor to review (with thumbnails)
+  const figs = await figuresOf(docx, caps, { readable: true }).catch(() => []);
+  // the pictures read by the vision model (panel letters, axis titles, printed values) while the rules go on
+  const figSaid = new Map([...quotesOf(withoutTables(results || main), 'fig')].map(([n, q]) => [n, q.sentences]));
+  const figReadP = readFigures(figs, { sentences: figSaid }).catch(e => { console.warn(`[galley] figure reading failed: ${e.message.slice(0, 160)}`); for (const f of figs) for (const p of f.pics) delete p.full; return 0; });
   // the closest published papers (the slowest part: OpenAlex, Europe PMC and PubMed), read for the novelty point
   const closestP = closestPapers({ ...meta, title: meta.title || title, abstract });
   const refs = refsText ? P.splitReferences(refsText).entries.filter(P.looksLikeReference).map((e, i) => P.parseReferenceEntry(e, i + 1)) : [];
   const C = require('../checks/compliance');
   const nlmP = refs.length ? C.nlmForRefs(refs, []).catch(() => []) : Promise.resolve([]);
   const ai = await aiP;
+  // the AI's findings that really quote the manuscript: "Abstract: “…” – Results: “…” – problem" (an issue quoting
+  // nothing found in the text is dropped: a model may paraphrase or invent)
+  const shown = (issues, sides) => (issues || []).map(x => {
+    const qs = sides.map(([k, label, where, min]) => [label, quoted(x[k], where, min || 15)]).filter(([, q]) => q);
+    return qs.length ? { text: `${qs.map(([label, q]) => `${label}: “${clip(q, 200)}”`).join(' – ')} – ${clip(x.problem, 220)}`, major: x.severity !== 'minor' } : null;
+  }).filter(Boolean);
+  const abstractAi = await abstractAiP;
+  /**
+   * An AI comparison point: same (true / false / undefined), its verified issues (the rules' findings are major), what it
+   * compares. A major issue makes it No; minor ones (emphasis, outlook, a detail in one place) are listed under a Yes
+   * for the editor (published PJPS articles drew such points on almost every comparison, 12 Dec 2026)
+   */
+  const aiPoint = (same, issues, yesText, noText, extra = []) => {
+    const all = issues.map(i => (typeof i === 'string' ? { text: i, major: true } : i));
+    const major = all.filter(i => i.major).map(i => i.text), minor = all.filter(i => !i.major).map(i => `Minor (for the editor): ${i.text}`);
+    if (major.length) return ans('no', `${major.length} ${noText} (read by AI; the editor confirms)`, [...major, ...minor, ...extra], 'ai');
+    if (same === true || minor.length) return ans('yes', `${yesText}${minor.length ? `; ${minor.length} minor point(s) for the editor` : ''} (read by AI)`, [...minor, ...extra], 'ai');
+    return ans(null, `The AI found ${noText} but could not quote them from the text: the editor compares`, extra, 'ai');
+  };
 
   // ---- Title page
   // a heading on the title page is not an author ("Key Highlights"); "Prof. Dr. Kashif Ali" is "Kashif Ali" again
@@ -1123,10 +1500,15 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   }
 
   // ---- Abstract
+  const type0 = RS.articleType(title, abstract, body);
+  const humanType = !!RS.TYPES.find(t => t.key === type0.key)?.human;
+  // a narrative review: a review that is not systematic or scoping (its abstract need not be structured)
+  const narrative = !['systematic-review', 'scoping-review'].includes(type0.key) && /\breview\b/i.test(title) && !/\b(?:systematic|scoping|meta-?analys[ie]s|umbrella)\b/i.test(`${title} ${abstract.slice(0, 600)}`);
   {
     const parts = RS.ABSTRACT_PARTS.filter(([, re]) => re.test(abstract)).map(([n]) => n);
     const missing = RS.ABSTRACT_PARTS.map(([n]) => n).filter(n => !parts.includes(n));
-    items['abs-headings'] = ans(!abstract ? 'no' : missing.length ? 'no' : 'yes', !abstract ? 'No abstract was found' : missing.length ? `Missing: ${missing.join(', ')} (found: ${parts.join(', ') || 'none'})` : 'Background, Objectives, Methods, Results and Conclusion found');
+    items['abs-headings'] = narrative && missing.length ? ans('na', `Narrative review: structured subheadings are not required${parts.length ? ` (found: ${parts.join(', ')})` : ''}`)
+      : ans(!abstract ? 'no' : missing.length ? 'no' : 'yes', !abstract ? 'No abstract was found' : missing.length ? `Missing: ${missing.join(', ')} (found: ${parts.join(', ') || 'none'})` : 'Background, Objectives, Methods, Results and Conclusion found');
     const n = words(abstract.replace(/^(?:background|objectives?|aims?|methods?|results?|conclusions?)\s*[:.]/gim, ''));
     items['abs-words'] = ans(!abstract ? 'no' : n <= 300 ? 'yes' : 'no', abstract ? `${n} words (at most 300)` : 'No abstract was found');
   }
@@ -1148,6 +1530,87 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     items['abs-numbers'] = !absRes.trim() ? ans('na', 'No abstract to compare') : !nums.length ? ans('na', `No data in ${part}`) :
       ans(missing.length ? 'no' : 'yes', missing.length ? `${missing.length} of ${nums.length} numbers in ${part} are not in the Results section or its tables` : `All ${nums.length} numbers of ${part} are in the Results section or its tables`,
         missing.map(x => `Not found in the Results: ${x} – “${around(absRes, absRes.indexOf(x), x.length, 120)}”`));
+  }
+  {
+    // the Abstract's Results statements against the main Results (direction, significance, groups, doses, time points)
+    const absRes = (abstract.match(/\b(?:results?|findings)\s*[:.]\s*([\s\S]*?)(?=\b(?:conclusions?|interpretation)\s*[:.]|$)/i) || [])[1] || '';
+    if (!abstract) items['abs-text'] = ans('na', 'No abstract to compare');
+    else if (!resultsText.trim()) items['abs-text'] = ans(null, 'No Results section was found to compare with the abstract: the editor compares', [], 'manual');
+    else if (abstractAi?.text) {
+      const issues = shown(abstractAi.text.issues, [['aQuote', 'Abstract', abstract], ['bQuote', 'Results', results]]);
+      items['abs-text'] = aiPoint(abstractAi.text.same, issues, `The abstract’s ${absRes ? 'Results' : 'findings'} agree with the main Results (direction, significance, groups, doses, time points)`, 'statement(s) of the abstract not matching the main Results');
+    } else items['abs-text'] = ans(null, 'The AI reading is not available: the editor compares the abstract’s Results statements with the main Results', [], 'manual');
+  }
+  {
+    // the litre: L, mL, μL, mg/mL, mmol/L - never a lowercase l (after a number, a slash or "per", or as "ml", "µl")
+    const T = body.replace(/https?:\/\/\S+/g, ' ');
+    const bad = [], seenAt = new Set();
+    for (const re of [/(?<=\d\s?|\/\s?|\bper\s)(?:m|µ|μ|u|n|d)?l(?![A-Za-z0-9])/g, /(?<![A-Za-z0-9])(?:m|µ|μ|n|d)l(?![A-Za-z0-9])/g]) {
+      for (const m of T.matchAll(re)) { if (!seenAt.has(m.index)) { seenAt.add(m.index); bad.push(m); } }
+    }
+    const good = (T.match(/(?<=\d\s?|\/\s?)(?:m|µ|μ|u|n|d)?L(?![A-Za-z0-9])/g) || []).length;
+    const forms = uniq(bad.map(m => m[0]));
+    items.liter = bad.length ? ans('no', `${bad.length} litre symbol(s) written with a lowercase l (${forms.join(', ')})${good ? `; ${good} written correctly with L` : ''}`, bad.sort((a, b) => a.index - b.index).slice(0, 15).map(m => `“${around(T, m.index, m[0].length, 110)}”`))
+      : good ? ans('yes', `All ${good} litre symbol(s) written with a capital L (L, mL, μL)`) : ans('na', 'No volumes in litres in the text');
+  }
+  {
+    // italics: species names (the AI's list and the names the Word file itself italicises somewhere) and Latin phrases,
+    // checked letter by letter in the Word file's formatting
+    const LATIN = ['in vivo', 'in vitro', 'in silico', 'in situ', 'ex vivo', 'de novo', 'in utero', 'in ovo', 'ad libitum'];
+    const names = await namesP;
+    if (!docx) items.italics = ans(null, word ? 'Old Word (.doc) file: italics cannot be read – save it as .docx, or the editor checks the species names and Latin phrases' : 'Italics can only be checked in a Word file: the editor checks the species names and Latin phrases', [], 'manual');
+    else {
+      const STOP = new Set('and the of in on for with to by from at as is are was were has had have this that these those which when where after before during between among against plus not also alone only were was extract extracts oil oils leaf leaves seed seeds root roots bark fruit fruits stem flower flowers powder juice'.split(' '));
+      const LATIN_END = /(?:a|ae|e|i|ii|us|um|is|es|ensis|oides|ans|ens|ix|ax|on|or)$/;
+      const cand = new Set();
+      // "Genus species" (or "G. species") written in italics somewhere in the file, in a short italic run (not a sentence)
+      for (const p of docx.paras) {
+        for (const m of p.text.matchAll(/\b([A-Z][a-z]{2,}|[A-Z]\.)\s?([a-z]{3,})\b/g)) {
+          const sp = m[2];
+          if (STOP.has(sp) || !LATIN_END.test(sp)) continue;
+          const ks = [...Array(m[0].length).keys()].filter(k => /[A-Za-z]/.test(m[0][k]));
+          if (!ks.every(k => p.ital[m.index + k])) continue;
+          // the italic run around it: at most six words
+          let a = m.index, b = m.index + m[0].length;
+          while (a > 0 && p.ital[a - 1]) a--;
+          while (b < p.text.length && p.ital[b]) b++;
+          if (words(p.text.slice(a, b)) <= 6) cand.add(m[0].replace(/\s+/g, ' '));
+        }
+      }
+      for (const n of names?.names || []) {
+        const x = String(n).replace(/\s+/g, ' ').trim();
+        if (/^[A-Z][a-z]{2,}(?: [a-z]{3,}(?: [a-z]{3,})?)?$|^[A-Z]\. ?[a-z]{3,}$/.test(x) && !/aceae$/.test(x) && body.includes(x)) cand.add(x);
+      }
+      const terms = [...cand, ...LATIN];
+      const plain = [], counts = { ok: 0, bad: 0 };
+      const perTerm = new Map();
+      for (const p of docx.paras) {
+        for (const t of terms) {
+          const re = new RegExp(`(?<![A-Za-z])${escRe(t).replace(/ /g, '\\s')}(?![A-Za-z])`, LATIN.includes(t) ? 'gi' : 'g');
+          for (const m of p.text.matchAll(re)) {
+            const ks = [...Array(m[0].length).keys()].filter(k => /[A-Za-z]/.test(m[0][k]));
+            const ok = ks.every(k => p.ital[m.index + k]);
+            const c = perTerm.get(t) || { ok: 0, bad: 0 };
+            c[ok ? 'ok' : 'bad']++;
+            perTerm.set(t, c);
+            counts[ok ? 'ok' : 'bad']++;
+            if (!ok && plain.length < 15) plain.push(`Not italic: “${clip(p.text.slice(Math.max(0, m.index - 40), m.index + m[0].length + 30), 90)}”`);
+          }
+        }
+      }
+      const badTerms = [...perTerm].filter(([, c]) => c.bad).map(([t, c]) => `${t} (${c.bad} of ${c.ok + c.bad} not italic)`);
+      // gene symbols: italic for the gene, upright for its protein - shown for the editor when written both ways
+      const genes = uniq((names?.genes || []).map(g => String(g).trim()).filter(g => /^[A-Za-z][A-Za-z0-9-]{1,11}$/.test(g)));
+      const geneLines = [];
+      for (const g of genes.slice(0, 20)) {
+        let it = 0, up = 0;
+        for (const p of docx.paras) for (const m of p.text.matchAll(new RegExp(`(?<![A-Za-z0-9-])${escRe(g)}(?![A-Za-z0-9-])`, 'g'))) { if ([...g].every((ch, k) => p.ital[m.index + k])) it++; else up++; }
+        if (it && up) geneLines.push(`Gene ${g}: italic ${it}×, upright ${up}× – italic for the gene, upright for its protein (the editor checks)`);
+      }
+      const checked = counts.ok + counts.bad;
+      items.italics = !checked ? ans('na', `No species names or Latin phrases (in vivo, in vitro, in silico …) in the text${names ? ' (species read by AI)' : ''}`, geneLines, names ? 'ai' : 'auto')
+        : ans(counts.bad ? 'no' : 'yes', counts.bad ? `${counts.bad} of ${checked} species name(s) / Latin phrase(s) not in italics: ${listOf(badTerms, 6)}` : `All ${checked} species name(s) and Latin phrase(s) in italics (${listOf([...perTerm.keys()], 8)})`, [...plain, ...geneLines], names ? 'ai' : 'auto');
+    }
   }
   {
     // p-values: lowercase and italic, in the text, the tables and the figure legends (the Word file's own formatting)
@@ -1175,6 +1638,48 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const { never, late } = abbreviationCheck(cutDecl(body.slice(absStart)), body);
     items.abbreviations = ans(never.length || late.length ? 'no' : 'yes', never.length || late.length ? `${never.length} abbreviation(s) never spelled out, ${late.length} used before being spelled out` : 'Every abbreviation used twice or more is spelled out at its first use (well-known ones such as DNA, PCR, ANOVA excepted)', [...never.map(x => `Not spelled out: ${x}`), ...late]);
   }
+  {
+    // the Background states the problem before the gap or the aim: its first sentence must not be the aim or the gap
+    const bg = (abstract.match(/\b(?:background|introduction|context|rationale)\s*[:.]\s*([\s\S]*?)(?=\b(?:objectives?|aims?|purpose|methods?|materials and methods)\s*[:.]|$)/i) || [])[1] || abstract.split(/(?<=[.!?])\s+(?=[A-Z])/).slice(0, 2).join(' ');
+    const first = clip((String(bg).trim().match(/^[^.!?]+[.!?]?/) || [''])[0], 300);
+    const aimFirst = /^(?:this|the present|the current|the aim|the objective|the purpose|our|we|here|to (?:evaluate|investigate|assess|determine|explore|compare|study|examine))\b/i.test(first) || (AIM_RE.test(first) && !/\b(?:disease|disorder|infection|cancer|burden|mortality|morbidity|prevalence|resistance|toxicity|need|challenge|problem|common|leading cause)\b/i.test(first));
+    const gapFirst = GAP_RE.test(first);
+    if (!abstract) items['abs-background'] = ans('no', 'No abstract was found');
+    else if (ai && typeof ai.problemFirst === 'boolean') {
+      const q = quoted(ai.problemSentence, abstract, 15);
+      const yes = ai.problemFirst && !aimFirst;
+      items['abs-background'] = ans(yes ? (q ? 'yes' : null) : 'no', `${ai.backgroundReason || (yes ? 'The problem is stated first' : 'The Background does not state the problem first')} (read by AI)${yes && !q ? ' – the problem sentence could not be pointed to: the editor confirms' : ''}`,
+        [q ? `Problem: “${clip(q, 220)}”` : 'No sentence stating the clinical / scientific problem was found', `First sentence of the Background: “${first}”`], 'ai');
+    } else items['abs-background'] = ans(aimFirst || gapFirst ? 'no' : 'yes', aimFirst ? 'The Background opens with the aim, not the clinical / scientific problem' : gapFirst ? 'The Background opens with the knowledge gap, not the problem it concerns' : 'The Background opens with the problem before the gap and the aim', [`First sentence: “${first}”`]);
+  }
+  {
+    // the design named in the abstract
+    const DESIGN = /\b(?:randomi[sz]ed|double[- ]blind(?:ed)?|single[- ]blind(?:ed)?|placebo[- ]controlled|open[- ]label|(?:clinical|controlled) trial|cross[- ]sectional|cohort|case[- ]control|retrospective|prospective|observational|longitudinal|quasi[- ]experimental|in vivo|in vitro|in silico|ex vivo|experimental (?:study|design)|animal (?:study|model)|systematic review|meta[- ]analys[ie]s|scoping review|narrative review|case report|case series|questionnaire[- ]based|survey|descriptive study|comparative study|pilot study|molecular docking|network pharmacology|molecular dynamics|Box[- ]Behnken|central composite design|(?:full |fractional )?factorial design|(?:rats?|mice|rabbits?) (?:were|received|model)|in (?:rats|mice|rabbits|animals|(?:male |female )?(?:Wistar|Sprague[- ]Dawley|albino) (?:rats|mice))|(?:cell|cancer) lines? (?:were|was))\b/gi;
+    const found = uniq((abstract.match(DESIGN) || []).map(x => x.toLowerCase()));
+    const sent = found.length ? around(abstract, abstract.toLowerCase().indexOf(found[0]), found[0].length, 200) : '';
+    const aiQ = ai?.designStated ? quoted(ai.designSentence, abstract, 15) : '';
+    if (!abstract) items['abs-design'] = ans('no', 'No abstract was found');
+    else if (found.length) items['abs-design'] = ans('yes', `Design named in the abstract: ${found.join(', ')}${ai?.design ? ` (AI: ${clip(ai.design, 80)})` : ''}`, [`“${sent}”`]);
+    else if (ai && ai.designStated && aiQ) items['abs-design'] = ans('yes', `Design named in the abstract: ${clip(ai.design, 100)} (read by AI)`, [`“${clip(aiQ, 220)}”`], 'ai');
+    else items['abs-design'] = ans('no', `The abstract does not name the study design (e.g., randomized controlled, cross-sectional, in vivo, in vitro, in silico)${ai ? ' (read by AI too)' : ''}`, [], ai ? 'ai' : 'auto');
+  }
+
+  {
+    // the study groups named in the abstract ("Group II", "group A") must be named so in the Methods / Results
+    const labels = uniq([...abstract.matchAll(/\b(?:groups?|arms?)\s+((?:[IVX]{1,4}|[A-H]|\d{1,2})(?:\s*(?:,|and|&|–|-)\s*(?:[IVX]{1,4}|[A-H]|\d{1,2}))*)\b/g)].flatMap(m => m[1].split(/\s*(?:,|and|&|–|-)\s*/).map(x => x.trim())).filter(Boolean));
+    const rest = `${methods}\n${results}`;
+    const lost = labels.filter(l => !new RegExp(`\\b(?:groups?|arms?)\\s+(?:(?:[IVX]{1,4}|[A-H]|\\d{1,2})\\s*(?:,|and|&|–|-)\\s*)*${escRe(l)}\\b`, 'i').test(rest));
+    const ruleIssues = lost.map(l => `Abstract: “Group ${l}” – not named so in the Materials and Methods or Results`);
+    const groupWords = /\b(?:groups?|arms?|cohorts?)\b/i.test(abstract);
+    if (!abstract) items['abs-groups'] = ans('no', 'No abstract was found');
+    else if (abstractAi?.groups) {
+      const issues = [...ruleIssues, ...shown(abstractAi.groups.issues, [['aQuote', 'Abstract', abstract, 5], ['bQuote', 'Methods / Results', rest, 5]])];
+      items['abs-groups'] = !groupWords && abstractAi.groups.same && !issues.length ? ans('na', 'The abstract names no study groups (read by AI)', [], 'ai')
+        : aiPoint(abstractAi.groups.same, issues, 'The groups are named the same in the Abstract, Methods and Results', 'group name(s) differing between the Abstract and the other sections', labels.length ? [`Groups named in the abstract: ${labels.map(l => `Group ${l}`).join(', ')}`] : []);
+    } else if (ruleIssues.length) items['abs-groups'] = ans('no', `${ruleIssues.length} group name(s) of the abstract not used in the Methods / Results`, ruleIssues);
+    else if (labels.length) items['abs-groups'] = ans('yes', `Groups ${labels.map(l => `Group ${l}`).join(', ')} named the same in the Methods / Results`);
+    else items['abs-groups'] = groupWords ? ans(null, 'The abstract describes groups without labels: the editor compares their names with the Methods and Results', [], 'manual') : ans('na', 'The abstract names no study groups');
+  }
 
   // ---- Keywords
   {
@@ -1184,7 +1689,6 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const problems = [];
     if (!kl) problems.push('No Keywords line found');
     else {
-      if (kws.length < 3 || kws.length > 5) problems.push(`${kws.length} keywords (3 to 5 are required)`);
       if (sep !== ';' && kws.length > 1) problems.push('Separated by commas, not semicolons');
       const lower = kws.filter(k => !/^[A-Z0-9α-ω]/.test(k));
       if (lower.length) problems.push(`Not starting with a capital: ${lower.join(', ')}`);
@@ -1192,6 +1696,18 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       if (sorted.join('|') !== kws.join('|')) problems.push(`Not in alphabetical order (expected: ${sorted.join('; ')})`);
     }
     items.keywords = ans(problems.length ? 'no' : 'yes', kl ? `Keywords: ${clip(kl, 200)}` : 'No Keywords line found', problems);
+    // each keyword in the title, abstract or text (the Keywords line itself left out): every word of it, a plural or a
+    // hyphen written either way counting as the same
+    if (!kws.length) items['kw-present'] = ans('no', 'No Keywords line found');
+    else {
+      const rest = body.replace(kl, ' ').toLowerCase().replace(/[-‐–]/g, ' ');
+      const stem = w => w.replace(/(?:ies|es|s)$/, '');
+      const absent = kws.filter(k => {
+        const ws = (k.toLowerCase().replace(/[-‐–]/g, ' ').match(/[\p{L}\p{N}]+/gu) || []).filter(w => w.length >= 3 && !/^(?:and|the|for|with)$/.test(w));
+        return ws.length && !ws.every(w => rest.includes(stem(w)));
+      });
+      items['kw-present'] = ans(absent.length ? 'no' : 'yes', absent.length ? `${absent.length} of ${kws.length} keyword(s) never used in the title, abstract or text: ${absent.join('; ')}` : `All ${kws.length} keywords are used in the manuscript`, absent.map(k => `Not in the manuscript: ${k}`));
+    }
   }
 
   // ---- Introduction (the editor confirms)
@@ -1210,10 +1726,51 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       [gap ? `Gap: “${clip(gap, 200)}”` : 'No sentence stating a knowledge gap', aim ? `Aim: “${clip(aim, 200)}”` : 'No sentence stating the aim'], 'manual');
   }
 
+  {
+    // references of the last five years; an older one counts as justified when it is a method, guideline, standard or
+    // book (seminal and methodological sources the form allows)
+    const now = new Date().getFullYear();
+    const dated = refs.filter(r => Number.isFinite(r.year) && r.year > 1800 && r.year <= now + 1);
+    const recent = dated.filter(r => r.year >= now - 5);
+    const METHOD = /\b(?:method|methods|assay|determination|protocol|guideline|guidelines|technique|procedure|standard|pharmacopoeia|staining|quantification|measurement|estimation|reagent|validation|ICH|OECD|statistic\w*|software|manual|handbook)\b/i;
+    const older = dated.filter(r => r.year < now - 5);
+    const justified = older.filter(r => r.looksLikeBook || /book/.test(r.type || '') || METHOD.test(r.title || '') || METHOD.test(r.journal || ''));
+    const counted = dated.length - justified.length;
+    const share = counted ? recent.length / counted : 1;
+    const label = r => `[${r.index}] ${r.firstAuthorSurname || r.authors?.[0]?.family || ''} (${r.year}) ${clip(r.title || r.raw, 90)}`;
+    if (!dated.length) items['ref-recency'] = refs.length ? ans(null, 'The years of the references could not be read: the editor checks their recency', [], 'manual') : ans('no', 'No reference list was found');
+    else items['ref-recency'] = ans(share >= 0.5 ? 'yes' : 'no', `${recent.length} of ${dated.length} references (${Math.round(recent.length / dated.length * 100)}%) are from ${now - 5}–${now}; ${older.length - justified.length} older one(s) are not methods, guidelines or books${justified.length ? ` (${justified.length} older method / guideline / book reference(s) kept)` : ''} – ${Math.round(share * 100)}% recent (at least 50% expected)`,
+      share >= 0.5 ? [] : older.filter(r => !justified.includes(r)).sort((a, b) => a.year - b.year).map(r => `Older than 5 years: ${label(r)}`));
+  }
+
   // ---- Materials and Methods
   const M = methods || body;
-  const type0 = RS.articleType(title, abstract, body);
-  const humanType = !!RS.TYPES.find(t => t.key === type0.key)?.human;
+  {
+    // the Abstract against the Methods (the AI reading), and the doses, durations and sample sizes the abstract states
+    // looked for in the Methods (rules)
+    const DOSE = /\b\d+(?:\.\d+)?\s*(?:mg|g|µg|μg|mcg|ng|mL|ml|IU|mmol|µmol|μmol)\s*\/\s*(?:kg|day|d|L|mL|ml)\b(?:\s*\/\s*day)?|\b\d+\s*(?:days|weeks|months|hours|h)\b|\bn\s*=\s*\d+/gi;
+    const norm = s => s.toLowerCase().replace(/\s+/g, '').replace(/μ|µ/g, 'u');
+    const absMeth = (abstract.match(/\b(?:methods?|materials and methods|design)\s*[:.]\s*([\s\S]*?)(?=\b(?:results?|findings)\s*[:.]|$)/i) || [])[1] || abstract;
+    const mNorm = norm(`${methods} ${results}`);
+    // a sample size counts when its number stands in the Methods or Results ("n=144", "144 patients"); a duration when
+    // its number stands with the same unit ("14 days", "14-day")
+    const mr = `${methods} ${results}`;
+    const there = x => {
+      const n = x.match(/^n\s*=\s*(\d+)$/i);
+      if (n) return new RegExp(`(?<![\\d.])${n[1]}(?![\\d.])`).test(mr);
+      const d = x.match(/^(\d+)\s*(day|week|month|hour|h)/i);
+      if (d) return new RegExp(`(?<![\\d.])${d[1]}[\\s-]*${d[2]}`, 'i').test(mr);
+      return mNorm.includes(norm(x));
+    };
+    const lost = uniq((absMeth.match(DOSE) || []).filter(x => !there(x)));
+    const ruleIssues = lost.map(x => `Abstract: “${around(absMeth, absMeth.indexOf(x), x.length, 120)}” – ${x} not found in the Materials and Methods`);
+    if (!abstract || !methods) items['methods-abstract'] = ans(!abstract || narrative ? 'na' : null, !abstract ? 'No abstract to compare' : narrative ? 'Narrative review: no Materials and Methods section' : 'No Materials and Methods heading was found: the editor compares the abstract with the methods', [], !abstract || narrative ? 'auto' : 'manual');
+    else if (abstractAi?.methods) {
+      const issues = [...ruleIssues, ...shown(abstractAi.methods.issues, [['aQuote', 'Abstract', abstract], ['bQuote', 'Methods', methods]])];
+      items['methods-abstract'] = aiPoint(abstractAi.methods.same && !ruleIssues.length, issues, 'The abstract’s methods agree with the Materials and Methods (design, subjects, doses, durations, assays, statistics)', 'difference(s) between the abstract and the Materials and Methods');
+    } else items['methods-abstract'] = ruleIssues.length ? ans('no', `${ruleIssues.length} dose(s), duration(s) or sample size(s) of the abstract not found in the Materials and Methods`, ruleIssues)
+      : ans(null, `The doses, durations and sample sizes of the abstract are in the Materials and Methods; the AI reading is not available: the editor compares the design and assays`, [], 'manual');
+  }
   {
     const SUPPLIER = /Sigma|Aldrich|Merck|Thermo|Fisher|Invitrogen|Gibco|Bio-?Rad|Abcam|Cell Signaling|Santa Cruz|Roche|BDH|Fluka|Qiagen|Promega|Millipore|Beyotime|Solarbio|Elabscience|R&D Systems|BD Biosciences|Becton|Difco|Oxoid|HiMedia|Corning|Lonza|Shimadzu|Agilent|Waters|Bruker|Macklin|Aladdin|Sinopharm|TCI|Alfa Aesar|Acros|Cayman|MedChemExpress|MCE|Selleck|Proteintech|Servicebio|Dojindo|Takara|Vazyme|Yeasen|Biosharp|Jiancheng|Beyotime|Wako|Fujifilm|Tocris|Calbiochem|Biolegend|eBioscience|Cusabio|Novus|Affinity|ABclonal|Zen-?Bio|Life Technologies|Applied Biosystems|Illumina|PeproTech|Hyclone|Biological Industries|Leica|Zeiss|Olympus|Nikon|Sysmex|[A-Z][A-Za-z]+ (?:Co\.|Ltd\.?|Inc\.?|GmbH|Corporation|Company|Pharma(?:ceuticals)?|Laborator(?:y|ies)|Scientific|Chemicals?|Biotech(?:nology)?)/;
     // (statistical and modelling software is the software point's, not a chemical's manufacturer)
@@ -1253,7 +1810,16 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     // ("Only one isolate per patient was included" is about isolates)
     const enrolled = /\b(?:patients|participants|volunteers|subjects|respondents|individuals|women|men|children)\b(?:(?!isolates?|samples?|specimens?|strains?|cultures?)[^.]){0,100}\bwere (?:enrolled|recruited|included|selected|randomi[sz]ed|screened|interviewed|surveyed)\b|\b(?:enrolled|recruited) (?:\d+ )?(?:patients|participants|volunteers|subjects)\b/i.test(M);
     const human = (humanType && type0.key !== 'case-report') || enrolled || /\b(?:inclusion|exclusion|eligibility) criteria\b/i.test(M);
-    if (!human) items.criteria = ans('na', 'No human participants (no inclusion / exclusion criteria needed)');
+    const animal = type0.key === 'animal' || /\b(?:rats|mice|rabbits|guinea pigs|hamsters|animals)\b[^.]{0,80}\bwere (?:housed|divided|randomly|acclimati[sz]ed|kept|maintained|allocated|used|purchased|obtained)\b/i.test(M);
+    if (!human && animal) {
+      // an animal study: which animals were taken (species / strain, sex, weight or age) and which left out (healthy,
+      // pathogen-free, excluded, acclimatised)
+      const q = re => M.match(new RegExp(`[^.]*${re.source}[^.]*\\.`, 'i'));
+      const sex = q(/\b(?:male|female|both sexes)\b/), size = q(/\b\d+(?:\.\d+)?\s*(?:[-–]|to)\s*\d+(?:\.\d+)?\s*(?:g|kg|grams?)\b|\bweigh(?:ing|ed)\b|\baged?\s+\d+|\b\d+\s*(?:[-–]\s*\d+\s*)?(?:weeks?|months?)\s*(?:old|of age)\b/);
+      const out = q(/\b(?:healthy|disease[- ]free|pathogen[- ]free|SPF|excluded|exclusion|acclimati[sz]\w*)\b/);
+      const miss = [!sex && 'sex', !size && 'weight or age range', !out && 'health status / exclusions (healthy, pathogen-free, excluded)'].filter(Boolean);
+      items.criteria = ans(miss.length ? 'no' : 'yes', `Animal study: ${miss.length ? `not stated – ${miss.join(', ')}` : 'sex, weight / age and health status of the animals stated'}`, [sex && `“${clip(sex[0], 180)}”`, size && size !== sex && `“${clip(size[0], 180)}”`, out && out !== sex && out !== size && `“${clip(out[0], 180)}”`].filter(Boolean));
+    } else if (!human) items.criteria = ans('na', 'No human participants or animals (no inclusion / exclusion criteria needed)');
     else {
       // the stated criteria first ("Inclusion criteria: ..."), else a sentence including participants
       const inc = M.match(/[^.]*\b(?:inclusion|eligibility) criteria\b[^.]*\./i) || M.match(/[^.]*\b(?:inclusion criteria|eligibility criteria|were included if|eligible if|included (?:patients|participants|subjects|individuals|cases|those) (?:who|with|aged)|(?:patients|participants|subjects|individuals|cases)[^.]{0,80}\bwere (?:included|eligible))\b[^.]*\./i);
@@ -1313,11 +1879,22 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   }
 
   // ---- Results
+  const sectionsAi = await sectionsAiP;
+  {
+    if (!resultsText.trim()) items['results-methods'] = ans(narrative ? 'na' : null, narrative ? 'Narrative review: no Results section' : 'No Results heading was found: the editor compares the Results with the Methods', [], narrative ? 'auto' : 'manual');
+    else if (!methods) items['results-methods'] = ans(null, 'No Materials and Methods heading was found: the editor compares the Results with the methods', [], 'manual');
+    else if (sectionsAi?.results) {
+      const issues = shown(sectionsAi.results.issues, [['aQuote', 'Results', results], ['bQuote', 'Methods', methods]]);
+      items['results-methods'] = aiPoint(sectionsAi.results.same, issues, 'Every result has its method described, and every planned outcome is reported', 'result(s) not matching the Materials and Methods');
+    } else items['results-methods'] = ans(null, 'The AI reading is not available: the editor compares the Results with the Materials and Methods', [], 'manual');
+  }
   {
     const R0 = main;
+    // an abbreviation in brackets before a citation stays as it is: "tumour necrosis factor (TNF-α) (Smith et al., 2020)"
+    const abbrThenCite = s => { const m = s.match(/^\(\s*([^()]{1,15}?)\s*\)\s*[([]\s*([^()[\]]*)\s*[)\]]$/); return !!m && /[A-Z]/.test(m[1]) && !/\s{2,}|=|\d\s*%/.test(m[1]) && (/\bet al\b|\b(?:19|20)\d\d[a-z]?\b/.test(m[2]) || /^\d+(?:\s*[,–-]\s*\d+)*$/.test(m[2].trim())); };
     const hits = [...R0.matchAll(/\([^()\n]{1,80}\)\s*\([^()\n]{1,80}\)|\[[^[\]\n]{1,80}\]\s*\[[^[\]\n]{1,80}\]|\)\s*\[[^[\]\n]{1,80}\]|\][ \t]*\([^()\n]{1,80}\)/g)]
-      .filter(m => !/^\(\s*[a-z]\s*\)\s*\(\s*[a-z]\s*\)$/i.test(m[0]));
-    items.brackets = ans(hits.length ? 'no' : 'yes', hits.length ? `${hits.length} place(s) with two bracketed expressions side by side – combine them in one bracket, separated by “;”` : 'No back-to-back brackets', hits.slice(0, 15).map(m => `“${around(R0, m.index, m[0].length, 120)}”`));
+      .filter(m => !/^\(\s*[a-z]\s*\)\s*\(\s*[a-z]\s*\)$/i.test(m[0]) && !abbrThenCite(m[0]));
+    items.brackets = ans(hits.length ? 'no' : 'yes', hits.length ? `${hits.length} place(s) with two bracketed expressions side by side – combine them in one bracket, separated by “;”` : 'No adjacent brackets (an abbreviation in brackets before a citation is allowed)', hits.slice(0, 15).map(m => `“${around(R0, m.index, m[0].length, 120)}”`));
   }
   {
     const all = `${main} ${tables.map(t => `${t.rows.flat().join(' ')} ${t.footnote}`).join(' ')}`;
@@ -1393,11 +1970,6 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
 
   // ---- Figures
   // (and the Word file's paragraphs: captions in text boxes, or in the table cell under a figure)
-  const caps = figureCaptions([...lines, ...(word?.paras || []).map(p => p.text)]);
-  // the Word file's pictures matched to their captions, for the editor to review (with thumbnails)
-  const figs = await figuresOf(docx, caps, { readable: true }).catch(() => []);
-  // the pictures read by the vision model (panel letters, axis titles, printed values) while the rules go on
-  const figReadP = readFigures(figs).catch(e => { console.warn(`[galley] figure reading failed: ${e.message.slice(0, 160)}`); for (const f of figs) for (const p of f.pics) delete p.full; return 0; });
   const capLines = new Set(caps.map(c => c.text));
   const textNoCaps = lines.filter(l => !capLines.has(l.trim())).join('\n');
   const subject = subjectAbbreviations(title, (body.match(/\b(?:key\s*words?|index terms)\s*[:.–-]\s*([^\n]+)/i) || [])[1] || '');
@@ -1463,6 +2035,42 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     if (fc.values) items['results-figures'] = fc.values;
     if (fc.panels) items['fig-panels'] = fc.panels;
     if (fc.axes) items['fig-axes'] = fc.axes;
+  }
+  {
+    // sharpness: the pixels a picture has for its printed size (under 150 dpi, or under 600 pixels wide, is soft in
+    // print), and the vision reading (blurred, pixelated, distorted) for the editor to confirm
+    const pics = figs.filter(f => f.n != null).flatMap(f => f.pics.filter(p => p.format !== 'Word chart').map(p => ({ f, p })));
+    const files = figures.map(f => ({ name: f.name, ...RS.imageInfo(f.buffer, f.name) }));
+    const low = [], seen = [];
+    for (const { f, p } of pics) {
+      if ((p.dpi != null && p.dpi < 150) || (p.width != null && p.width < 600)) low.push(`Fig. ${f.n} (${p.name}): ${p.width ? `${p.width}×${p.height} px` : ''}${p.dpi ? `, ${p.dpi} dpi as placed` : ''} – too few pixels, blurred in print`);
+      if (p.read && p.read.quality && p.read.quality !== 'sharp') seen.push({ n: f.n, line: `Fig. ${f.n} (${p.name}): ${p.read.quality} (read by AI)`, hard: (p.dpi != null && p.dpi < 300) || (p.width != null && p.width < 1200) });
+    }
+    for (const x of files) if (x.width && x.width < 600) low.push(`${x.name}: ${x.width} px wide – too few pixels`);
+    const aiRead = pics.some(x => x.p.read);
+    const hard = seen.filter(x => x.hard);
+    if (!pics.length && !files.length) items['fig-sharp'] = hasFigs ? ans(null, 'No pictures in the file to look at: the editor checks the figure files for blur and distortion', [], 'manual') : ans('na', 'The manuscript has no figures');
+    else if (low.length || hard.length) items['fig-sharp'] = ans('no', `${low.length + hard.length} picture(s) blurred, pixelated or distorted${hard.length ? ' (read by AI; the editor confirms)' : ''}`, [...low, ...hard.map(x => x.line)], hard.length ? 'ai' : 'auto');
+    else if (seen.length) items['fig-sharp'] = ans(null, `${seen.length} picture(s) may be soft or distorted (read by AI) although they have enough pixels: the editor looks`, seen.map(x => x.line), 'ai');
+    else items['fig-sharp'] = ans('yes', `All ${pics.length + files.length} picture(s) have enough pixels for print${aiRead ? ' and look sharp and undistorted (read by AI)' : ''}`, [], aiRead ? 'ai' : 'auto');
+  }
+  {
+    // the trends: the vision reading of each picture and the Word charts' data against the Results sentences citing them
+    const charts = figs.filter(f => f.n != null && f.pics.some(p => p.chart) && figSaid.get(f.n)?.length).map(f => ({
+      n: f.n, caption: f.caption, sentences: figSaid.get(f.n),
+      data: f.pics.filter(p => p.chart).map(p => p.chart.series.map(s => `${s.name || 'Series'}: ${s.vals.map((v, i) => `${s.cats[i] ? `${s.cats[i]} ` : ''}${v}${s.errs.length ? ` ± ${s.errs[i] ?? s.errs[0]}` : ''}`).join('; ')}`).join(' | ')).join(' || ')
+    }));
+    const ct = await aiChartTrends(charts);
+    const R = withoutTables(results || main);
+    const verdicts = [];
+    for (const f of figs.filter(x => x.n != null)) for (const p of f.pics) if (p.read && p.read.agrees && p.read.agrees !== 'unclear') verdicts.push({ n: f.n, agrees: p.read.agrees, problem: p.read.problem, quote: p.read.quote, how: 'picture' });
+    for (const x of ct?.figures || []) if (x.agrees !== 'unclear' && charts.some(c => c.n === x.n)) verdicts.push({ ...x, how: 'chart data' });
+    const bad = verdicts.filter(v => v.agrees === 'no').map(v => ({ ...v, q: quoted(v.quote, R, 15) })).filter(v => v.q);
+    const good = uniq(verdicts.filter(v => v.agrees === 'yes').map(v => v.n));
+    if (!hasFigs) items['fig-trends'] = ans('na', 'The manuscript has no figures');
+    else if (bad.length) items['fig-trends'] = ans('no', `${bad.length} statement(s) of the Results not matching what the figure shows (read by AI; the editor confirms)`, [...bad.map(v => `Fig. ${v.n} (${v.how}): “${clip(v.q, 200)}” – ${clip(v.problem, 200)}`), ...good.map(n => `Fig. ${n}: the text agrees with the figure`)], 'ai');
+    else if (good.length) items['fig-trends'] = ans('yes', `The Results describe the trends shown in ${good.map(n => `Fig. ${n}`).join(', ')} (read by AI)${verdicts.length < figSaid.size ? '; the other figures make no claim the AI could check' : ''}`, [], 'ai');
+    else items['fig-trends'] = ans(null, figs.length ? 'The figures could not be compared with the Results text by the AI reading: the editor compares the trends' : 'The figures are not in the file as pictures: the editor compares their trends with the Results text', [], 'manual');
   }
   // the values the Results quote with each figure, when the figures' own values could not be compared: each value
   // looked for in the tables and the figure's legend; only those shown in the figure alone are left to the editor
@@ -1617,6 +2225,13 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
 
   // ---- Discussion
   {
+    if (!discText.trim()) items['discussion-results'] = ans(null, 'No Discussion heading was found: the editor compares the Discussion with the Results', [], 'manual');
+    else if (sectionsAi?.discussion) {
+      const issues = shown(sectionsAi.discussion.issues, [['aQuote', 'Discussion', discussion], ['bQuote', 'Results', results]]);
+      items['discussion-results'] = aiPoint(sectionsAi.discussion.same, issues, 'The Discussion interprets the Results without claims beyond them', 'statement(s) of the Discussion going beyond or against the Results');
+    } else items['discussion-results'] = ans(null, 'The AI reading is not available: the editor compares the Discussion with the Results', [], 'manual');
+  }
+  {
     // (a "Results and Discussion" holds the tables: their cells are not the Discussion's sentences)
     const disc = withoutTables(discussion);
     const D = disc + (conclusion ? `\n${withoutTables(conclusion)}` : '');
@@ -1651,10 +2266,11 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const claimLines = claims.length ? claims.map(c => `Authors’ statement of novelty: “${c}”`) : ['The manuscript does not state what is new (no “for the first time”, “to our knowledge”, “unlike previous studies” …)'];
     const found = await closestP;
     const papers = found.papers || [];
-    if (!mine.trim()) items.novelty = ans('no', 'No Conclusion was found to compare with the published papers', claimLines);
+    if (!mine.trim()) { items.novelty = ans('no', 'No Conclusion was found to compare with the published papers', claimLines); items['concl-novel'] = ans('no', 'No Conclusion was found'); }
     else if (papers.length < 3) {
       items.novelty = ans(null, found.error === 'off' ? 'The search for the closest published papers is switched off: the editor compares the conclusion with the literature'
         : `The closest published papers could not be searched now${found.error ? ` (${clip(found.error, 120)})` : ''}: the editor compares the conclusion with the literature, or checks the checklist again later`, claimLines, 'manual');
+      items['concl-novel'] = ans(null, 'The published literature could not be searched: the editor judges whether the conclusion is new', claimLines, 'manual');
     } else {
       const { overlap, fresh } = conclusionOverlap(mine, papers, `${title} ${title} ${abstract}`);
       // the same conclusion: a paper close to the manuscript whose own conclusion shares most of its specific words (the
@@ -1674,6 +2290,41 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
         ...papers.map((p, i) => `${i + 1}. ${clip(p.title, 140)} (${[p.journal, p.year].filter(Boolean).join(', ')}) – ${Math.round(p.similarity * 100)}% similar, conclusion overlap ${Math.round(overlap[i] * 100)}%${p.doi ? ` – doi.org/${p.doi}` : p.url ? ` – ${p.url}` : ''}`)
       ];
       items.novelty = ans(same >= 0 ? 'no' : fresh.length || aiN ? 'yes' : null, `${summary}${aiN ? ' (read by AI; the editor confirms)' : ''}`, det, aiN ? 'ai' : fresh.length || same >= 0 ? 'auto' : 'manual');
+      // a novel conclusion: not the conclusion of one of the five papers, nor established knowledge
+      items['concl-novel'] = same >= 0 ? ans('no', `The same conclusion is already published: ${name(papers[same])}${aiN ? ' (read by AI; the editor confirms)' : ''}`, [`Conclusion: “${clip(mine, 220)}”`], aiN ? 'ai' : 'auto')
+        : aiN?.establishedKnowledge ? ans('no', `The conclusion restates established knowledge: ${clip(aiN.knownReason, 250)} (read by AI; the editor confirms)`, [`Conclusion: “${clip(mine, 220)}”`], 'ai')
+          : aiN ? ans('yes', `Not reached by the five closest published papers and not established knowledge: ${clip(aiN.whatIsNew, 300)} (read by AI)`, [], 'ai')
+            : fresh.length ? ans('yes', `None of the five closest published papers reaches it; new in the conclusion: ${fresh.slice(0, 6).join(', ')}`) : ans(null, 'The conclusion shares its words with the closest published papers: the editor judges whether it is new', [], 'manual');
+    }
+  }
+
+  // ---- Conclusion
+  {
+    const own = withoutTables(conclusion);
+    // the aim's own words in the conclusion (rules, when the AI reading is not available)
+    const aim = intro.match(AIM_RE)?.[0] || '';
+    const N = require('../checks/novelty');
+    const aw = uniq(N.tokens(aim).filter(w => w.length >= 5)), cw = new Set(N.tokens(own || discText.slice(-1500)));
+    const share = aw.length ? aw.filter(w => cw.has(w)).length / aw.length : 0;
+    if (!own.trim() && !discText.trim()) { items['concl-discussion'] = ans('no', 'No Conclusion or Discussion was found'); items['concl-objectives'] = ans('no', 'No Conclusion was found'); }
+    else {
+      if (!own.trim()) items['concl-discussion'] = ans('na', 'No Conclusion section of its own: the Discussion ends the paper');
+      else if (sectionsAi?.conclusion) {
+        const issues = shown(sectionsAi.conclusion.issues, [['aQuote', 'Conclusion', own], ['bQuote', 'Discussion', discussion]]);
+        items['concl-discussion'] = aiPoint(sectionsAi.conclusion.same, issues, 'The Conclusion keeps to what the Discussion established', 'statement(s) of the Conclusion not established in the Discussion');
+      } else items['concl-discussion'] = ans(null, 'The AI reading is not available: the editor compares the Conclusion with the Discussion', [], 'manual');
+      const o = sectionsAi?.objectives;
+      if (o) {
+        const aims = (o.objectives || []).map(x => clip(x, 160)).filter(Boolean);
+        const left = (o.unanswered || []).map(x => clip(x, 160)).filter(Boolean);
+        items['concl-objectives'] = !left.length && o.allAnswered !== false ? ans('yes', `${clip(o.reason, 250)} (read by AI)`, aims.map(x => `Objective: ${x}`), 'ai')
+          : left.length ? ans('no', `${left.length} objective(s) not answered in the Conclusion (read by AI; the editor confirms)`, [...left.map(x => `Not answered: ${x}`), ...aims.filter(x => !left.includes(x)).map(x => `Answered: ${x}`)], 'ai')
+            : ans(null, `${clip(o.reason, 250)} (read by AI): the editor compares the objectives with the Conclusion`, aims.map(x => `Objective: ${x}`), 'ai');
+      } else {
+        // (shared words alone cannot say an aim is unanswered: "protected the liver" answers "evaluate the hepatoprotective effect")
+        items['concl-objectives'] = aim ? ans(null, `${Math.round(share * 100)}% of the aim’s words are in the Conclusion: the editor confirms each objective is answered (the AI reading is not available)`, [`Aim: “${clip(aim, 200)}”`, `Conclusion: “${clip(own || discText.slice(-400), 200)}”`], 'manual')
+          : ans(null, 'No aim sentence was found in the Introduction: the editor compares the objectives with the Conclusion', [], 'manual');
+      }
     }
   }
 
@@ -1688,6 +2339,25 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     ];
     const missing = need.filter(([, re]) => !re.test(all)).map(([n]) => n);
     items.declarations = ans(missing.length ? 'no' : 'yes', missing.length ? `Missing: ${missing.join(', ')}` : 'Acknowledgments, Authors’ contributions, Funding, Data availability, Ethical approval and Conflict of interest are all present', missing.map(n => `${n}: not found`));
+  }
+  {
+    // a clinical trial: its registry and number (a WHO Primary Registry), prospective or retrospective (with the reason
+    // when late), and the ethics committee's approval number
+    const trial = ['rct', 'nonrandomized'].includes(type0.key) || /\b(?:randomi[sz]ed (?:controlled |clinical )*trial|clinical trial|interventional study)\b/i.test(`${title} ${abstract}`);
+    if (!trial) items['trial-reg'] = ans('na', `Not a clinical trial (${type0.label || items._type?.kind || 'article type read from the text'})`);
+    else {
+      const REG = /\b(?:NCT\d{8}|ISRCTN\d{8}|IRCT\d{6,}N\d+|IRCT[\w-]{6,}|CTRI\/\d{4}\/\d{2,3}\/\d{3,7}|ChiCTR[-\w]{6,}|ACTRN\d{14}|DRKS\d{8}|PACTR\d{12,}|JPRN-\w+|KCT\d{7}|TCTR\d{11}|EUCTR[\d-]{8,}|NTR\d{3,}|SLCTR\/\d{4}\/\d+|RBR-\w+|ANZCTR\w*|NL\d{4,})\b/;
+      const all = `${body}\n${word?.notes?.join('\n') || ''}`;
+      const reg = all.match(REG);
+      const registry = all.match(/\b(?:ClinicalTrials\.gov|ISRCTN|Iranian Registry of Clinical Trials|IRCT|Clinical Trials Registry[- ]India|CTRI|Chinese Clinical Trial Registry|ChiCTR|ANZCTR|Australian New Zealand Clinical Trials Registry|DRKS|Pan African Clinical Trials Registry|PACTR|WHO (?:ICTRP|International Clinical Trials Registry Platform)|EU Clinical Trials Register|Thai Clinical Trials Registry)\b/i);
+      const timing = all.match(/[^.]*\b(?:prospectively|retrospectively) registered\b[^.]*\.|[^.]*\bregistered (?:prospectively|retrospectively)\b[^.]*\./i);
+      const late = timing && /retrospective/i.test(timing[0]);
+      const why = late && /\b(?:because|due to|owing to|as the|reason|was not (?:required|mandatory)|unaware)\b/i.test(timing[0]);
+      const irb = all.match(/[^.]*\b(?:ethic\w*|IRB|ERC|IEC|review board|bioethics?)\b[^.]{0,160}?(?:No\.?|number|Ref(?:erence)?\.?|#|code|ID|approval)\s*[:.#]?\s*[\w/().-]*\d[\w/().-]*[^.]*\./i);
+      const miss = [!reg && 'trial registration number', !registry && !reg && 'registry name', !timing && 'whether registration was prospective or retrospective', late && !why && 'the reason for retrospective registration', !irb && 'ethics committee approval number'].filter(Boolean);
+      items['trial-reg'] = ans(miss.length ? 'no' : 'yes', miss.length ? `Clinical trial: not stated – ${miss.join('; ')}` : `Registered${reg ? ` (${reg[0]})` : ''}, ${late ? 'retrospectively with the reason given' : 'prospectively'}, with the ethics approval number`,
+        [reg && `Registration: ${reg[0]}${registry ? ` (${registry[0]})` : ''}`, timing && `“${clip(timing[0], 200)}”`, irb && `Ethics: “${clip(irb[0], 200)}”`].filter(Boolean));
+    }
   }
   {
     const r = screening || null;
@@ -1789,8 +2459,68 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       const rows = ctext.split('\n').filter(l => l.trim().length > 15);
       const withPage = rows.filter(l => /\b(?:page|pg\.?|p\.)\s*\d+|\b(?:lines?|ln\.?)\s*\d+|\t\s*\d{1,3}(?:\s*[-–,]\s*\d{1,3})*\s*$|\s\d{1,3}(?:\s*[-–,]\s*\d{1,3})*\s*$/i.test(l));
       const na = rows.filter(l => /\b(?:N\/?A|not applicable)\b/i.test(l));
-      const ok = named && withPage.length >= 5 && (!guide || guide.split(/\s+or\s+/).some(g => named.startsWith(g.replace(/[^A-Z-]/g, ''))));
+      // attached and the right guideline (its locations and items are the next points)
+      const ok = named && (!guide || guide.split(/\s+or\s+/).some(g => named.startsWith(g.replace(/[^A-Z-]/g, ''))));
       items['reporting-checklist'] = ans(ok ? 'yes' : 'no', `${checklists.map(c => c.name).join(', ')}: ${named ? `${named} checklist` : 'no guideline named'}; ${withPage.length} item(s) with a page or line number${na.length ? `, ${na.length} marked not applicable` : ''}${guide && named && !ok ? ` (the article type needs ${guide})` : ''}`);
+    }
+  }
+
+  {
+    // the checklist's own rows: the table rows of a Word checklist (item, recommendation, location, comment), else its
+    // lines; a row answering an item names where it is reported, a row marked not applicable says why
+    const T = RS.TYPES.find(t => t.key === items._type.key);
+    const guide = T?.guideline || null;
+    const rows = checklists.flatMap(c => (c.tables?.length ? c.tables.flatMap(t => t.rows.slice(1).map(r => r.map(x => String(x || '').trim()))) : String(c.text || '').split('\n').map(l => l.split('\t').map(x => x.trim()))))
+      .filter(r => r.join(' ').trim().length > 15 && !/^\s*(?:section|topic|item|checklist item|recommendation)\b/i.test(r.join(' ')));
+    const idOf = r => (r.find(c => /^\d{1,2}[a-z]?(?:\s*[,&]\s*[a-z])?$/i.test(c)) || '').toLowerCase();
+    const textOfRow = r => r.join(' | ');
+    const isNA = r => /\b(?:N\/?A|not applicable)\b/i.test(textOfRow(r));
+    const notReported = rows.filter(r => /\bnot reported\b/i.test(textOfRow(r)));
+    const reported = rows.filter(r => !isNA(r) && !/\bnot reported\b/i.test(textOfRow(r)));
+    const PAGE = /\b(?:page|pg\.?|p\.)\s*\d+|\b(?:lines?|ln\.?)\s*\d+|(?:^|\|)\s*\d{1,3}(?:\s*[-–,]\s*\d{1,3})*\s*(?:\||$)/i;
+    const HEAD = /\b(?:title|abstract|introduction|background|methods?|materials|results?|discussion|conclusions?|declarations?|ethic\w*|funding|acknowledg\w*|references?|figure|table|supplement\w*|statistical analysis|study design|participants|limitations?)\b/i;
+    // (no checklist attached: the point above is No; these wait for the file rather than repeat it in the Report)
+    const noChecklist = what => (!guide ? ans('na', `No reporting guideline applies to this article type (${items._type.kind})`) : ans(null, `No ${guide} checklist attached: ${what} cannot be checked – upload the checklist the authors sent`, [], 'manual'));
+    if (!checklists.length || !rows.length) {
+      for (const k of ['chk-locations', 'chk-excerpts', 'chk-subitems', 'chk-na']) items[k] = noChecklist(k === 'chk-na' ? 'its NA items' : k === 'chk-subitems' ? 'its sub-items' : 'its locations');
+      if (checklists.length && !rows.length) for (const k of ['chk-locations', 'chk-excerpts', 'chk-subitems', 'chk-na']) items[k] = ans(null, 'No items could be read from the checklist file: the editor checks it', [], 'manual');
+    } else {
+      // heading and page number in each reported item
+      const noLoc = reported.filter(r => !(PAGE.test(textOfRow(r)) && HEAD.test(r.slice(1).join(' '))));
+      items['chk-locations'] = ans(noLoc.length ? 'no' : 'yes', noLoc.length ? `${noLoc.length} of ${reported.length} reported item(s) without both a heading and a page number` : `All ${reported.length} reported items give the heading and page number`, noLoc.slice(0, 15).map(r => `Item ${idOf(r) || '?'}: “${clip(textOfRow(r), 140)}”`));
+      // an excerpt of the manuscript (eight words or more, in quotation marks or not) found word for word in it
+      const mk = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+      const ms = mk(body);
+      const excerpt = r => {
+        const cands = r.flatMap(c => [...c.matchAll(/[“"']([^”"']{30,})[”"']/g)].map(m => m[1]).concat(c.split(/\s*[;|]\s*/).filter(x => words(x) >= 8)));
+        return cands.find(x => { const k = mk(x).split(' ').slice(0, 12).join(' '); return k.split(' ').length >= 6 && ms.includes(k); }) || null;
+      };
+      const noEx = reported.filter(r => !excerpt(r));
+      items['chk-excerpts'] = ans(noEx.length ? 'no' : 'yes', noEx.length ? `${noEx.length} of ${reported.length} reported item(s) without a text excerpt found in the manuscript` : `All ${reported.length} reported items quote the manuscript word for word`, noEx.slice(0, 15).map(r => `Item ${idOf(r) || '?'}: “${clip(textOfRow(r), 140)}”`));
+      // each item and sub-item on a row of its own, answered
+      const ids = rows.map(idOf).filter(Boolean);
+      const merged = ids.filter(i => /[,&]/.test(i));
+      const empty = rows.filter(r => idOf(r) && !isNA(r) && !PAGE.test(textOfRow(r)) && !excerpt(r) && r.filter(c => c.length > 3).length <= 2);
+      const nums = uniq(ids.map(i => +i.match(/\d+/)[0]));
+      const missingNums = nums.length ? Array.from({ length: Math.max(...nums) }, (x, k) => k + 1).filter(k => !nums.includes(k)) : [];
+      const sub = [...merged.map(i => `Items ${i} answered together – answer each sub-item separately`), ...empty.slice(0, 10).map(r => `Item ${idOf(r)}: no location or comment`), ...(missingNums.length && missingNums.length < nums.length ? [`Item number(s) missing from the checklist: ${missingNums.join(', ')}`] : [])];
+      items['chk-subitems'] = !ids.length ? ans(null, `${rows.length} row(s) read but no item numbers (1, 2a, 2b …): the editor checks that every item and sub-item is answered`, [], 'manual')
+        : ans(sub.length ? 'no' : 'yes', sub.length ? `${sub.length} problem(s) with the items and sub-items` : `All ${ids.length} items and sub-items answered on rows of their own`, sub);
+      // NA justified; no "Not reported"
+      const bareNA = rows.filter(r => isNA(r) && words(textOfRow(r).replace(/\b(?:N\/?A|not applicable)\b/gi, '').replace(/^\s*\S+/, '')) < 6);
+      const naDet = [...notReported.slice(0, 10).map(r => `“Not reported”: item ${idOf(r) || '?'} – “${clip(textOfRow(r), 120)}”`), ...bareNA.slice(0, 10).map(r => `NA without a reason: item ${idOf(r) || '?'} – “${clip(textOfRow(r), 120)}”`)];
+      items['chk-na'] = ans(naDet.length ? 'no' : 'yes', naDet.length ? `${notReported.length} “Not reported” and ${bareNA.length} unjustified “Not applicable” item(s)` : `${rows.filter(isNA).length} not-applicable item(s), each justified; no “Not reported”`, naDet);
+    }
+    // the guideline named in the ethical approval statement
+    const ethicsHead = body.match(/(?:^|\n)\s*(?:\d+(?:\.\d+)*\.?\s*)?(?:ethic(?:al|s)\b[^\n]{0,40}|institutional review board[^\n]{0,30})\n([^\n]+(?:\n[^\n]+)?)/i);
+    const ethicsSent = body.match(/[^.\n]*\b(?:ethic(?:al|s) (?:approval|committee|clearance|statement)|approved by the)\b[^.\n]*\.(?:[^.\n]*\.){0,2}/i);
+    const ethics = ethicsHead?.[1] || ethicsSent?.[0] || '';
+    if (!guide) items['chk-ethics'] = ans('na', `No reporting guideline applies to this article type (${items._type.kind})`);
+    else if (!ethics) items['chk-ethics'] = ans('no', `No Ethical Approval statement was found to name the ${guide} guideline`);
+    else {
+      const names = guide.split(/\s+or\s+/).map(g => g.replace(/[^A-Za-z-]/g, ''));
+      const said = names.find(g => new RegExp(`\\b${escRe(g)}\\b`, 'i').test(ethics));
+      items['chk-ethics'] = ans(said ? 'yes' : 'no', said ? `The Ethical Approval statement names the ${said} guideline` : `The Ethical Approval statement does not name the ${guide} guideline`, [`“${clip(ethics, 240)}”`]);
     }
   }
 
@@ -1811,6 +2541,45 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       const sOrder = callouts(body.replace(/\bFig(?:ure)?\.?\s*S(\d+)/g, 'Fig. $1x'), 'fig');
       void sOrder;
       items.supplementary = ans(det.length ? 'no' : 'yes', `Cited as ${used.map(([k, n]) => `“${k}” (${n}×)`).join(', ')}`, det);
+    }
+  }
+  {
+    // the supplementary figures and tables the text cites, against the supplementary files sent: each one there, and
+    // the values the text quotes with it found in it
+    const suppText = supplements.map(s => s.text || '').join('\n');
+    const suppTables = supplements.flatMap(s => s.tables || []);
+    for (const [key, kind, re, label] of [['supp-figures', 'figure', /\b(?:Fig(?:ure)?\.?\s*S|Supplementary (?:Fig(?:ure)?\.?|Figure)s?\s*)(\d+)/gi, 'Fig. S'], ['supp-tables', 'table', /\b(?:Table\s*S|Supplementary Tables?\s*)(\d+)/gi, 'Table S']]) {
+      const cited = new Map();
+      for (const s of sentencesOf(withoutTables(main))) {
+        let from = 0;
+        for (const m of s.matchAll(re)) {
+          const n = +m[1], seg = s.slice(from, m.index);
+          from = m.index + m[0].length;
+          const vals = uniq([...seg.matchAll(/(?<![\w.])\d+\.\d+(?:\s*%)?|(?<![\w.])\d+\s*%/g)].filter(v => !/(?:\bp|\bP|[χtFrZ]²?|df|r)\s*[=<>≤≥]\s*$/.test(seg.slice(Math.max(0, v.index - 6), v.index))).map(v => v[0].replace(/\s+/g, '')));
+          const c = cited.get(n) || { sentences: [], values: [] };
+          c.sentences.push(s); c.values.push(...vals.map(x => ({ x, s })));
+          cited.set(n, c);
+        }
+      }
+      if (!cited.size) { items[key] = ans('na', `No supplementary ${kind}s cited in the text`); continue; }
+      const names = [...cited.keys()].sort((a, b) => a - b).map(n => `${label}${n}`);
+      if (!supplements.length) { items[key] = ans(null, `The text cites ${listOf(names, 10)}: upload the supplementary files to compare them with the text`, [], 'manual'); continue; }
+      const det = [], ok = [];
+      let quoted0 = 0;
+      for (const n of [...cited.keys()].sort((a, b) => a - b)) {
+        const capRe = kind === 'figure' ? new RegExp(`\\b(?:Fig(?:ure)?\\.?\\s*S|Supplementary Fig(?:ure)?\\.?\\s*)${n}\\b`, 'i') : new RegExp(`\\b(?:Table\\s*S|Supplementary Table\\s*)${n}\\b`, 'i');
+        const tbl = kind === 'table' ? suppTables.filter(t => t.supplementary && +((t.caption || '').match(/S\s*(\d+)/i) || [])[1] === n || capRe.test(t.caption || '')) : [];
+        const present = capRe.test(suppText) || tbl.length;
+        if (!present) { det.push(`${label}${n}: cited in the text but not found in the supplementary files`); continue; }
+        // the values the text quotes with it: in that table, else anywhere in the supplementary text (captions, notes)
+        const have = numbersIn(tbl.length ? tbl.map(t => t.rows.flat().join(' | ')).join(' | ') : suppText);
+        const vals = cited.get(n).values;
+        quoted0 += vals.length;
+        const miss = vals.filter(v => !hasNumber(v.x, have));
+        if (miss.length && miss.length >= Math.ceil(vals.length / 2)) for (const v of miss) det.push(`${v.x} (${label}${n}): not in the supplementary ${kind} – “${clip(v.s, 150)}”`);
+        else ok.push(`${label}${n}: ${vals.length ? `${vals.length - miss.length} of ${vals.length} value(s) quoted found` : 'present (no values quoted)'}`);
+      }
+      items[key] = ans(det.length ? 'no' : (quoted0 || kind === 'table' ? 'yes' : null), det.length ? `${det.length} problem(s): supplementary ${kind}s missing or values not matching the text` : `${listOf(names, 10)} found in the supplementary files${quoted0 ? '; the values the text quotes match them' : kind === 'figure' ? ': the editor compares the figures with the text' : ''}`, [...det, ...ok], det.length || quoted0 || kind === 'table' ? 'auto' : 'manual');
     }
   }
 
@@ -1842,44 +2611,314 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     }
   }
 
-  // ---- Data integrity software
+  {
+    // two papers of one first author and year: a/b after the year; two first authors of one surname and year: their
+    // initials in the citations ("Li X et al., 2026; Li H et al., 2026")
+    if (!refs.length) items['ref-letters'] = ans('no', 'No reference list was found');
+    else {
+      const groups = new Map();
+      for (const r of refs) {
+        const sur = (r.firstAuthorSurname || r.authors?.[0]?.family || '').toLowerCase();
+        if (!sur || !Number.isFinite(r.year)) continue;
+        const k = `${sur}|${r.year}`;
+        groups.set(k, [...(groups.get(k) || []), r]);
+      }
+      const det = [];
+      let pairs = 0;
+      for (const [k, list] of groups) {
+        if (list.length < 2) continue;
+        pairs++;
+        const [sur, year] = k.split('|');
+        const Sur = list[0].firstAuthorSurname || list[0].authors?.[0]?.family || sur;
+        const init = r => (r.authors?.[0]?.given || '').replace(/[^A-Za-z]/g, '').charAt(0).toUpperCase();
+        const byInit = new Map();
+        for (const r of list) byInit.set(init(r), [...(byInit.get(init(r)) || []), r]);
+        // the same author (same initial): a, b, c ... after the year, each letter once
+        for (const [i, same] of byInit) {
+          if (same.length < 2) continue;
+          const sfx = same.map(r => r.yearSuffix || '');
+          if (sfx.some(x => !x) || uniq(sfx).length < sfx.length) det.push(`${Sur}${i ? ` ${i}` : ''} (${year}): ${same.length} references ${sfx.some(x => !x) ? 'without a/b after the year' : 'with the same letter'} – ${same.map(r => `[${r.index}]`).join(', ')}`);
+        }
+        // different authors of one surname: their initials in the citations
+        if (byInit.size >= 2) {
+          const plain = [...body.matchAll(new RegExp(`\\b${escRe(Sur)}\\s+(?:et\\.?\\s*al\\.?|and\\s+[A-Z][\\w-]+|&\\s*[A-Z][\\w-]+)?,?\\s*\\(?${year}[a-z]?\\b`, 'g'))];
+          if (plain.length) det.push(`${Sur} (${year}): ${byInit.size} different first authors (${[...byInit.keys()].filter(Boolean).map(i => `${Sur} ${i}`).join(', ')}) but ${plain.length} citation(s) without their initials – “${around(body, plain[0].index, plain[0][0].length, 90)}”`);
+        }
+      }
+      items['ref-letters'] = !pairs ? ans('na', 'No two references share the first author’s surname and year') : ans(det.length ? 'no' : 'yes', det.length ? `${det.length} reference group(s) not told apart` : `All ${pairs} groups of references sharing a surname and year are told apart (a/b letters or initials)`, det);
+    }
+  }
+  {
+    // books and chapters: Chapter Author(s) (Year). Chapter Title. In: Editors (eds.), Book Title, Edition, Publisher,
+    // City, pp. range
+    const PUBLISHER = /\b(?:[A-Z][\w&.-]*\s+)*(?:Press|Publish\w*|Springer(?:\s+\w+)?|Elsevier|Wiley(?:-\w+)?|CRC|Academic|Pearson|McGraw[- ]Hill|Taylor\s*&\s*Francis|Routledge|Wolters Kluwer|Lippincott[\w\s&]*|Saunders|Mosby|Thieme|Karger|Humana|Woodhead|IntechOpen|InTech|Bentham[\w\s]*|CABI|Jaypee[\w\s]*|Nova Science)\b/;
+    // a chapter ("... In: ...") or a book: no journal volume and pages, and a publisher, an edition or no journal at all
+    const isChapter = r => r.type === 'book-chapter' || /\.\s+In:\s/.test(r.raw || '');
+    const isBook = r => r.type === 'book' || r.looksLikeBook || (!r.volume && !r.issue && !r.doi && !r.looksLikeWeb && !(r.urls || []).length && (PUBLISHER.test(r.raw || '') || /\b\d+(?:st|nd|rd|th)\s+(?:ed|edn|edition)\b/i.test(r.raw || '') || (!r.journal && !r.pages && (r.title || '').length > 10)));
+    const books = refs.filter(r => isChapter(r) || isBook(r));
+    if (!books.length) items['book-format'] = ans('na', 'No book or book-chapter references');
+    else {
+      const det = [];
+      for (const r of books) {
+        const raw = String(r.raw || '');
+        const chapter = isChapter(r);
+        const pub = r.publisher || (raw.match(PUBLISHER) || [])[0];
+        const place = r.place || (pub && (raw.slice(raw.indexOf(pub) + pub.length).match(/^\s*,\s*([A-Z][A-Za-z.]+(?:\s[A-Z][A-Za-z.]+)*)/) || [])[1]);
+        const miss = [];
+        if (!r.authors?.length) miss.push('authors');
+        if (!Number.isFinite(r.year)) miss.push('year');
+        if (chapter) {
+          if (!/\bIn:\s/.test(raw)) miss.push('“In:” before the editors');
+          if (!r.editors || !/\(eds?\.?\)/i.test(raw)) miss.push('editors with “(eds.)”');
+          if (!r.bookTitle && !r.journal) miss.push('book title');
+          if (!/\bpp\.\s*\d+\s*[-–]\s*\d+/.test(raw)) miss.push('page range as “pp. x–y”');
+        }
+        if (!r.edition && !/\b\d+(?:st|nd|rd|th)\s+(?:ed|edn|edition)\b|\b(?:first|second|third|fourth|fifth|revised)\s+edition\b/i.test(raw)) miss.push('edition');
+        if (!pub) miss.push('publisher');
+        if (!place) miss.push('city');
+        if (miss.length) det.push(`[${r.index}] ${chapter ? 'Chapter' : 'Book'} without ${miss.join(', ')}: ${clip(raw, 130)}`);
+      }
+      items['book-format'] = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} of ${books.length} book / chapter reference(s) incomplete or out of the PJPS order` : `All ${books.length} book / chapter reference(s) in the PJPS order`, det);
+    }
+  }
+
+  // ---- Data integrity software: the Full Screening Report's modules (Modules 2 and 3 worked out here when no report
+  // is picked: they need only the manuscript)
   {
     const r = screening;
+    const pick = 'Pick the manuscript’s Full Screening Report to read';
+    const lines = r?.screening?.lines || {};
+    // Module 1: references found, not retracted, links, journals, duplicates, self-citation, indexing, age
+    {
+      const s = r?.references?.summary;
+      if (!s) items['int-m1'] = ans(null, `${pick} Module 1 (the references checked against the databases)`, [], 'manual');
+      else {
+        const j = r.journals?.summary || {};
+        const flags = (r.indicators?.flags || []).filter(f => f.severity !== 'info' && f.severity !== 'low');
+        const det = [s.suspicious && `${s.suspicious} reference(s) not found in any database (possibly fabricated)`, s.unverified && `${s.unverified} unverified`, s.retracted && `${s.retracted} retracted work(s) cited`,
+          s.miscited && `${s.miscited} reference(s) with wrong details`, s.links?.broken && `${s.links.broken} broken link(s)`, j.predatory && `${j.predatory} predatory journal(s)`, j.hijackedClones && `${j.hijackedClones} hijacked journal clone(s)`,
+          s.notIndexed && `${s.notIndexed} reference(s) in journals not indexed`, s.ages && (s.ages.y6to10 + s.ages.y11to20 + s.ages.older) && `${s.ages.y6to10 + s.ages.y11to20 + s.ages.older} reference(s) older than 5 years`,
+          ...flags.slice(0, 6).map(f => f.message), lines.selfPjps && `Citation pattern: ${lines.selfPjps}`].filter(Boolean);
+        const bad = s.suspicious || s.retracted || s.unverified || s.miscited || s.links?.broken || j.predatory || j.hijackedClones || s.notIndexed || flags.length || (s.ages && s.ages.y6to10 + s.ages.y11to20 + s.ages.older);
+        items['int-m1'] = ans(bad ? 'no' : 'yes', `Module 1: ${lines.bibliography || `${s.verified} of ${s.total} verified`}`, det);
+      }
+    }
+    // Module 2: PJPS style (the report's, else worked out here from the references)
+    {
+      const cp = r?.compliance || (refs.length ? C.checkCompliance(refs, { records: [], body, nlm: await nlmP }) : null);
+      if (!cp) items['int-m2'] = ans(refs.length ? null : 'no', refs.length ? `${pick} Module 2` : 'No reference list was found', [], refs.length ? 'manual' : 'auto');
+      else {
+        const bad = (cp.entries || []).filter(e => e.deviations?.some(d => d.severity !== 'info'));
+        const det = bad.slice(0, 15).map(e => `[${e.index}] ${e.deviations.filter(d => d.severity !== 'info').map(d => d.message).slice(0, 3).join('; ')}`);
+        items['int-m2'] = ans(bad.length || cp.summary?.inTextIssues ? 'no' : 'yes', `Module 2${r?.compliance ? '' : ' (worked out from the manuscript)'}: ${cp.summary ? `${cp.summary.score}% PJPS compliant, ${cp.summary.nonCompliant} reference(s) to fix${cp.summary.inTextIssues ? `, ${cp.summary.inTextIssues} in-text problem(s)` : ''}` : `${bad.length} reference(s) to fix`}`, det);
+      }
+    }
+    // Module 3: citations against the list, claims their sources do not support, citation patterns
+    {
+      let ct = r?.citations && !r.citations.error ? r.citations : null;
+      if (!ct && refs.length) { try { ct = require('../checks/citation').checkCitations(body, refs); } catch (e) { ct = null; } }
+      const c = ct?.summary;
+      if (!c) items['int-m3'] = ans(refs.length ? null : 'no', refs.length ? `${pick} Module 3` : 'No reference list was found', [], refs.length ? 'manual' : 'auto');
+      else {
+        const unsupported = (r?.claims?.claims || []).flatMap(x => (x.citations || []).filter(y => y.verdict === 'unsupported')).length;
+        const det = [c.missing && `${c.missing} citation(s) not in the reference list`, c.uncited && `${c.uncited} reference(s) never cited`, c.yearMismatch && `${c.yearMismatch} year mismatch(es)`, c.spelling && `${c.spelling} author spelling mismatch(es)`,
+          c.etAlIssues && `${c.etAlIssues} “et al.” problem(s)`, c.orderIssues && `${c.orderIssues} ordering problem(s)`, c.blocks && `${c.blocks} citation block(s)`, unsupported && `${unsupported} citation(s) not supporting their claim`,
+          ...(ct.missing || []).slice(0, 5).map(m => `Not in the list: ${clip(m.citation || m.text || m.key || JSON.stringify(m), 80)}`)].filter(Boolean);
+        const bad = c.missing || c.uncited || c.yearMismatch || c.spelling || c.etAlIssues || c.orderIssues || c.blocks || unsupported;
+        items['int-m3'] = ans(bad ? 'no' : 'yes', `Module 3${r?.citations && !r.citations.error ? '' : ' (worked out from the manuscript)'}: ${c.citations} citation(s) of ${c.references} reference(s); ${bad ? 'mismatches to resolve' : 'all matched'}`, det);
+      }
+    }
+    // Module 4: paper-mill signals
+    {
+      const pm = r?.papermill;
+      if (!pm?.risk) items['int-m4'] = ans(null, `${pick} Module 4 (paper-mill signals)`, [], 'manual');
+      else {
+        const sig = (pm.signals || []).filter(x => x.code !== 'published-pjps' && x.severity !== 'info');
+        items['int-m4'] = ans(pm.risk.level === 'LOW' && !sig.some(x => x.severity === 'high' || x.severity === 'medium') ? 'yes' : 'no', `Module 4: paper-mill risk ${pm.risk.level} (score ${pm.risk.score})`, sig.slice(0, 12).map(x => `${x.severity}: ${x.title}`));
+      }
+    }
+    // Module 5: image integrity
+    {
+      const im = r?.images?.summary;
+      if (!r) items['int-m5'] = ans(null, `${pick} Module 5 (image integrity)`, [], 'manual');
+      else if (!im) items['int-m5'] = ans(null, `Module 5 was not run with this report (${clip(r.imagesNote || 'no figures report', 120)}): run it or the editor checks the figures`, [], 'manual');
+      else items['int-m5'] = ans(im.findings ? 'no' : 'yes', `Module 5: ${lines.images || `${im.level}, ${im.findings} finding(s) in ${im.panels} panels`}`, (r.images.findings || []).slice(0, 10).map(f => `${f.level}: ${clip(f.description || f.title || f.category || '', 160)}`));
+    }
+    // PJPS Scribe: spelling and grammar (the language areas of clarity and style are suggestions)
+    {
+      const lg = r?.language && !r.language.error && !r.language.pending ? r.language.summary : null;
+      if (!lg) items['int-scribe'] = ans(null, r ? `PJPS Scribe was not run with this report${r.language?.error ? ` (${clip(r.language.error, 100)})` : ''}: run it from PJPS Scribe` : `${pick} PJPS Scribe`, [], 'manual');
+      else {
+        const ex = (r.language.examples || []).slice(0, 8).map(x => clip(typeof x === 'string' ? x : `${x.text || x.original || ''} → ${x.suggestion || x.replacement || ''}`, 140));
+        items['int-scribe'] = ans(lg.spelling || lg.grammar ? 'no' : 'yes', `PJPS Scribe: ${lines.language || `language score ${lg.score}/100`}`, ex);
+      }
+    }
+    // the Preliminary Review Sheet
+    {
+      const rs = r?.reviewSheet;
+      if (!rs || rs.error) items['int-review'] = ans(null, r ? `The Preliminary Review Sheet was not filled with this report${rs?.error ? ` (${clip(rs.error, 100)})` : ''}` : `${pick} the Preliminary Review Sheet`, [], 'manual');
+      else {
+        const no = (rs.items || []).filter(i => i.value === 'no');
+        items['int-review'] = ans(no.length ? 'no' : 'yes', `Preliminary Review Sheet: ${lines.reviewSheet || (no.length ? `${no.length} point(s) to correct` : 'nothing to correct')}`, no.map(i => `No: ${i.label}${i.evidence ? ` – ${clip(i.evidence, 120)}` : ''}`));
+      }
+    }
+    // overall: the report's recommendation and every module above
     if (!r) items.integrity = ans(null, 'Pick the manuscript’s Full Screening Report to read the data integrity results', [], 'manual');
     else {
       const sc = r.screening || {};
-      const pm = r.papermill?.risk?.level, im = r.images?.summary?.level, pl = r.plagiarism?.summary?.level;
-      const det = [
-        pm && `Paper mill risk: ${pm}`, im && `Image integrity: ${im}`, pl && `Similarity: ${{ good: 'acceptable', warn: 'to check', bad: 'high' }[pl] || pl}`,
-        r.references?.summary && `References: ${r.references.summary.suspicious || 0} not found, ${r.references.summary.retracted || 0} retracted`,
-        sc.recommendationLabel && `Recommendation: ${sc.recommendationLabel}`, ...(sc.reasons || []).slice(0, 6)
-      ].filter(Boolean);
-      const okay = (!pm || pm === 'LOW') && (!im || im === 'LOW') && pl !== 'bad' && !(r.references?.summary?.retracted > 0) && (!sc.recommendation || sc.recommendation === 'proceed');
-      items.integrity = ans(okay ? 'yes' : 'no', `Full Screening Report${r.meta?.manuscriptCode ? ` ${r.meta.manuscriptCode}` : ''}: ${okay ? 'no integrity concern' : 'concerns to resolve before publication'}`, det);
+      const mods = ['int-m1', 'int-m2', 'int-m3', 'int-m4', 'int-m5', 'int-scribe', 'int-review'];
+      const noMods = mods.filter(k => items[k].value === 'no');
+      const pl = r.plagiarism?.summary?.level;
+      const det = [sc.recommendationLabel && `Recommendation: ${sc.recommendationLabel}`, ...(sc.reasons || []).slice(0, 6), pl && `Similarity: ${{ good: 'acceptable', warn: 'to check', bad: 'high' }[pl] || pl}`,
+        ...noMods.map(k => `${PARAMS[k][0]}: findings to resolve`)].filter(Boolean);
+      // the editor's go-ahead: the report recommends proceeding and no module has strong findings (style and language
+      // findings alone are corrected in proof)
+      const blocking = noMods.filter(k => !['int-m2', 'int-scribe', 'int-m3'].includes(k));
+      const okay = (!sc.recommendation || sc.recommendation === 'proceed') && !blocking.length && pl !== 'bad';
+      items.integrity = ans(okay ? 'yes' : 'no', `Full Screening Report${r.meta?.manuscriptCode ? ` ${r.meta.manuscriptCode}` : ''}: ${okay ? `satisfactory to proceed${noMods.length ? ` (${noMods.map(k => PARAMS[k][0].replace(/\s*\(.*$/, '')).join(', ')} to correct in proof)` : ''}` : 'concerns to resolve before the next step'}`, det);
     }
   }
 
   const type = items._type;
   delete items._type;
+  // where each point is in the manuscript (heading and page), for the Report
+  const loc = locator({ body, S, docx, caps, tables, refsText, declStart, cells: cellLines });
+  const parts = {};
+  for (const k of uniq(Object.values(PARTS).flat())) parts[k] = loc.part(k);
+  for (const [k, a] of Object.entries(items)) a.where = loc.item(k, a, parts);
   const sheet = {
     msNo: manuscriptNo || (String(filename).match(/(?:G\.?P|PJPS|MS)[-_\s.]*(\d{4,6})/i) || String(filename).match(/\b(\d{5})\b/) || [])[1] || '',
-    title, filename, articleType: type, items, comments: '',
+    version: '', title, filename, articleType: type, items, comments: '', parts, pages: docx ? docx.pages : 'estimated',
     // the tables read from the file, for the editor to review (a few rows of each)
     figures: figs,
     tables: tables.slice(0, 30).map(t => ({ number: t.number, supplementary: t.supplementary, caption: clip(t.caption, 300), footnote: clip(t.footnote, 500), size: [t.rows.length, Math.max(0, ...t.rows.map(r => r.length))], rows: t.rows.slice(0, 80).map(r => r.slice(0, 12).map(c => clip(c, 80))), ...(t.spans ? { spans: t.spans.slice(0, 80).map(r => r.slice(0, 12)) } : {}) })),
-    sources: { docx: !!docx, doc: !docx && !!word, tables: tables.length, figureFiles: figures.length, checklists: checklists.map(c => c.name), screeningId: screening?.id || null, ai: ai?.model || null },
+    sources: { docx: !!docx, doc: !docx && !!word, tables: tables.length, figureFiles: figures.length, checklists: checklists.map(c => c.name), supplements: supplements.map(s => s.name), screeningId: screening?.id || null,
+      ai: ai?.model || abstractAi?.model || null, aiReadings: [ai && 'title, abstract, introduction, limitations', abstractAi && 'abstract vs methods and results', sectionsAi && 'results, discussion and conclusion'].filter(Boolean) },
     checkedAt: new Date().toISOString()
   };
   return finish(sheet);
 }
 
-/** The counts and the outcome, after any answer changed */
+/**
+ * The places of the manuscript: part(key) -> "Results, p. 6" (the section's heading and the page it starts on);
+ * item(key, answer, parts) -> the places of the passages its details quote (up to three), else of its parts. Pages are
+ * Word's own when the file keeps its page layout, else about 450 words a page ("p. ~6").
+ */
+function locator({ body, S, docx, caps, tables, refsText, declStart, cells = new Set() }) {
+  const key = s => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  // the body's letters and digits, each with its place in the body
+  let bk = '';
+  const at = [];
+  for (let i = 0; i < body.length; i++) { const c = body[i].toLowerCase(); if (/[\p{L}\p{N}]/u.test(c)) { bk += c; at.push(i); } }
+  const paraKeys = docx ? docx.paras.map(p => key(p.text)) : null;
+  const approx = !docx || docx.pages !== 'word';
+  const pageAt = (snippet, pos) => {
+    const k = key(snippet).slice(0, 40);
+    if (docx && k.length >= 6) {
+      let i = paraKeys.findIndex(p => p === k);
+      if (i < 0) i = paraKeys.findIndex(p => p.includes(k));
+      if (i >= 0 && docx.paras[i].page) return docx.paras[i].page;
+    }
+    // estimated from the words before it (an old Word file or a PDF; a Word passage not found paragraph by paragraph)
+    if (pos == null || pos < 0) return null;
+    return Math.floor(words(body.slice(0, pos)) / 450) + 1;
+  };
+  const pg = (snippet, pos) => { const p = pageAt(snippet, pos); return p ? `p. ${approx ? '~' : ''}${p}` : ''; };
+  // the section heading and the subheading above a place ("Results – Antioxidant activity")
+  const headingAt = pos => {
+    const h = [...S.heads].filter(x => x.start <= pos).pop();
+    if (!h) return pos < (S.heads[0]?.start ?? 400) ? 'Title page' : '';
+    const main = clip(h.line.replace(/^\s*\d+(?:\.\d+)*\.?\s*/, '').trim(), 50);
+    const lines = body.slice(h.start + h.line.length, pos).split('\n');
+    // a subheading: a short line of words (not a table cell, a caption, a value or a sentence)
+    const sub = [...lines].reverse().slice(1).find(l => {
+      const t = l.trim();
+      return t.length >= 4 && t.length <= 90 && !/[.:;,*]$/.test(t) && words(t) <= 12 && /^(?:\d+(?:\.\d+)*\.?\s+)?[A-Z]/.test(t) && /[A-Za-z]{3,}/.test(t)
+        && !/^(?:fig(?:ure)?s?|table)\b/i.test(t) && !/\t|±|=|\d\s*%/.test(t) && !cells.has(t.replace(/\s+/g, ' ')) && (t.match(/\d/g) || []).length <= t.length / 4;
+    });
+    if (!sub) return main;
+    const subT = clip(sub.trim().replace(/^\s*\d+(?:\.\d+)*\.?\s*/, ''), 50);
+    // a declaration under the last section ("Acknowledgments") is a place of its own
+    return /^(?:acknowledge?ments?|authors?['’]?\s*contributions?|funding|conflicts? of interest|competing interests?|data availability|ethic|declarations?)/i.test(subT) ? subT : `${main} – ${subT}`;
+  };
+  const posOf = snippet => {
+    const k = key(snippet).slice(0, 40);
+    if (k.length < 6) return -1;
+    const i = bk.indexOf(k);
+    return i >= 0 ? at[i] : -1;
+  };
+  const place = snippet => {
+    const pos = posOf(snippet);
+    if (pos < 0) { const p = docx ? pageAt(snippet, null) : null; return p ? `p. ${approx ? '~' : ''}${p}` : ''; }
+    return [headingAt(pos), pg(snippet, pos)].filter(Boolean).join(', ');
+  };
+  const PART_LABEL = { title: 'Title page', abstract: 'Abstract', keywords: 'Keywords', introduction: 'Introduction', methods: 'Materials and Methods', results: 'Results', discussion: 'Discussion', conclusion: 'Conclusion', declarations: 'Declarations', references: 'References', figures: 'Figure legends', tables: 'Tables' };
+  const part = k => {
+    if (k === 'title') return `Title page, p. ${approx && docx ? '~' : ''}1`;
+    if (k === 'figures') { const c = caps[0]; return c ? `Figure legends (Fig. ${c.n}${caps.length > 1 ? `–${caps[caps.length - 1].n}` : ''}), ${pg(c.text, body.indexOf(c.text))}`.replace(/, $/, '') : PART_LABEL.figures; }
+    if (k === 'tables') { const t = tables.find(x => x.caption); return t ? `${clip(t.caption.match(/^Table\s*S?\s*\d+/i)?.[0] || 'Tables', 20)}${tables.length > 1 ? ' and the other tables' : ''}, ${pg(t.caption, body.indexOf(t.caption))}`.replace(/, $/, '') : PART_LABEL.tables; }
+    if (k === 'references') { const first = String(refsText || '').trim().split('\n')[0] || ''; const p = pageAt(first, null); return `References${p ? `, p. ${approx ? '~' : ''}${p}` : ''}`; }
+    if (k === 'declarations') { const m = body.match(declStart); return m ? `${clip(m[0].trim(), 40)}, ${pg(m[0].trim(), m.index)}`.replace(/, $/, '') : 'Declarations'; }
+    const h = S.at(k);
+    if (!h && k === 'conclusion' && S.at('discussion')) return `${part('discussion').replace(/,.*$/, '')} (its end)`;
+    if (!h) return PART_LABEL[k] || k;
+    return `${clip(h.line.replace(/^\s*\d+(?:\.\d+)*\.?\s*/, '').trim(), 50)}, ${pg(h.line, h.start)}`.replace(/, $/, '');
+  };
+  const item = (k, a, parts) => {
+    // the passages the details quote (“…”), placed one by one
+    const qs = [];
+    for (const d of [a.evidence, ...(a.details || [])].slice(0, 8)) for (const m of String(d || '').matchAll(/“([^”]{8,})”/g)) qs.push(m[1].replace(/…$/, ''));
+    const found = uniq(qs.slice(0, 6).map(place).filter(Boolean)).slice(0, 3);
+    const own = (PARTS[k] || []).map(p => parts[p]).filter(Boolean);
+    // a cross-section point names both sides even when only one is quoted
+    if (found.length) return uniq([...found, ...(own.length > 1 ? own.filter(o => !found.some(f => f.split(',')[0].split(' – ')[0] === o.split(',')[0])) : [])]).slice(0, 4).join('; ');
+    if (own.length) return own.join('; ');
+    if (LOCATED_IN[k]) return LOCATED_IN[k];
+    if (/^(?:int-|integrity$)/.test(k) || k === 'screening') return 'Full Screening Report';
+    if (/^(?:chk-|reporting-checklist)/.test(k)) return k === 'chk-ethics' ? parts.declarations || 'Declarations' : 'Reporting checklist (attached file)';
+    return 'Whole manuscript';
+  };
+  return { part, item, place };
+}
+
+/** The part of the manuscript a point belongs to, for the Report's order: the first place it was found in ("Results,
+ * p. 6": the Results), else the parts it is about */
+const WHERE_PART = [[/^Title page/i, 'title'], [/^Abstract/i, 'abstract'], [/^Key ?words/i, 'keywords'], [/^(?:Introduction|Background)/i, 'introduction'], [/Method|^Experimental/i, 'methods'],
+  [/^Results/i, 'results'], [/^Figure|^Fig\b/i, 'figures'], [/^Table/i, 'tables'], [/^Discussion/i, 'discussion'], [/^Conclusion/i, 'conclusion'],
+  [/^(?:Acknowledg|Authors?|Funding|Conflicts?|Competing|Data availability|Ethic|Declarations?)/i, 'declarations'], [/^References/i, 'references']];
+const partOf = (k, where = '') => {
+  const first = String(where || '').split(';')[0].trim();
+  const hit = first && WHERE_PART.find(([re]) => re.test(first));
+  if (hit && !/^(?:int-|integrity$)/.test(k)) return hit[1];
+  return (PARTS[k]?.[0]) || (/^(?:chk-|reporting-checklist)/.test(k) ? 'checklist' : /^(?:int-|integrity$)/.test(k) || k === 'screening' ? 'screening' : 'whole');
+};
+
+/**
+ * The Report: every point answered No, with its parameter, what is not compliant, where (heading and page) and what to
+ * change, in the manuscript's order (Title, Abstract, Introduction, Methods, Results, Discussion, Conclusion ...)
+ */
+function reportOf(sheet) {
+  const rows = [];
+  ITEMS.forEach((it, i) => {
+    const a = sheet.items[it.key];
+    if (!a || a.value !== 'no') return;
+    const changed = a.auto !== 'no';
+    const finding = a.note ? a.note : changed ? 'Marked No by the editor' : [a.evidence, ...(a.details || []).slice(0, 4)].filter(Boolean).join(' • ');
+    rows.push({ key: it.key, order: [PART_ORDER.indexOf(partOf(it.key, a.where)), i], parameter: PARAMS[it.key]?.[0] || it.label, section: SECTIONS.find(s => s[0] === it.section)?.[1] || '',
+      finding: clip(finding, 900), location: a.where || (PARTS[it.key] || []).map(p => sheet.parts?.[p]).filter(Boolean).join('; ') || 'Whole manuscript', action: FIX[it.key] || 'Correct as noted.' });
+  });
+  rows.sort((x, y) => x.order[0] - y.order[0] || x.order[1] - y.order[1]);
+  return rows.map(({ order, ...r }, k) => ({ n: k + 1, ...r }));
+}
+
+/** The counts, the outcome and the Report, after any answer changed */
 function finish(sheet) {
   // (a checklist saved before a point was added is counted on the points it has)
   const v = ITEMS.filter(i => sheet.items[i.key]).map(i => sheet.items[i.key].value ?? null);
   const s = { yes: v.filter(x => x === 'yes').length, no: v.filter(x => x === 'no').length, na: v.filter(x => x === 'na').length, open: v.filter(x => x == null).length, total: v.length };
   sheet.summary = s;
   sheet.outcome = s.no ? 'corrections' : s.open ? 'to-check' : 'ready';
+  sheet.report = reportOf(sheet);
   return sheet;
 }
 
@@ -1888,6 +2927,7 @@ function applyEdits(sheet, e = {}) {
   for (const [k, val] of Object.entries(e.items || {})) if (sheet.items[k] && ['yes', 'no', 'na', null].includes(val)) sheet.items[k].value = val;
   for (const [k, val] of Object.entries(e.notes || {})) if (sheet.items[k]) sheet.items[k].note = String(val || '').slice(0, 1000);
   if (e.msNo !== undefined) sheet.msNo = String(e.msNo).slice(0, 40);
+  if (e.version !== undefined) sheet.version = String(e.version).slice(0, 20);
   if (e.title !== undefined) sheet.title = String(e.title).slice(0, 400);
   if (e.comments !== undefined) sheet.comments = String(e.comments).slice(0, 4000);
   return finish(sheet);
@@ -1912,13 +2952,56 @@ function withText(tr, c, text) {
   return tr.replace(cell, newCell);
 }
 
+/** A form cell with its text set (its paragraph and run formatting kept; "DD-MM-YYYY" and other text replaced) */
+function setCell(cell, text, { bold = null } = {}) {
+  const runs = cell.match(/<w:r[ >][\s\S]*?<\/w:r>/g) || [];
+  // the run's own formatting, else the paragraph mark's
+  let rPr = runs[0]?.match(/<w:rPr>[\s\S]*?<\/w:rPr>/)?.[0] || cell.match(/<w:pPr>[\s\S]*?(<w:rPr>[\s\S]*?<\/w:rPr>)[\s\S]*?<\/w:pPr>/)?.[1] || '';
+  if (bold === false) rPr = rPr.replace(/<w:b\/>|<w:bCs\/>/g, '');
+  const run1 = `<w:r>${rPr}<w:t xml:space="preserve">${esc(text)}</w:t></w:r>`;
+  if (runs.length) { let done = false; return cell.replace(/<w:r[ >][\s\S]*?<\/w:r>/g, () => (done ? '' : (done = true, run1))); }
+  return /<w:p\b[^>]*\/>/.test(cell) ? cell.replace(/<w:p\b([^>]*)\/>/, `<w:p$1>${run1}</w:p>`) : cell.replace(/<\/w:p>/, `${run1}</w:p>`);
+}
+
+/** The Report as a Word table: S. No., Parameter, Non-Compliance, Location (Heading & page No.), Corrective Action */
+function reportTable(rows) {
+  const W = [600, 1900, 3200, 1800, 2490];
+  const border = '<w:tblBorders>' + ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(s => `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="000000"/>`).join('') + '</w:tblBorders>';
+  const tc = (t, w, { head = false } = {}) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/>${head ? '<w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/>' : ''}<w:vAlign w:val="${head ? 'center' : 'top'}"/></w:tcPr><w:p><w:pPr>${head ? '<w:jc w:val="center"/>' : ''}<w:spacing w:before="20" w:after="20"/></w:pPr>${run(t, { bold: head, size: head ? 20 : 18 })}</w:p></w:tc>`;
+  const tr = (cells, head) => `<w:tr>${head ? '<w:trPr><w:tblHeader/></w:trPr>' : ''}${cells.map((c, i) => tc(c, W[i], { head })).join('')}</w:tr>`;
+  const head = tr(['S. No.', 'Parameter', 'Non-Compliance', 'Location (Heading & page No.)', 'Corrective Action'], true);
+  const body = rows.length ? rows.map(r => tr([String(r.n), r.parameter, r.finding, r.location, r.action])).join('') : tr(['—', 'No point is answered No', '—', '—', '—']);
+  return `<w:tbl><w:tblPr><w:tblW w:w="9990" w:type="dxa"/><w:tblInd w:w="-185" w:type="dxa"/>${border}<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>${W.map(w => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>${head}${body}</w:tbl>`;
+}
+
 async function toDocx(sheet) {
+  if (!sheet.report) finish(sheet);
   const z = await JSZip.loadAsync(fs.readFileSync(TEMPLATE));
   let xml = await z.file('word/document.xml').async('string');
-  const tbl = xml.match(TBL_RE)[0];
+  const tbls = xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/g) || [];
+  const s = sheet.summary;
+  // the form's head: MS No, Version Number, Title, Date and the Yes / No / NA counts
+  const headTbl = tbls.find(t => /MS No:/.test(textOf(t)));
+  if (headTbl) {
+    const date = new Date(sheet.updatedAt || sheet.checkedAt || Date.now());
+    const dd = `${String(date.getDate()).padStart(2, '0')}-${String(date.getMonth() + 1).padStart(2, '0')}-${date.getFullYear()}`;
+    const VALUES = { 'MS No:': sheet.msNo || '', 'Version Number:': sheet.version || '', 'Title:': sheet.title || '', 'Date:': dd, 'Yes:': String(s.yes), 'No:': String(s.no), 'NA:': String(s.na) };
+    let filled = headTbl;
+    for (const tr of headTbl.match(TR_RE) || []) {
+      const cells = tr.match(TC_RE) || [];
+      let row = tr;
+      cells.forEach((c, i) => {
+        const v = VALUES[textOf(c).trim()];
+        if (v != null && cells[i + 1]) row = row.replace(cells[i + 1], setCell(cells[i + 1], v, { bold: false }));
+      });
+      filled = filled.replace(tr, row);
+    }
+    xml = xml.replace(headTbl, filled);
+  }
+  // the checklist: its section rows by their name, its question rows in the order of FORM_KEYS, a tick in Yes, No or NA
+  const tbl = (xml.match(/<w:tbl>[\s\S]*?<\/w:tbl>/g) || []).find(t => /Item checklist/.test(textOf(t))) || xml.match(TBL_RE)[0];
   const rows = tbl.match(TR_RE);
   const head0 = rows[0];
-  // the form's own rows: its section rows by their name, its question rows in the order of FORM_KEYS
   const secRows = new Map(), itemRows = new Map();
   let k = 0;
   for (const tr of rows.slice(1)) {
@@ -1942,12 +3025,10 @@ async function toDocx(sheet) {
     }
   }
   const filled = tbl.replace(rows.join(''), out.join(''));
-  const s = sheet.summary;
-  const head = [
-    para(`MS No: ${sheet.msNo || '—'}`, { bold: true, size: 22 }), para(`Title: ${sheet.title || ''}`, { size: 20 }),
-    para(`Checked: ${new Date(sheet.checkedAt).toISOString().slice(0, 10)} · ${s.yes} Yes, ${s.no} No, ${s.na} NA${s.open ? `, ${s.open} to check by the editor` : ''}`, { size: 20 })
-  ].join('');
-  const findings = [para('Findings', { bold: true, size: 24 })];
+  // after the checklist: the Report (every No), then the findings of each point, the figures and tables read
+  const report = [para('', { size: 20 }), para('Report', { bold: true, size: 24 }), reportTable(sheet.report || []),
+    para('Notes: the Report compiles all items marked "No" in the Checklist, with each identified error and the change required to resolve it (Corrective Action: only what must change for the parameter to move from No to Yes). For cross-section checks both locations are listed. Page numbers are those of the manuscript file' + (sheet.pages === 'word' ? '' : ' (about, “p. ~n”: the file does not keep its page layout)') + '.', { size: 16 })];
+  const findings = [para('Findings', { bold: true, size: 24 }), para(`Checked ${new Date(sheet.checkedAt).toISOString().slice(0, 10)} · ${s.yes} Yes, ${s.no} No, ${s.na} NA${s.open ? `, ${s.open} to check by the editor` : ''}`, { size: 18 })];
   let n = 0;
   for (const [, label, list] of SECTIONS) {
     for (const [key, q] of list) {
@@ -1958,6 +3039,7 @@ async function toDocx(sheet) {
       findings.push(para(`${n}. ${label} – ${clip(q, 120)}: ${v}`, { bold: true, size: 20 }));
       if (a.evidence) findings.push(para(a.evidence, { size: 18 }));
       for (const d of (a.value === 'no' || key === 'novelty' ? a.details : a.details.slice(0, 3)) || []) findings.push(para(`• ${d}`, { size: 18 }));
+      if (a.value === 'no' && a.where) findings.push(para(`Location: ${a.where}`, { size: 18 }));
       if (a.note) findings.push(para(`Editor: ${a.note}`, { size: 18 }));
     }
   }
@@ -1970,9 +3052,9 @@ async function toDocx(sheet) {
     for (const t of sheet.tables) findings.push(para(`${t.caption || '(no title)'} – ${t.size[0]} rows × ${t.size[1]} columns${t.footnote ? `; footnote: ${clip(t.footnote, 200)}` : '; no footnote'}`, { size: 18 }));
   }
   if (sheet.comments) findings.push(para('Comments', { bold: true, size: 22 }), para(sheet.comments, { size: 20 }));
-  xml = xml.replace(tbl, `${head}${filled}${findings.join('')}`);
+  xml = xml.replace(tbl, `${filled}${report.join('')}${findings.join('')}`);
   z.file('word/document.xml', xml);
   return z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
-module.exports = { analyse, finish, applyEdits, toDocx, readDocx, SECTIONS, ITEMS, _readFigures: readFigures, _figureChecks: figureChecks, _readChart: readChart };
+module.exports = { analyse, finish, applyEdits, toDocx, readDocx, SECTIONS, ITEMS, PARAMS, FIX, _readFigures: readFigures, _figureChecks: figureChecks, _readChart: readChart };

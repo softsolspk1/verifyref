@@ -33,7 +33,7 @@ async function manuscript() {
     p('Introduction'),
     p('Paracetamol is a widely used analgesic, and its overdose causes liver injury through oxidative stress (Smith ', { text: 'et al.', italics: true }, ', 2020). However, the protective effect of Nigella sativa oil remains unclear in this model (Jones et al., 2021). The present study aimed to evaluate the hepatoprotective effect of the oil.'),
     p('Materials and Methods'),
-    p('Paracetamol (purity 99%) was purchased from Sigma-Aldrich (St. Louis). Nigella sativa oil was obtained from a local market. Animals were treated as approved by the institutional ethics committee.'),
+    p('Paracetamol (purity 99%) was purchased from Sigma-Aldrich (St. Louis) and dissolved in 10 ml of saline. ', { text: 'Nigella sativa', italics: true }, ' oil was obtained from a local market. Animals were treated as approved by the institutional ethics committee.'),
     p('Data were analysed with SPSS (IBM Corp., Armonk, NY, USA) using one-way ANOVA followed by Tukey test.'),
     p('Results'),
     p('Alanine aminotransferase fell to 45.2 U/L (Table 1) (P < 0.05) and glutathione rose by 32.5% (Fig. 2). Liver sections are shown in Fig. 1. We observed less necrosis.'),
@@ -58,6 +58,21 @@ async function manuscript() {
     p('Jones D, Smith E and Lee F (2021). Nigella sativa in liver disease. Pak. J. Pharm. Sci., 34(1): 100-106.'),
     p('Smith G, Brown H and Green I (2020). Paracetamol hepatotoxicity. Toxicol. Lett., 320(4): 50-58.')
   ] }] });
+  return Packer.toBuffer(doc);
+}
+
+/** An ARRIVE checklist as authors send it: a table of items with their locations; one “Not reported”, one bare NA,
+ * two sub-items answered together */
+async function arriveChecklist() {
+  const row = cells => new TableRow({ children: cells.map(cell) });
+  const doc = new Document({ sections: [{ children: [p('ARRIVE 2.0 checklist'), new Table({ rows: [
+    row(['Item', 'Recommendation', 'Location in the manuscript']),
+    row(['1', 'Study design', 'Materials and Methods; page 2: “Animals were treated as approved by the institutional ethics committee.”']),
+    row(['2a,b', 'Sample size', 'Materials and Methods; page 2']),
+    row(['3', 'Inclusion and exclusion criteria', 'Not reported']),
+    row(['4', 'Randomisation', 'NA']),
+    row(['5', 'Blinding', 'Not applicable because the outcome was measured by an automated analyser, not by an observer.'])
+  ] })] }] });
   return Packer.toBuffer(doc);
 }
 
@@ -227,18 +242,22 @@ async function chartManuscript() {
   fd.append('file', new Blob([await manuscript()]), 'GP-16999 manuscript.docx');
   fd.append('ai', '12'); fd.append('si', '21'); fd.append('single', '4');
   fd.append('paperList', 'Ayesha Khan; Bilal Ahmad');
+  fd.append('checklist', new Blob([await arriveChecklist()]), 'ARRIVE checklist.docx');
   const t0 = Date.now();
   const res = await (await call('POST', '/api/galley', null, fd)).json();
   assert.ok(res.success, `checklist made: ${res.message}`);
   const s = res.sheet, A = k => s.items[k];
-  ok(`42 points answered in ${Date.now() - t0} ms: ${JSON.stringify(s.summary)}, MS No ${s.msNo}`);
+  ok(`75 points answered in ${Date.now() - t0} ms: ${JSON.stringify(s.summary)}, MS No ${s.msNo}`);
   assert.strictEqual(s.msNo, '16999', 'MS No from the file name');
-  assert.strictEqual(Object.keys(s.items).length, 42, 'all 42 points');
+  assert.strictEqual(Object.keys(s.items).length, 75, 'all 75 points');
 
   const expect = {
     email: 'yes', 'abs-headings': 'yes', 'abs-words': 'yes', 'abs-numbers': 'yes', 'p-values': 'no', keywords: 'no', 'intro-gap': 'yes',
     chemicals: 'no', 'stat-software': 'no', brackets: 'no', 'fig-order': 'no', 'fig-scale': 'yes', 'table-order': 'yes', 'table-captions': 'yes', 'table-footnotes': 'yes',
-    decimals: 'no', limitations: 'yes', declarations: 'no', screening: 'no', 'paper-list': 'no', pronouns: 'no', 'et-al': 'no', 'results-tables': 'yes'
+    decimals: 'no', limitations: 'yes', declarations: 'no', screening: 'no', 'paper-list': 'no', pronouns: 'no', 'et-al': 'no', 'results-tables': 'yes',
+    // the Dec 2026 form's new points (rules only: no AI in the tests)
+    liter: 'no', italics: 'no', 'kw-present': 'no', 'abs-design': 'yes', 'abs-background': 'yes', 'ref-recency': 'no', criteria: 'no', 'methods-abstract': 'no', 'trial-reg': 'na',
+    'int-m3': 'yes', 'ref-letters': 'na', 'book-format': 'na', 'reporting-checklist': 'yes', 'chk-na': 'no', 'chk-subitems': 'no', 'chk-ethics': 'no', 'fig-trends': null, 'abs-text': null
   };
   for (const [k, v] of Object.entries(expect)) assert.strictEqual(A(k).value, v, `${k}: expected ${v}, got ${A(k).value} – ${A(k).evidence} ${JSON.stringify(A(k).details)}`);
   assert.ok(A('p-values').details.some(d => /Capital P/.test(d)), 'the capital P is named');
@@ -253,6 +272,18 @@ async function chartManuscript() {
   assert.ok(A('screening').details.some(d => /21%/.test(d)) && !A('screening').details.some(d => /AI 12%/.test(d)), 'similarity above 19%, AI within 30%');
   assert.ok(A('paper-list').details.some(d => /Bilal Ahmed/.test(d)), 'Ahmed against Ahmad');
   assert.ok(A('pronouns').details.some(d => /We observed/.test(d)), 'the pronoun is quoted');
+  assert.ok(A('liter').details.some(d => /10 ml of saline/.test(d)), 'the lowercase ml is quoted');
+  assert.ok(/Nigella sativa/.test(A('italics').evidence) && A('italics').details.some(d => /Not italic/.test(d)), `the species name italic in one place only: ${A('italics').evidence}`);
+  assert.ok(A('kw-present').details.some(d => /antioxidant/.test(d)), 'the keyword never used');
+  assert.ok(A('chk-na').details.some(d => /Not reported/.test(d)) && A('chk-na').details.some(d => /NA without a reason/.test(d)), `checklist: “Not reported” and a bare NA: ${JSON.stringify(A('chk-na').details)}`);
+  assert.ok(A('chk-subitems').details.some(d => /together/.test(d)), `checklist: sub-items answered together: ${JSON.stringify(A('chk-subitems').details)}`);
+  // the Report: every No, in the manuscript's order, each with its location and corrective action
+  assert.strictEqual(s.report.length, s.summary.no, 'one Report row per No');
+  assert.ok(s.report.every(r => r.parameter && r.finding && r.location && r.action), 'each row complete');
+  const order = s.report.map(r => r.key);
+  assert.ok(order.indexOf('keywords') < order.indexOf('chemicals') && order.indexOf('chemicals') < order.indexOf('brackets') && order.indexOf('brackets') < order.indexOf('journal-abbrev'), `Report in the manuscript's order: ${order.join(', ')}`);
+  assert.ok(/Results/.test(A('brackets').where) && /p\. ~?\d/.test(A('brackets').where), `location with heading and page: ${A('brackets').where}`);
+  assert.ok(/Abstract/.test(A('methods-abstract').where) && /Materials and Methods/.test(A('methods-abstract').where), `a cross-section point names both places: ${A('methods-abstract').where}`);
   assert.strictEqual(A('results-figures').value, null, 'figure values are for the editor');
   assert.strictEqual(A('novelty').value, null, 'novelty without the literature search is for the editor');
   assert.ok(A('novelty').details.some(d => /does not state what is new/.test(d)), 'no novelty statement in the manuscript');
@@ -288,7 +319,8 @@ async function chartManuscript() {
   const list = await (await call('GET', '/api/galleys')).json();
   assert.ok(list.checklists.some(c => c.id === res.id), 'listed');
   const one = await (await call('GET', `/api/galley/${res.id}`)).json();
-  assert.strictEqual(one.sections.length, 16, '16 sections of the form (Novelty added)');
+  assert.strictEqual(one.sections.length, 17, '17 sections of the form (Dec 2026 edition)');
+  assert.ok(one.sections[1].items[0].parameter && one.sections[1].items[0].fix, 'each point with its parameter and corrective action');
 
   // the journal's Word form with the answers ticked and the findings after the table
   const r = await call('GET', `/api/galley/${res.id}/docx`);
@@ -298,7 +330,10 @@ async function chartManuscript() {
   const ticks = (xml.match(/✓/g) || []).length;
   const answered = Object.values(put.sheet.items).filter(a => a.value).length;
   assert.strictEqual(ticks, answered, `one tick per answered point (${ticks} of ${answered})`);
-  assert.ok(/Findings/.test(xml) && /COI added in proof/.test(xml) && /MS No: 16999/.test(xml), 'findings, the editor’s note and the MS No in the form');
+  assert.ok(/Findings/.test(xml) && /COI added in proof/.test(xml) && />16999</.test(xml), 'findings, the editor’s note and the MS No in the form');
+  assert.ok(/>Report</.test(xml) && /Corrective Action/.test(xml) && /Location \(Heading &amp; page No\.\)/.test(xml), 'the Report table after the checklist');
+  assert.ok(/Write the litre symbol as a capital L/.test(xml), 'a corrective action in the Report');
+  assert.ok(!/DD-MM-YYYY/.test(xml), 'the date filled in');
   assert.ok(/>Novelty</.test(xml) && /numbered, descriptive title/.test(xml) && /Tables read from the manuscript/.test(xml), 'the Novelty section, the table-title row and the tables read are in the form');
   ok(`Word form: ${ticks} answers ticked, findings and notes after the table`);
 
@@ -365,6 +400,8 @@ async function chartManuscript() {
     assert.strictEqual(C('results-tables').value, 'yes', `the values after “Table 1 shows” are compared: ${C('results-tables').evidence}`);
     assert.ok(/All 2 /.test(C('results-tables').evidence), C('results-tables').evidence);
     assert.ok(!C('journal-abbrev').details.some(d => /Pretreatment|Sono-Processes/.test(d)), `book titles are not journal names: ${JSON.stringify(C('journal-abbrev').details)}`);
+    assert.strictEqual(C('book-format').value, 'no', `the chapter without editors, edition, publisher and city: ${JSON.stringify(C('book-format'))}`);
+    assert.ok(C('book-format').details.some(d => /\[1\] Chapter without editors/.test(d)), JSON.stringify(C('book-format').details));
     await call('DELETE', `/api/galley/${ch.id}`);
     ok('Word chart read as Fig. 1 (values, axis title), table values after their citation, book titles not abbreviated');
   }

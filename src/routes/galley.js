@@ -66,7 +66,7 @@ async function sameManuscriptScreening(userId, text, msNo) {
   return hit ? hit.id : null;
 }
 
-router.post('/galley', mod, upload.fields([{ name: 'file', maxCount: 1 }, { name: 'figures', maxCount: 30 }, { name: 'checklist', maxCount: 5 }]), wrap(async (req, res) => {
+router.post('/galley', mod, upload.fields([{ name: 'file', maxCount: 1 }, { name: 'figures', maxCount: 30 }, { name: 'checklist', maxCount: 5 }, { name: 'supplementary', maxCount: 5 }]), wrap(async (req, res) => {
   const f = req.files?.file?.[0];
   if (!f) return res.status(400).json({ success: false, message: 'Choose the manuscript file (Word or PDF).' });
   const text = (await P.extractDocument(f.buffer, f.originalname, f.mimetype)).text || '';
@@ -74,12 +74,18 @@ router.post('/galley', mod, upload.fields([{ name: 'file', maxCount: 1 }, { name
   const b = req.body || {};
   const figures = (req.files?.figures || []).map(x => ({ name: x.originalname, buffer: x.buffer }));
   const checklists = [];
-  for (const x of req.files?.checklist || []) {
+  // the reporting checklist and the supplementary files: their text, and the tables of a Word file (a checklist's items
+  // are its table rows)
+  const readOne = async x => {
     const t = await P.extractDocument(x.buffer, x.originalname, x.mimetype).then(d => d.text || '').catch(() => '');
-    checklists.push({ name: x.originalname, text: t });
-  }
+    const w = await G.readDocx(x.buffer, x.originalname).catch(() => null);
+    return { name: x.originalname, text: t, tables: (w?.tables || []).map(tb => ({ rows: tb.rows, caption: tb.caption || '', supplementary: !!tb.supplementary, number: tb.number })) };
+  };
+  for (const x of req.files?.checklist || []) checklists.push(await readOne(x));
+  const supplements = [];
+  for (const x of req.files?.supplementary || []) supplements.push(await readOne(x));
   const sheet = await G.analyse(text, {
-    filename: f.originalname, buffer: f.buffer, figures, checklists,
+    filename: f.originalname, buffer: f.buffer, figures, checklists, supplements,
     // the report is looked up even when some scores are typed: the typed ones win, the others come from it (a typed
     // similarity left the AI score out)
     screening: await screeningOf(req.user.id, b.screeningId || await sameManuscriptScreening(req.user.id, text, String(b.msNo || '').trim())),
@@ -107,7 +113,9 @@ const mine = (req, id) => all(req) ? db.one('SELECT * FROM galley_checklists WHE
 router.get('/galley/:id', mod, wrap(async (req, res) => {
   const r = await mine(req, req.params.id);
   if (!r) return res.status(404).json({ success: false, message: 'Checklist not found.' });
-  res.json({ success: true, ...out(r), sections: G.SECTIONS.map(([key, label, items]) => ({ key, label, items: items.map(([k, q]) => ({ key: k, label: q })) })) });
+  const o = out(r);
+  if (o.sheet && !o.sheet.report) G.finish(o.sheet); // saved before the Report existed
+  res.json({ success: true, ...o, sections: G.SECTIONS.map(([key, label, items]) => ({ key, label, items: items.map(([k, q]) => ({ key: k, label: q, parameter: G.PARAMS[k]?.[0] || '', about: G.PARAMS[k]?.[1] || '', fix: G.FIX[k] || '' })) })) });
 }));
 
 router.put('/galley/:id', mod, wrap(async (req, res) => {
@@ -122,7 +130,8 @@ router.put('/galley/:id', mod, wrap(async (req, res) => {
 router.get('/galley/:id/docx', mod, wrap(async (req, res) => {
   const r = await mine(req, req.params.id);
   if (!r) return res.status(404).json({ success: false, message: 'Checklist not found.' });
-  const buf = await G.toDocx(out(r).sheet);
+  // (a checklist saved before the Report existed gets it here)
+  const buf = await G.toDocx(G.finish({ ...out(r).sheet, updatedAt: r.updated_at }));
   res.setHeader('Content-Type', DOCX);
   res.setHeader('Content-Disposition', `attachment; filename="${`Galley-Proof-Checklist-${r.ms_no || r.id}.docx`.replace(/[^\w.-]+/g, '_')}"`);
   res.send(buf);

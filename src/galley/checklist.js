@@ -846,16 +846,28 @@ Answer with JSON only, following this schema: ${JSON.stringify(schema)}`;
  * articles with planted contradictions Llama 4 Scout passed "the treatment cures the disease completely in every
  * patient" as supported by the Results, 12 Dec 2026)
  */
-async function aiAsk(what, system, user, schema, { maxTokens = 2500, test = j => j, deep = false } = {}) {
+async function aiAsk(what, system, user, schema, { maxTokens = 2500, test = j => j, deep = false, timeout = null } = {}) {
   const W = require('../workersAi');
   const model = (deep && W.modelName(process.env.GALLEY_DEEP_MODEL)) || (deep ? '@cf/qwen/qwen3.8-27b' : W.modelName(process.env.GALLEY_AI_MODEL) || '@cf/meta/llama-4-scout-17b-16e-instruct');
   if (!W.enabled() || /^(?:off|0|false|no)$/i.test(process.env.GALLEY_AI || '')) return null;
-  for (let t = 1; t <= 2; t++) {
+  // at most a few reasoning calls at once (ten together queued at Cloudflare and ran out of time, 12 Dec 2026)
+  if (deep) await deepSlot();
+  try { return await askOnce(what, model, system, user, schema, { maxTokens, test, deep, timeout }); } finally { if (deep) deepFree(); }
+}
+let deepBusy = 0;
+const deepQueue = [];
+const deepSlot = () => (deepBusy < (Number(process.env.GALLEY_AI_PARALLEL) || 4) ? (deepBusy++, Promise.resolve()) : new Promise(r => deepQueue.push(r)));
+const deepFree = () => { const next = deepQueue.shift(); if (next) next(); else deepBusy--; };
+async function askOnce(what, model, system, user, schema, { maxTokens, test, deep, timeout }) {
+  const W = require('../workersAi');
+  const t0 = Date.now();
+  for (let t = 1; t <= (deep ? 1 : 2); t++) {
     try {
-      const r = await W.chat({ model, system: `${system}\nAnswer with JSON only, following this schema: ${JSON.stringify(schema)}`, user, schema, maxTokens, timeout: Number(process.env.GALLEY_AI_TIMEOUT_MS) || (deep ? 100000 : 60000) });
+      const r = await W.chat({ model, system: `${system}\nAnswer with JSON only, following this schema: ${JSON.stringify(schema)}`, user, schema, maxTokens, timeout: timeout || Number(process.env.GALLEY_AI_TIMEOUT_MS) || (deep ? 90000 : 60000) });
+      if (process.env.GALLEY_AI_DEBUG) console.log(`[galley] AI ${what}: ${Math.round((Date.now() - t0) / 1000)} s, ${user.length} characters, ${r.json && test(r.json) ? 'answered' : 'no answer'}`);
       if (r.json && test(r.json)) return { ...r.json, model };
     } catch (e) {
-      console.warn(`[galley] AI ${what} unavailable: ${e.message.slice(0, 160)}`);
+      console.warn(`[galley] AI ${what} unavailable after ${Math.round((Date.now() - t0) / 1000)} s (${user.length} characters): ${e.message.slice(0, 160)}`);
       // (a refused model or a reading that ran out of time is not asked twice: the request has a time limit)
       if (/left out for today|HTTP 40[13]|abort|timeout/i.test(e.message)) return null;
     }
@@ -870,17 +882,72 @@ severity: "major" when a reader would be misled - a contradicted number, directi
  * Two parts of the manuscript compared by the reasoning model: the first read sentence by sentence against the second.
  * -> { same, issues: [{ aQuote, bQuote, problem }], model } or null
  */
-function aiCompare(what, task, [aName, aText, aMax], [bName, bText, bMax]) {
-  if (!String(aText || '').trim() || !String(bText || '').trim()) return Promise.resolve(null);
-  const schema = { type: 'object', additionalProperties: false, required: ['same', 'issues'], properties: {
+async function aiCompare(what, task, [aName, aText, aMax], [bName, bText, bMax]) {
+  if (!String(aText || '').trim() || !String(bText || '').trim()) return null;
+  // a long FIRST text in parts of about 7,000 characters, each compared with the SECOND text in its own call, side by
+  // side (one call over a 20,000-character Results and an 18,000-character Methods ran out of time on 4 of 4
+  // published articles, 12 Dec 2026)
+  const A = clip(aText, aMax || 16000);
+  const parts = [];
+  if (A.length <= 7000) parts.push(A);
+  else {
+    let cur = '';
+    for (const para of A.split(/\n+/)) {
+      if (cur && cur.length + para.length > 6000) { parts.push(cur); cur = ''; }
+      cur += (cur ? '\n' : '') + para;
+    }
+    if (cur) parts.push(cur);
+  }
+  const answers = (await Promise.all(parts.map((p, i) => compareOnce(`${what}${parts.length > 1 ? ` (part ${i + 1})` : ''}`, task, [aName, p], [bName, clip(bText, bMax || 18000)])))).filter(Boolean);
+  if (!answers.length) return null;
+  let issues = answers.flatMap(a => a.issues);
+  // "never described / not established" when the SECOND text does say it: dropped (most false alarms on published
+  // articles were claims the other section makes in other places, 12 Dec 2026)
+  issues = issues.filter(x => !saidIn(x, bText));
+  // the remaining major issues read again, each against the SECOND text: only the confirmed ones stay major
+  const major = issues.filter(x => x.severity !== 'minor');
+  if (major.length) {
+    const v = await verifyIssues(what, [aName, A], [bName, clip(bText, bMax || 18000)], major);
+    if (v) major.forEach((x, i) => { if (v[i] === false) x.severity = 'minor'; });
+  }
+  return { same: !issues.some(x => x.severity !== 'minor') && answers.every(a => a.same || a.issues.length), issues, model: answers[0].model };
+}
+
+const CONTENT_WORDS = s => uniq((String(s || '').toLowerCase().match(/[a-zα-ω][a-zα-ω0-9-]{3,}/g) || []).filter(w => !/^(?:that|this|with|from|were|was|have|has|been|than|which|also|these|those|their|there|into|more|less|such|both|each|other|only|after|before|between|study|studies|results?|patients?|group|groups|significantly|significant|showed|shown|observed)$/.test(w)));
+/** An issue that says the SECOND text lacks something (no quote from it, or "never / not mentioned") when a passage of
+ * the SECOND text holds most of its words */
+function saidIn(x, bText) {
+  if (String(x.bQuote || '').trim() && !/\b(?:never|not (?:mention|describ|report|establish|discuss|address|present)|no (?:mention|basis|counterpart|descri)|absent|lacks?|missing)\w*/i.test(x.problem)) return false;
+  const want = CONTENT_WORDS(x.aQuote);
+  if (want.length < 4) return false;
+  const sents = String(bText || '').split(/(?<=[.!?])\s+/);
+  for (let i = 0; i < sents.length; i++) {
+    const have = new Set(CONTENT_WORDS(`${sents[i]} ${sents[i + 1] || ''}`));
+    if (want.filter(w => have.has(w) || have.has(w.replace(/s$/, ''))).length >= want.length * 0.75) return true;
+  }
+  return false;
+}
+
+/** A second reading of the major issues: each one confirmed (true) or not (false) against the two texts -> [bool] or null */
+async function verifyIssues(what, [aName, aText], [bName, bText], issues) {
+  const schema = { type: 'object', additionalProperties: false, required: ['verdicts'], properties: { verdicts: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['n', 'real'], properties: { n: { type: 'integer' }, real: { type: 'boolean' } } } } } };
+  const system = `You double-check findings another reviewer made when comparing a manuscript's ${aName} with its ${bName}. For each numbered finding decide real: true only when the ${bName} really contradicts the quoted passage, or really gives no basis at all for it anywhere (read the whole ${bName}); false when the ${bName} supports it in other words, the difference is only emphasis or wording, or the finding misreads the text. Answer from the texts only.`;
+  const user = `FINDINGS:\n${issues.map((x, i) => `${i + 1}. ${aName}: “${clip(x.aQuote, 300)}”${x.bQuote ? ` / ${bName}: “${clip(x.bQuote, 300)}”` : ''} – ${clip(x.problem, 300)}`).join('\n')}\n\n${aName.toUpperCase()}:\n${clip(aText, 8000)}\n\n${bName.toUpperCase()}:\n${bText}`;
+  const r = await aiAsk(`${what} check`, system, user, schema, { deep: true, maxTokens: 1500, timeout: 50000, test: j => Array.isArray(j.verdicts) });
+  return r ? issues.map((x, i) => r.verdicts.find(v => v.n === i + 1)?.real ?? null) : null;
+}
+
+/** One comparison call -> { same, issues, model } or null */
+function compareOnce(what, task, [aName, aText], [bName, bText]) {
+  const schema ={ type: 'object', additionalProperties: false, required: ['same', 'issues'], properties: {
     same: { type: 'boolean' },
     issues: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['aQuote', 'bQuote', 'problem', 'severity'], properties: { aQuote: { type: 'string' }, bQuote: { type: 'string' }, problem: { type: 'string' }, severity: { type: 'string', enum: ['major', 'minor'] } } } } } };
   const system = `You check an accepted manuscript of a pharmaceutical sciences journal before typesetting. You compare its ${aName} (the FIRST text) with its ${bName} (the SECOND text). Answer from the two texts only.
 ${task}
 Go through the FIRST text sentence by sentence and check each statement against the SECOND text.
 ${RULES}`;
-  const user = `FIRST TEXT – ${aName.toUpperCase()}:\n${clip(aText, aMax || 16000)}\n\nSECOND TEXT – ${bName.toUpperCase()}:\n${clip(bText, bMax || 18000)}`;
-  return aiAsk(what, system, user, schema, { deep: true, maxTokens: 3000, test: j => typeof j.same === 'boolean' && Array.isArray(j.issues) });
+  const user = `FIRST TEXT – ${aName.toUpperCase()}:\n${aText}\n\nSECOND TEXT – ${bName.toUpperCase()}:\n${bText}`;
+  return aiAsk(what, system, user, schema, { deep: true, maxTokens: 6000, test: j => typeof j.same === 'boolean' && Array.isArray(j.issues) });
 }
 
 /** The Abstract against the Methods and the Results (three comparisons side by side) -> { groups, text, methods } (each null when not read) */
@@ -913,7 +980,7 @@ async function aiSections({ intro, methods, results, discussion, conclusion, abs
   const concl = conclusion || `${absConcl}\n${String(discussion || '').slice(-1500)}`.trim();
   const [res, disc, con, obj] = await Promise.all([
     aiCompare('results vs methods', `same: ${PARAMS['results-methods'][1]} A result whose measurement, assay or analysis the Methods never describe is an orphan result (bQuote ""). Results the Methods describe in other words are fine.`,
-      ['Results', results, 20000], ['Materials and Methods', methods, 18000]),
+      ['Results', results, 20000], ['Materials and Methods', methods, 12000]),
     aiCompare('discussion vs results', `same: ${PARAMS['discussion-results'][1]} Comparisons with the literature and mechanisms offered as possibilities ("may", "could", "suggests") are fine; a statement presented as proven by this study that its Results do not show, or a claim of cure, safety or superiority beyond what was tested, is a problem (bQuote "").`,
       ['Discussion', discussion, 20000], ['Results', results, 20000]),
     conclusion ? aiCompare('conclusion vs discussion', `same: ${PARAMS['concl-discussion'][1]} A claim, mechanism, recommendation or disease the Discussion never established is a problem (bQuote "").`,

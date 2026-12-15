@@ -4,7 +4,7 @@
 // after any change, and in the exported report are always computed the same way.
 
 export const MIN_MATCH = 8; // reports before version 5: matches shorter than this many words were not kept
-export const FLOOR = 5;     // version 5: the shortest match kept (one compared sequence); Turnitin excludes no small match by default
+export const FLOOR = 8;     // the shortest match kept: 8 words from version 6 (5 in version 5 counted stock phrases Turnitin does not); no smaller match is excluded by default
 
 // Cyrillic letters, and Greek capitals and omicron, drawn like Latin ones: put into Latin words to defeat similarity
 // software (Turnitin's "replaced characters" flag). Inside a word with Latin letters they are read as the Latin letter.

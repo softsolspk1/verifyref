@@ -1,5 +1,5 @@
 // test/similarity-turnitin.js - the similarity report's Turnitin features (version 5): small matches not excluded by
-// default (matches from 5 words kept), replaced and hidden characters read through and flagged, sources excluded by word
+// default (matches from 8 words kept, version 6), replaced and hidden characters read through and flagged, sources excluded by word
 // count, matches per source, the exclusion settings in the export. node test/similarity-turnitin.js
 const assert = require('assert');
 const path = require('path');
@@ -28,15 +28,18 @@ const { pathToFileURL } = require('url');
   assert.deepStrictEqual(flagged[0].examples.map(e => e.word), ['Thе', 'rеsults', 'оf']);
   console.log('  ✓ flags: replaced characters and hidden characters; none on TNF-α, ΔΔCt, β-cyclodextrin');
 
-  // 3. matching keeps 5-word matches (small matches not excluded by default) and reads through look-alike letters
+  // 3. matching keeps matches from 8 words (version 6; a 5-7 word stock phrase is not counted, as in Turnitin's totals)
+  // and reads through look-alike letters
   const filler = Array.from({ length: 240 }, (_, i) => `word${i}`).join(' ');
   const body = `${filler} the tablets were stored at room temperature for later use. ${filler.replace(/word/g, 'item')}`;
   const prep = P.prepare(body);
   const o = P.overlap(prep, 'In our work the tablets were stored at room temperature before testing.');
-  assert.ok(o.passages.some(p => p.words >= 5 && p.words < 8 && /tablets were stored/.test(p.text)), `a 5-7 word match is kept: ${JSON.stringify(o.passages.map(p => p.text))}`);
+  assert.ok(!o.passages.some(p => /tablets were stored/.test(p.text)), `a 7-word stock phrase is not counted: ${JSON.stringify(o.passages.map(p => p.text))}`);
+  const o8 = P.overlap(prep, 'In our work the tablets were stored at room temperature for later use too.');
+  assert.ok(o8.passages.some(p => p.words >= 8 && /tablets were stored/.test(p.text)), `a 10-word match is kept: ${JSON.stringify(o8.passages.map(p => p.text))}`);
   const masked2 = P.prepare(body.replace('tablets were stored at room', 'tаblets wеre stоred at rооm'));
   assert.ok(P.overlap(masked2, 'the tablets were stored at room temperature for later use').passages.length, 'disguised words still match');
-  console.log('  ✓ matches from 5 words kept; disguised text still matched');
+  console.log('  ✓ matches from 8 words kept, a 7-word stock phrase not counted; disguised text still matched');
 
   // 4. recompute: matches per source, sources excluded by word count
   const text = Array.from({ length: 400 }, (_, i) => `w${i}`).join(' ');

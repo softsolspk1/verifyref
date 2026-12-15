@@ -56,7 +56,7 @@ export function renderSimilarity(body, original, { checkId = null } = {}) {
   const tokens = tokenize(text);
   const all = [...(original.sources || []), ...(original.alsoMatched || [])].map(x => ({ ...x, excluded: undefined }));
   const st = original.settings || {};
-  const floor = original.floor || MIN_MATCH; // the shortest match the report kept (5 words from version 5)
+  const floor = original.floor || MIN_MATCH; // the shortest match the report kept (5 words in version 5, 8 from version 6)
   const saved = { excluded: [...(st.excluded || [])], minWords: st.minWords || floor, excludeSections: [...(st.excludeSections || [])], minPercent: st.minPercent || 0, minSourceWords: st.minSourceWords || 0, includeQuotes: !!st.includeQuotes };
   const state = { excluded: new Set(saved.excluded), minWords: saved.minWords, excludeSections: new Set(saved.excludeSections), minPercent: saved.minPercent, minSourceWords: saved.minSourceWords, includeQuotes: saved.includeQuotes, open: null, focus: null, panel: 'overview', at: -1 };
   const quoted = original.quoted || null; // reports made before quotations could be included have no quoted ranges
@@ -176,7 +176,7 @@ export function renderSimilarity(body, original, { checkId = null } = {}) {
           <p><b>Quotations</b> — ${quoted ? `<label class="row" style="display:inline-flex;gap:6px;margin:0"><input type="checkbox" class="sim-quotes-f" ${state.includeQuotes ? '' : 'checked'}> exclude quoted text (${quotedWords} words in quotation marks)</label>` : esc(pl.filters.quotes)}</p>
           ${[['abstract', 'Abstract'], ['methods', 'Methods and materials']].map(([k, l]) => secs.some(x => x.key === k) ? `<p><b>${l}</b> — <label class="row" style="display:inline-flex;gap:6px;margin:0"><input type="checkbox" data-exsec="${k}" ${state.excludeSections.has(k) ? 'checked' : ''}> exclude ${l.toLowerCase()} (${(secs.find(x => x.key === k)?.words || 0).toLocaleString()} words)</label></p>` : `<p><b>${l}</b> — <span class="muted">no ${l.toLowerCase()} heading found</span></p>`).join('')}
           ${pl.filters.citations ? `<p><b>In-text citations</b> — ${esc(pl.filters.citations)}</p>` : ''}
-          <p><b>Small matches</b> — ${state.minWords > floor || !original.floor ? `excluded (fewer than ${state.minWords} words)` : 'not excluded (every match of 5 words or more counts)'}</p>
+          <p><b>Small matches</b> — ${state.minWords > floor || !original.floor ? `excluded (fewer than ${state.minWords} words)` : `not excluded (every match of ${floor} words or more counts)`}</p>
           <p><b>Small sources</b> — <label style="display:inline-flex;gap:6px;margin:0">exclude sources under <select id="sim-srcw">${SOURCE_WORDS.map(v => `<option value="${v}" ${v === state.minSourceWords ? 'selected' : ''}>${v ? `${v} words` : 'off'}</option>`).join('')}</select></label>${state.minPercent ? ` and under ${state.minPercent}%` : ''}${state.minPercent || state.minSourceWords ? ` <span class="muted">(${others.filter(x => x.small).length} left out)</span>` : ''}</p>
           <p><b>Excluded sources</b> — ${state.excluded.size ? [...state.excluded].map(k => esc(plain(all.find(x => x.key === k)?.title) || k)).join('; ') : 'none'}</p>
           <p><b>Excluded sections</b> — ${state.excludeSections.size ? secs.filter(x => x.excluded).map(x => esc(x.label)).join('; ') : 'none'}</p>

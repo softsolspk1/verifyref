@@ -71,7 +71,11 @@ const MAX_PASSAGES = 12;     // matches kept per source with the source's own wo
 let SIM = null; // public/js/shared/similarity.js (ES module, loaded once)
 const shared = async () => SIM || (SIM = await import(pathToFileURL(path.join(__dirname, '../../public/js/shared/similarity.js')).href));
 const MIN_MATCH = 8;         // = SIM.MIN_MATCH: the shortest match of reports before version 5
-const FLOOR = K;             // = SIM.FLOOR: the shortest match kept; the editor's small-match filter raises it (Turnitin: off by default)
+// = SIM.FLOOR: the shortest match kept and counted; the editor's small-match filter raises it. 8 words from version 6:
+// with 5 (version 5) stock phrases of 5-7 words ("in the treatment of DKD", "play a role in the progression of") made
+// up a third of the index - report 481 (G.P-16128) 34% against Turnitin's 19%; at 8 words it is about 21%, and report
+// 131 (Turnitin 35%) loses under 2 points (15 Dec 2026). Words are still compared in K-word sequences.
+const FLOOR = 8;
 
 const STOP = new Set(('a an the and or of in on at to for from by with without as is are was were be been being this that these those it its their there '
   + 'which who whom whose than then into onto over under between among within during after before about above below also such may might can could '
@@ -940,6 +944,11 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
       if (late()) return;
       const rec = await citedWork(e.ref).catch(() => null);
       if (!rec || isSelf(rec)) return;
+      // only the entry's title is the cited work's own wording (its page writes the authors, journal and pages otherwise):
+      // the whole entry credited here made a ninth of report 481's index (G.P-16128, 15 Dec 2026)
+      const tt = SIM.tokenize(e.ref.title || '').map(w => w.n), et = mine.slice(e.from, e.to).map(w => w.n);
+      const at = tt.length >= 4 ? et.findIndex((x, k) => tt.every((y, j) => et[k + j] === y)) : -1;
+      if (at < 0) return;
       const key = rec.doi ? `doi:${String(rec.doi).toLowerCase()}` : rec.url ? `url:${rec.url}` : `title:${String(rec.title).toLowerCase().slice(0, 200)}`;
       let src = own.find(o => o.key === key || (o.doi && rec.doi && String(o.doi).toLowerCase() === String(rec.doi).toLowerCase()));
       if (!src) {
@@ -947,7 +956,7 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
           via: `${rec.source || 'Crossref'} (the cited work)`, compared: 'bibliographic record of the cited work', hit: new Uint8Array(mine.length), passages: [] };
         own.push(src);
       }
-      addEntry(src, e, `The cited work: ${[rec.title, rec.journal || rec.publisher, rec.year].filter(Boolean).join(', ')}`);
+      addEntry(src, { from: e.from + at, to: e.from + at + tt.length }, `The cited work: ${[rec.title, rec.journal || rec.publisher, rec.year].filter(Boolean).join(', ')}`);
       refStats.citedWork++;
     });
     // the sources' matches again, the reference entries joined to them
@@ -1012,7 +1021,7 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     ...(stats.rgSearches ? [`ResearchGate (${stats.rgSearches} passage searches through the web search)`] : WEB.enabled() ? [] : ['ResearchGate: not searched (it is reached through the web search)'])];
   return hideServiceNames({
     kind: 'plagiarism',
-    version: 5, // 4: bibliography compared as a section, quotations included by default; 5: matches from 5 words kept, small matches not excluded by default, flags (Turnitin's defaults)
+    version: 6, // 4: bibliography compared as a section, quotations included by default; 5: matches from 5 words kept, small matches not excluded by default, flags (Turnitin's defaults); 6: matches from 8 words (Turnitin's totals)
     floor: FLOOR,
     summary: s,
     repository: subsOn ? `not stored: this manuscript was not added to any repository; earlier PJPS submissions were compared at the editor's request (${subsCompared} sharing text)` : 'not stored: this manuscript was not added to any repository, and earlier unpublished PJPS submissions were not compared (no-repository setting, as in Turnitin)',
@@ -1032,7 +1041,7 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     settings: { excluded: [], minWords: FLOOR, excludeSections: [], minPercent: 0, minSourceWords: 0, includeQuotes: true },
     // Turnitin's flags: replaced characters and hidden characters (read through by the comparison)
     flags: SIM.textFlags(prep.text),
-    filters: { bibliography: prep.bibliographyFound ? 'included (the reference list is compared; exclude it in Filters)' : 'no reference list found', quotes: `included (${prep.quotedWords} quoted words)`, smallMatches: "not excluded (Turnitin's default; the shortest match counted is 5 words)", citations: `ignored inside matches (${prep.citeWords} words of in-text citations)` },
+    filters: { bibliography: prep.bibliographyFound ? 'included (the reference list is compared; exclude it in Filters)' : 'no reference list found', quotes: `included (${prep.quotedWords} quoted words)`, smallMatches: `not excluded (Turnitin's default; the shortest match counted is ${FLOOR} words)`, citations: `ignored inside matches (${prep.citeWords} words of in-text citations)` },
     selfMatches,
     sameManuscript,
     // the manuscript is already published by PJPS (pjps.pk): its published version, counted in the index above
@@ -1040,7 +1049,7 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
       .map(x => ({ title: x.title, doi: x.doi || null, url: x.url || null, year: x.year || null, journal: x.journal || null, percent: x.percent })),
     checked: { references: refStats, passages: stats.windows, passagesFound: stats.windowsFound, commonPhrases: stats.common, queries: stats.queries, openalexSearches: stats.openalexSearches, webSearches: stats.webSearches, scholarSearches: stats.scholarSearches || 0, rgSearches: stats.rgSearches || 0, wikiSearches: stats.wikiSearches, neighbours: stats.neighbours, candidates: found.size, sourcesCompared: compared.length, repositoryMatches: fromRepo.length, repository: await corpus.stats().catch(() => ({})), submissionsCompared: subsCompared, searchErrors: stats.searchErrors, timeLimited: stats.timeLimited, passagesSearched: stats.searched, databases },
     coverage: `${extUsed ? 'The text (without the reference list) with an external full-text similarity service (web pages, publications, paraphrase detection); ' : ''}Open-access literature and all PubMed abstracts (Europe PMC), publisher full texts indexed by OpenAlex (${OPENALEX_PHRASES} passage searches at most per report), regional open-access journals (DOAJ) and repositories and theses (CORE) (${REGIONAL_PHRASES} passages at most),Wikipedia (${WIKI_PHRASES} passage searches at most), ${WEB.enabled() ? `the open web (${WEB.provider()}) and ResearchGate (${RG_PHRASES} passage searches at most)` : 'not the open web or ResearchGate (add a web search key: SerpApi, Brave Search or Google Programmable Search)'}, Google Scholar (${SCHOLAR_PHRASES} passage searches at most). ${subsOn ? 'Earlier PJPS submissions were compared (opt-in).' : 'Earlier unpublished PJPS submissions were not compared (opt-in, off).'} Turnitin's own archive of student papers is not available.`,
-    method: `Like Turnitin's similarity report: the whole manuscript was compared with the open full texts of papers on the same subject, then every remaining ${WINDOW}-word stretch, aligned on the sentences (${stats.windows} passages), was searched as an exact phrase; open sources were compared with the whole text in ${K}-word sequences (case, punctuation, plural forms and in-text citation markers ignored; up to ${GAP} different words inside one match; sentences restated in other words matched by their specific words and meaning, marked paraphrased), paywalled ones by the passages found in them. The bibliography and quotations are compared (the editor can exclude either), and matches of ${FLOOR} words or more are counted (the editor can exclude small matches). Each entry of the reference list is matched whole to every source listing the same work (title and first author, whatever the citation style), or else to the cited work's own record (Crossref, Open Library, Google Books)${refStats.entries ? ` - ${refStats.inSources + refStats.citedWork} of ${refStats.entries} entries matched` : ''}. Every matched word is credited to one primary source, so the source percentages add up to the Similarity Index.`
+    method: `Like Turnitin's similarity report: the whole manuscript was compared with the open full texts of papers on the same subject, then every remaining ${WINDOW}-word stretch, aligned on the sentences (${stats.windows} passages), was searched as an exact phrase; open sources were compared with the whole text in ${K}-word sequences (case, punctuation, plural forms and in-text citation markers ignored; up to ${GAP} different words inside one match; sentences restated in other words matched by their specific words and meaning, marked paraphrased), paywalled ones by the passages found in them. The bibliography and quotations are compared (the editor can exclude either), and matches of ${FLOOR} words or more are counted (shorter stock phrases are not; the editor can exclude larger small matches). Each entry of the reference list is matched whole to every source listing the same work (title and first author, whatever the citation style), or else its title to the cited work's own record (Crossref, Open Library, Google Books)${refStats.entries ? ` - ${refStats.inSources + refStats.citedWork} of ${refStats.entries} entries matched` : ''}. Every matched word is credited to one primary source, so the source percentages add up to the Similarity Index.`
   });
 }
 
@@ -1212,7 +1221,7 @@ async function applySettings(pl, { excluded = [], minWords = null, excludeSectio
   const { sources: _s, smallSources: _p, sections: _c, ...filters } = pl.filters || {};
   return { ...pl, summary: view.summary, sources: view.sources, alsoMatched: view.alsoMatched, document: view.document, sections: view.sections, groups: view.groups,
     settings: { excluded: ex, minWords: min, excludeSections: exSec, minPercent: minPct, minSourceWords: minSrc, includeQuotes: inclQ },
-    filters: { ...filters, smallMatches: min > floor ? `excluded (fewer than ${min} words)` : pl.floor ? "not excluded (Turnitin's default; the shortest match counted is 5 words)" : `excluded (fewer than ${min} words)`,
+    filters: { ...filters, smallMatches: min > floor ? `excluded (fewer than ${min} words)` : pl.floor ? `not excluded (Turnitin's default; the shortest match counted is ${floor} words)` : `excluded (fewer than ${min} words)`,
       ...(secKeys.has('references') ? { bibliography: exSec.includes('references') ? 'excluded by the editor' : 'included (the reference list is compared)' } : {}), ...(pl.quoted ? { quotes: `${inclQ ? 'included' : 'excluded'} (${qWords} quoted words)` } : {}),
       ...(ex.length ? { sources: `${ex.length} source(s) excluded by the editor` } : {}),
       ...(minPct || minSrc ? { smallSources: `sources under ${[minPct ? `${minPct}%` : '', minSrc ? `${minSrc} words` : ''].filter(Boolean).join(' or ')} excluded` } : {}),

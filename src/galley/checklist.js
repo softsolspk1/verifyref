@@ -3087,8 +3087,19 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   {
     if (!refs.length) items['journal-abbrev'] = ans('no', 'No reference list was found');
     else {
-      const nlm = await nlmP;
-      const cp = C.checkCompliance(refs, { records: [], body, nlm });
+      const nlm = await nlmP.catch(() => []);
+      let cp = null;
+      try { cp = C.checkCompliance(refs, { records: [], body, nlm }); } catch (e) { try { cp = C.checkCompliance(refs, { records: [], body, nlm: [] }); } catch (e2) { cp = null; } }
+      // (the style check failing on an odd reference list: the journal names compared with the NLM list alone)
+      if (!cp) {
+        const key = t => String(t || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        cp = { entries: refs.map((x, i) => {
+          const name = String(x.journal || '').trim();
+          let exp = nlm[i]?.isoAbbrev || '';
+          try { exp = exp || C.abbreviateJournal(name) || ''; } catch (e) { exp = exp || ''; }
+          return { index: i + 1, deviations: name && exp && key(exp) !== key(name) ? [{ rule: 'journal', severity: 'warn', found: name, expected: exp, message: `Journal name abbreviated (ISO / NLM abbreviation${nlm[i]?.source ? `, from the ${nlm[i].source}` : ''})` }] : [] };
+        }) };
+      }
       const bad = cp.entries.filter(e => e.deviations.some(d => d.rule === 'journal' && d.severity !== 'info'));
       const det = bad.map(e => { const d = e.deviations.find(x => x.rule === 'journal'); return `[${e.index}] ${clip(d.found || '', 70)}${d.expected ? ` → ${d.expected}` : ''}: ${d.message}`; });
       items['journal-abbrev'] = ans(bad.length ? 'no' : 'yes', bad.length ? `${bad.length} of ${refs.length} references with the journal name not abbreviated as PJPS asks (ISO / NLM abbreviation, comma after it)` : `Journal names of all ${refs.length} references abbreviated as PJPS asks`, det);
@@ -3186,7 +3197,6 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   // is picked: they need only the manuscript)
   {
     const r = screening;
-    const pick = 'Pick the manuscript’s Full Screening Report to read';
     const lines = r?.screening?.lines || {};
     // Module 1: references found, not retracted, links, journals, duplicates, self-citation, indexing, age
     {
@@ -3212,27 +3222,42 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     }
     // Module 2: PJPS style (the report's, else worked out here from the references)
     {
-      const cp = r?.compliance || (refs.length ? C.checkCompliance(refs, { records: [], body, nlm: await nlmP }) : null);
-      if (!cp) items['int-m2'] = ans(refs.length ? null : 'no', refs.length ? `${pick} Module 2` : 'No reference list was found', [], refs.length ? 'manual' : 'auto');
+      // the report's result when it holds one, else worked out here (with the NLM journal list, else without it): a
+      // style check that fails on an odd reference list must not leave the point open
+      const fromReport = r?.compliance && !r.compliance.error && Array.isArray(r.compliance.entries) ? r.compliance : null;
+      let cp = fromReport;
+      if (!cp && refs.length) {
+        const nlm = await nlmP.catch(() => []);
+        try { cp = C.checkCompliance(refs, { records: [], body, nlm }); } catch (e) {
+          try { cp = C.checkCompliance(refs, { records: [], body, nlm: [] }); } catch (e2) { console.warn(`[galley] Module 2 not worked out: ${e2.message.slice(0, 160)}`); }
+        }
+      }
+      if (!cp) {
+        items['int-m2'] = ans('no', refs.length ? 'Module 2 could not be worked out from this reference list and no Full Screening Report of this manuscript was found' : 'No reference list was found');
+        if (refs.length) items['int-m2'].action = 'Run the Full Screening of this manuscript (Module 2: PJPS reference style) and correct the references it lists.';
+      }
       else {
         const bad = (cp.entries || []).filter(e => e.deviations?.some(d => d.severity !== 'info'));
         const det = bad.slice(0, 15).map(e => `[${e.index}] ${e.deviations.filter(d => d.severity !== 'info').map(d => d.message).slice(0, 3).join('; ')}`);
-        items['int-m2'] = ans(bad.length || cp.summary?.inTextIssues ? 'no' : 'yes', `Module 2${r?.compliance ? '' : ' (worked out from the manuscript)'}: ${cp.summary ? `${cp.summary.score}% PJPS compliant, ${cp.summary.nonCompliant} reference(s) to fix${cp.summary.inTextIssues ? `, ${cp.summary.inTextIssues} in-text problem(s)` : ''}` : `${bad.length} reference(s) to fix`}`, det);
+        items['int-m2'] = ans(bad.length || cp.summary?.inTextIssues ? 'no' : 'yes', `Module 2${fromReport ? '' : ' (worked out from the manuscript)'}: ${cp.summary ? `${cp.summary.score}% PJPS compliant, ${cp.summary.nonCompliant} reference(s) to fix${cp.summary.inTextIssues ? `, ${cp.summary.inTextIssues} in-text problem(s)` : ''}` : `${bad.length} reference(s) to fix`}`, det);
       }
     }
     // Module 3: citations against the list, claims their sources do not support, citation patterns
     {
-      let ct = r?.citations && !r.citations.error ? r.citations : null;
+      let ct = r?.citations && !r.citations.error && r.citations.summary ? r.citations : null;
       if (!ct && refs.length) { try { ct = require('../checks/citation').checkCitations(body, refs); } catch (e) { ct = null; } }
       const c = ct?.summary;
-      if (!c) items['int-m3'] = ans(refs.length ? null : 'no', refs.length ? `${pick} Module 3` : 'No reference list was found', [], refs.length ? 'manual' : 'auto');
+      if (!c) {
+        items['int-m3'] = ans('no', refs.length ? 'Module 3 could not be worked out from this manuscript and no Full Screening Report of it was found' : 'No reference list was found');
+        if (refs.length) items['int-m3'].action = 'Run the Full Screening of this manuscript (Module 3: citations against the reference list) and resolve the mismatches it lists.';
+      }
       else {
         const unsupported = (r?.claims?.claims || []).flatMap(x => (x.citations || []).filter(y => y.verdict === 'unsupported')).length;
         const det = [c.missing && `${c.missing} citation(s) not in the reference list`, c.uncited && `${c.uncited} reference(s) never cited`, c.yearMismatch && `${c.yearMismatch} year mismatch(es)`, c.spelling && `${c.spelling} author spelling mismatch(es)`,
           c.etAlIssues && `${c.etAlIssues} “et al.” problem(s)`, c.orderIssues && `${c.orderIssues} ordering problem(s)`, c.blocks && `${c.blocks} citation block(s)`, unsupported && `${unsupported} citation(s) not supporting their claim`,
           ...(ct.missing || []).slice(0, 5).map(m => `Not in the list: ${clip(m.citation || m.text || m.key || JSON.stringify(m), 80)}`)].filter(Boolean);
         const bad = c.missing || c.uncited || c.yearMismatch || c.spelling || c.etAlIssues || c.orderIssues || c.blocks || unsupported;
-        items['int-m3'] = ans(bad ? 'no' : 'yes', `Module 3${r?.citations && !r.citations.error ? '' : ' (worked out from the manuscript)'}: ${c.citations} citation(s) of ${c.references} reference(s); ${bad ? 'mismatches to resolve' : 'all matched'}`, det);
+        items['int-m3'] = ans(bad ? 'no' : 'yes', `Module 3${ct === r?.citations ? '' : ' (worked out from the manuscript)'}: ${c.citations} citation(s) of ${c.references} reference(s); ${bad ? 'mismatches to resolve' : 'all matched'}`, det);
       }
     }
     // Module 4: paper-mill signals

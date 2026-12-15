@@ -1438,6 +1438,102 @@ function figureChecks(figs, { results, caps, main, withoutTables }) {
   return out;
 }
 
+// ------------------------------------------------------------------ the sections compared by rules
+
+// study designs and techniques, named the same way in every section that reports them: [name, pattern]. They answer the
+// cross-section points when the AI reading is not available or cannot quote its findings
+const DESIGN_TERMS = [
+  ['randomized design', /\brandomi[sz](?:ed|ation)\b/], ['double-blind design', /\bdouble[- ]blind/], ['placebo control', /\bplacebo\b/], ['cross-sectional design', /\bcross[- ]sectional\b/],
+  ['cohort design', /\bcohort (?:study|design)\b/], ['case-control design', /\bcase[- ]control\b/], ['retrospective design', /\bretrospective(?:ly)? (?:study|analysis|design|review|cohort|chart|record|data)/], ['prospective design', /\bprospective(?:ly)? (?:study|analysis|design|cohort|observational|randomi)/],
+  // ("in vivo" / "in vitro" often stand only in the abstract: the Methods say "Wistar rats", "cell culture")
+  ['systematic review', /\bsystematic review\b/], ['meta-analysis', /\bmeta[- ]analys[ie]s\b/],
+  ['questionnaire survey', /\bquestionnaires?\b/], ['Box-Behnken design', /\bbox[- ]behnken\b/], ['central composite design', /\bcentral composite\b/], ['factorial design', /\bfactorial design\b/]
+];
+const TECHNIQUES = [
+  ['HPLC', /\b(?:u?hplc|high[- ]performance liquid chromatography)\b/], ['GC-MS', /\bgc[- ]?ms\b|\bgas chromatography/], ['LC-MS', /\blc[- ]?ms(?:\/ms)?\b|\bliquid chromatography[- ](?:tandem )?mass/],
+  ['ELISA', /\belisa\b|\benzyme[- ]linked immunosorbent/], ['PCR', /\b(?:rt-?q?|q|real[- ]time )?pcr\b|\bpolymerase chain reaction\b/], ['Western blot', /\bwestern blot/], ['histopathology', /\bhistopatholog|\bhistolog|\bh\s*&\s*e\b|\bhaematoxylin|\bhematoxylin/],
+  // (word stems: the Methods say "flow cytometer", "scratched", "docked", "FT-IR" where the Results say "flow cytometry",
+  // "scratch assay", "docking score", "FTIR" - G.P-16269, 15 Dec 2026)
+  ['immunohistochemistry', /\bimmunohistochem|\bihc\b/], ['flow cytometry', /\bflow cytomet/], ['MTT assay', /\bmtt\b/], ['DPPH assay', /\bdpph\b/], ['ABTS assay', /\babts\b/], ['FRAP assay', /\bfrap\b/],
+  ['molecular docking', /\bdock(?:ing|ed)\b|\bautodock/], ['molecular dynamics', /\bmolecular dynamics\b/], ['FTIR', /\bft[- ]?ir\b|\bfourier[- ]transform infrared/], ['XRD', /\bxrd\b|\bx[- ]ray diffraction/],
+  ['DSC', /\bdsc\b|\bdifferential scanning calorimetry/], ['scanning electron microscopy', /\bscanning electron microscop/], ['transmission electron microscopy', /\btransmission electron microscop/], ['zeta potential', /\bzeta potential/],
+  ['particle size', /\bparticle size\b/], ['dissolution test', /\bdissolution\b/], ['MIC', /\bminimum inhibitory concentration|\bmic\b/], ['disc diffusion', /\b(?:disc|disk|agar well) diffusion/],
+  ['spectrophotometry', /\bspectrophotomet/], ['NMR', /\bnmr\b|\bnuclear magnetic resonance/], ['qualitative phytochemical screening', /\bphytochemical screening\b/], ['acute toxicity test', /\bacute (?:oral )?toxicity\b/],
+  ['oral glucose tolerance test', /\boral glucose tolerance|\bogtt\b/], ['network pharmacology', /\bnetwork pharmacology\b/], ['wound healing (scratch) assay', /\bwound[- ]healing\b|\bscratch(?:ed|es|ing)?\b/], ['apoptosis assay', /\bapoptosis (?:assay|analysis|rate)|\bannexin\b|\btunel\b/]
+];
+const termRe = name => [...DESIGN_TERMS, ...TECHNIQUES].find(([n]) => n === name)?.[1] || /$^/;
+/** The names of the designs / techniques of a list that a text mentions */
+const termsIn = (text, list) => { const t = String(text || '').toLowerCase(); return list.filter(([, re]) => re.test(t)).map(([n]) => n); };
+
+// ------------------------------------------------------------------ the integrity modules without a report
+
+/**
+ * The data integrity modules worked out from the manuscript when the picked Full Screening Report does not hold them
+ * (or no report matched): free and local only - no similarity service, no paid AI, no reference registries.
+ * -> { pm, language, review, m1 } promises, each null when the report has it or it could not be worked out
+ */
+function ownModules({ text, body, title, filename, buffer, refs, screening: r }) {
+  const safe = (what, f) => Promise.resolve().then(f).catch(e => { console.warn(`[galley] ${what} not worked out: ${String(e.message).slice(0, 160)}`); return null; });
+  const pm = r?.papermill?.risk ? Promise.resolve(null) : safe('Module 4', async () => {
+    const PM = require('../papermill');
+    const signals = (await PM.textSignals(text, body, [], { title })).filter(s => s.code !== 'published-pjps');
+    return { signals, risk: PM.riskLevel(signals) };
+  });
+  const language = r?.language?.summary && !r.language.error ? Promise.resolve(null)
+    : safe('PJPS Scribe', () => require('../language/screen').screenLanguage(text, { save: false }).then(x => (x && !x.error ? x : null)));
+  const review = r?.reviewSheet && !r.reviewSheet.error ? Promise.resolve(null)
+    : safe('Preliminary Review Sheet', async () => RS.summaryOf(await RS.analyse(text, { filename, buffer, pjpsTitles: await RS.pjpsTitles().catch(() => []) })));
+  // Module 1 from the portal's own databases (the registries that verify each reference are the Full Screening's)
+  const m1 = r?.references?.summary || !refs.length ? Promise.resolve(null) : safe('Module 1', async () => {
+    const D = require('../datasets');
+    const cleanDoi = d => String(d || '').toLowerCase().replace(/^https?:\/\/(?:dx\.)?doi\.org\//, '').replace(/[.,;]+$/, '');
+    const byDoi = await D.retractionsFor(refs.map(x => cleanDoi(x.doi))).catch(() => new Map());
+    const byTitle = await D.retractionsByTitle(refs.map(x => x.title)).catch(() => new Map());
+    const tkey = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const retracted = refs.filter(x => byDoi.get(cleanDoi(x.doi)) || byTitle.get(tkey(x.title))).map(x => `[${x.index}] retracted: ${clip(x.title || x.raw, 120)}`);
+    const journals = uniq(refs.map(x => x.journal).filter(j => j && j.length > 3)).slice(0, 60);
+    const predatory = [];
+    for (const j of journals) {
+      const hits = await D.predatoryMatches({ journal: j }).catch(() => []);
+      if (hits.length) predatory.push(`${j}: ${hits.some(h => h.kind === 'hijacked') ? 'hijacked journal clone' : 'predatory journal list'} (${refs.filter(x => x.journal === j).map(x => `[${x.index}]`).join(', ')})`);
+    }
+    const dups = require('../checks/indicators').duplicates(refs.map(x => ({ index: x.index, parsed: x }))).map(g => `References ${g.indexes.map(i => `[${i}]`).join(', ')} are the same work (${g.by})`);
+    const now = new Date().getFullYear();
+    const old = refs.filter(x => x.year && now - x.year > 5);
+    const pjps = refs.filter(x => /pak(?:istan)?\.?\s*j(?:ournal)?\.?\s*(?:of\s*)?pharm(?:aceutical)?\.?\s*sci/i.test(`${x.journal} ${x.raw}`));
+    return { retracted, predatory, dups, old: old.length, pjps: pjps.length, total: refs.length };
+  });
+  return { pm, language, review, m1 };
+}
+
+/**
+ * Whole figures used twice in the manuscript: pictures of different figures with the same pixels, as they are or
+ * mirrored (a 17x16 difference hash of each thumbnail; 12 of 256 bits or fewer apart). -> { checked, pairs: [text] }
+ */
+async function repeatedPictures(figs) {
+  let sharp = null;
+  try { sharp = require('sharp'); } catch (e) { return { checked: 0, pairs: [] }; }
+  const pics = figs.filter(f => f.n != null).flatMap(f => f.pics.filter(p => p.thumb && p.format !== 'Word chart').map(p => ({ n: f.n, name: p.name, thumb: p.thumb })));
+  // (16x16: charts drawn in one style but with other values stay apart; a figure re-used is within a few bits)
+  const hash = async (buf, flop) => {
+    const px = await sharp(buf, { failOn: 'none' }).greyscale().flop(!!flop).resize(17, 16, { fit: 'fill' }).raw().toBuffer();
+    const bits = [];
+    for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) bits.push(px[y * 17 + x] > px[y * 17 + x + 1] ? 1 : 0);
+    return bits;
+  };
+  const dist = (a, b) => a.reduce((s, v, i) => s + (v !== b[i]), 0);
+  for (const p of pics) { try { p.h = await hash(p.thumb); p.m = await hash(p.thumb, true); } catch (e) { p.h = null; } }
+  const ok = pics.filter(p => p.h && p.h.some(Boolean) && !p.h.every(Boolean));
+  const pairs = [];
+  for (let i = 0; i < ok.length; i++) for (let j = i + 1; j < ok.length; j++) {
+    const a = ok[i], b = ok[j];
+    if (a.n === b.n) continue;
+    const same = dist(a.h, b.h) <= 12, mirrored = !same && dist(a.m, b.h) <= 12;
+    if (same || mirrored) pairs.push(`Fig. ${a.n} (${a.name}) and Fig. ${b.n} (${b.name}): the same picture${mirrored ? ', mirrored' : ''}`);
+  }
+  return { checked: ok.length, pairs };
+}
+
 // ------------------------------------------------------------------ the analysis
 
 /**
@@ -1446,7 +1542,7 @@ function figureChecks(figs, { results, caps, main, withoutTables }) {
  * result (or null); scores: { ai, si, single } typed by the editor (percent); paperList: the authors as on the Paper
  * List. -> the checklist { msNo, title, items: { key: answer }, summary, ... }
  */
-async function analyse(text, { filename = '', buffer = null, figures = [], checklists = [], supplements = [], screening = null, scores = {}, paperList = '', manuscriptNo = '' } = {}) {
+async function analyse(text, { filename = '', buffer = null, figures = [], checklists = [], supplements = [], screening = null, imageCheck = null, scores = {}, paperList = '', manuscriptNo = '' } = {}) {
   text = String(text || '').replace(/\r\n?/g, '\n');
   const sec = P.findReferenceSection(text);
   const body = sec.found ? sec.body : text;
@@ -1499,6 +1595,10 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   const refs = refsText ? P.splitReferences(refsText).entries.filter(P.looksLikeReference).map((e, i) => P.parseReferenceEntry(e, i + 1)) : [];
   const C = require('../checks/compliance');
   const nlmP = refs.length ? C.nlmForRefs(refs, []).catch(() => []) : Promise.resolve([]);
+  // the data integrity modules the picked report does not hold (or all of them, with no report) are worked out here from
+  // the manuscript, free and local: Module 4's text signals, PJPS Scribe's rules (no AI), the Preliminary Review Sheet,
+  // Module 1's own-database checks (retractions, predatory journals, duplicates, ages)
+  const own = ownModules({ text, body, title, filename, buffer, refs, screening });
   const ai = await aiP;
   // the AI's findings that really quote the manuscript: "Abstract: “…” – Results: “…” – problem" (an issue quoting
   // nothing found in the text is dropped: a model may paraphrase or invent)
@@ -1738,14 +1838,27 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const lost = labels.filter(l => !new RegExp(`\\b(?:groups?|arms?)\\s+(?:(?:[IVX]{1,4}|[A-H]|\\d{1,2})\\s*(?:,|and|&|–|-)\\s*)*${escRe(l)}\\b`, 'i').test(rest));
     const ruleIssues = lost.map(l => `Abstract: “Group ${l}” – not named so in the Materials and Methods or Results`);
     const groupWords = /\b(?:groups?|arms?|cohorts?)\b/i.test(abstract);
+    // groups named by words, not letters ("the control group", "high-dose groups", "the metformin-treated group"): the
+    // naming words must stand in the Methods or Results too
+    const GROUP_SKIP = /^(?:the|a|an|each|all|both|every|two|three|four|five|six|seven|eight|nine|ten|\d+|other|same|different|respective|study|age|treatment|experimental|these|those|its|their|our|per|of|in|into|and|or|to|vs|versus|between|with|than|was|were|five|several|separate|equal|following)$/i;
+    // (the words just before "group", back to the first article, number or verb: "were allocated to the control group" -> "control")
+    const STOP = w => GROUP_SKIP.test(w) || /ly$/i.test(w) || /^(?:divided|allocated|assigned|randomi[sz]ed|received|receiving|compared|included|enrolled|given|placed|distributed|categori[sz]ed|classified|split)$/i.test(w);
+    const nameOf = s => { const out = []; for (const w of s.trim().split(/\s+/).reverse()) { if (STOP(w.replace(/[^\w-]/g, '')) || out.length === 2) break; out.unshift(w.replace(/[^\w-]/g, '')); } return out.join(' '); };
+    const named = uniq([...abstract.matchAll(/((?:[A-Za-zα-ω0-9][\w-]*\s+){1,3})(?:groups?|arms?|cohorts?)\b/g)].map(m => nameOf(m[1])).filter(n => n.length >= 4));
+    const restL = rest.toLowerCase().replace(/[-‐–]/g, ' ');
+    const missingName = named.filter(n => !n.toLowerCase().replace(/[-‐–]/g, ' ').split(/\s+/).every(w => restL.includes(w.length > 5 ? w.slice(0, -1) : w)));
+    const ruleGroups = () => {
+      if (ruleIssues.length || missingName.length) return ans('no', `${ruleIssues.length + missingName.length} group name(s) of the abstract not used in the Materials and Methods / Results`, [...ruleIssues, ...missingName.map(n => `Abstract: “${around(abstract, abstract.toLowerCase().indexOf(n.toLowerCase()), n.length, 120)}” – the “${n}” group is not named so in the Materials and Methods or Results`)]);
+      if (labels.length || named.length) return ans('yes', `Groups named the same in the Abstract and the Materials and Methods / Results: ${[...labels.map(l => `Group ${l}`), ...named.map(n => `${n} group`)].join(', ')}`);
+      return groupWords ? ans('yes', 'The abstract gives no group names that could differ from the other sections (the groups are described, not named)') : ans('na', 'The abstract names no study groups');
+    };
     if (!abstract) items['abs-groups'] = ans('no', 'No abstract was found');
     else if (abstractAi?.groups) {
       const issues = [...ruleIssues, ...shown(abstractAi.groups.issues, [['aQuote', 'Abstract', abstract, 5], ['bQuote', 'Methods / Results', rest, 5]])];
       items['abs-groups'] = !groupWords && abstractAi.groups.same && !issues.length ? ans('na', 'The abstract names no study groups (read by AI)', [], 'ai')
         : aiPoint(abstractAi.groups.same, issues, 'The groups are named the same in the Abstract, Methods and Results', 'group name(s) differing between the Abstract and the other sections', labels.length ? [`Groups named in the abstract: ${labels.map(l => `Group ${l}`).join(', ')}`] : []);
-    } else if (ruleIssues.length) items['abs-groups'] = ans('no', `${ruleIssues.length} group name(s) of the abstract not used in the Methods / Results`, ruleIssues);
-    else if (labels.length) items['abs-groups'] = ans('yes', `Groups ${labels.map(l => `Group ${l}`).join(', ')} named the same in the Methods / Results`);
-    else items['abs-groups'] = groupWords ? ans(null, 'The abstract describes groups without labels: the editor compares their names with the Methods and Results', [], 'manual') : ans('na', 'The abstract names no study groups');
+      if (items['abs-groups'].value == null) items['abs-groups'] = ruleGroups();
+    } else items['abs-groups'] = ruleGroups();
   }
 
   // ---- Keywords
@@ -1831,12 +1944,21 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     };
     const lost = uniq((absMeth.match(DOSE) || []).filter(x => !there(x)));
     const ruleIssues = lost.map(x => `Abstract: “${around(absMeth, absMeth.indexOf(x), x.length, 120)}” – ${x} not found in the Materials and Methods`);
-    if (!abstract || !methods) items['methods-abstract'] = ans(!abstract || narrative ? 'na' : null, !abstract ? 'No abstract to compare' : narrative ? 'Narrative review: no Materials and Methods section' : 'No Materials and Methods heading was found: the editor compares the abstract with the methods', [], !abstract || narrative ? 'auto' : 'manual');
+    // the design and the techniques the abstract names must be in the Materials and Methods
+    const named = uniq([...termsIn(absMeth, DESIGN_TERMS), ...termsIn(absMeth, TECHNIQUES)]);
+    const methodTerms = new Set(termsIn(methods, [...DESIGN_TERMS, ...TECHNIQUES]));
+    const termIssues = named.filter(t => !methodTerms.has(t)).map(t => `Abstract: “${around(absMeth, absMeth.toLowerCase().search(termRe(t)), t.length, 120)}” – ${t} is not described in the Materials and Methods`);
+    const termMinor = [];
+    const ruleMethods = () => (ruleIssues.length || termIssues.length
+      ? ans('no', `${ruleIssues.length + termIssues.length} detail(s) of the abstract’s methods not found in the Materials and Methods`, [...ruleIssues, ...termIssues, ...termMinor])
+      : ans('yes', `The abstract’s doses, durations, sample sizes${named.length ? `, design and techniques (${named.slice(0, 8).join(', ')})` : ''} are in the Materials and Methods${termMinor.length ? `; ${termMinor.length} minor point(s) for the editor` : ''}`, termMinor));
+    if (!abstract || !methods) items['methods-abstract'] = !abstract ? ans('na', 'No abstract to compare') : narrative || type0.key === 'case-report' ? ans('na', `${narrative ? 'Narrative review' : 'Case report'}: no Materials and Methods section`)
+      : ans('no', 'No Materials and Methods section was found to compare with the abstract’s methods');
     else if (abstractAi?.methods) {
-      const issues = [...ruleIssues, ...shown(abstractAi.methods.issues, [['aQuote', 'Abstract', abstract], ['bQuote', 'Methods', methods]])];
-      items['methods-abstract'] = aiPoint(abstractAi.methods.same && !ruleIssues.length, issues, 'The abstract’s methods agree with the Materials and Methods (design, subjects, doses, durations, assays, statistics)', 'difference(s) between the abstract and the Materials and Methods');
-    } else items['methods-abstract'] = ruleIssues.length ? ans('no', `${ruleIssues.length} dose(s), duration(s) or sample size(s) of the abstract not found in the Materials and Methods`, ruleIssues)
-      : ans(null, `The doses, durations and sample sizes of the abstract are in the Materials and Methods; the AI reading is not available: the editor compares the design and assays`, [], 'manual');
+      const issues = [...ruleIssues, ...termIssues, ...shown(abstractAi.methods.issues, [['aQuote', 'Abstract', abstract], ['bQuote', 'Methods', methods]])];
+      items['methods-abstract'] = aiPoint(abstractAi.methods.same && !ruleIssues.length && !termIssues.length, issues, 'The abstract’s methods agree with the Materials and Methods (design, subjects, doses, durations, assays, statistics)', 'difference(s) between the abstract and the Materials and Methods', termMinor);
+      if (items['methods-abstract'].value == null) items['methods-abstract'] = ruleMethods();
+    } else items['methods-abstract'] = ruleMethods();
   }
   {
     const SUPPLIER = /Sigma|Aldrich|Merck|Thermo|Fisher|Invitrogen|Gibco|Bio-?Rad|Abcam|Cell Signaling|Santa Cruz|Roche|BDH|Fluka|Qiagen|Promega|Millipore|Beyotime|Solarbio|Elabscience|R&D Systems|BD Biosciences|Becton|Difco|Oxoid|HiMedia|Corning|Lonza|Shimadzu|Agilent|Waters|Bruker|Macklin|Aladdin|Sinopharm|TCI|Alfa Aesar|Acros|Cayman|MedChemExpress|MCE|Selleck|Proteintech|Servicebio|Dojindo|Takara|Vazyme|Yeasen|Biosharp|Jiancheng|Beyotime|Wako|Fujifilm|Tocris|Calbiochem|Biolegend|eBioscience|Cusabio|Novus|Affinity|ABclonal|Zen-?Bio|Life Technologies|Applied Biosystems|Illumina|PeproTech|Hyclone|Biological Industries|Leica|Zeiss|Olympus|Nikon|Sysmex|[A-Z][A-Za-z]+ (?:Co\.|Ltd\.?|Inc\.?|GmbH|Corporation|Company|Pharma(?:ceuticals)?|Laborator(?:y|ies)|Scientific|Chemicals?|Biotech(?:nology)?)/;
@@ -1948,12 +2070,22 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   // ---- Results
   const sectionsAi = await sectionsAiP;
   {
-    if (!resultsText.trim()) items['results-methods'] = ans(narrative ? 'na' : null, narrative ? 'Narrative review: no Results section' : 'No Results heading was found: the editor compares the Results with the Methods', [], narrative ? 'auto' : 'manual');
-    else if (!methods) items['results-methods'] = ans(null, 'No Materials and Methods heading was found: the editor compares the Results with the methods', [], 'manual');
-    else if (sectionsAi?.results) {
-      const issues = shown(sectionsAi.results.issues, [['aQuote', 'Results', results], ['bQuote', 'Methods', methods]]);
-      items['results-methods'] = aiPoint(sectionsAi.results.same, issues, 'Every result has its method described, and every planned outcome is reported', 'result(s) not matching the Materials and Methods');
-    } else items['results-methods'] = ans(null, 'The AI reading is not available: the editor compares the Results with the Materials and Methods', [], 'manual');
+    if (!resultsText.trim()) items['results-methods'] = narrative || type0.key === 'case-report' ? ans('na', `${narrative ? 'Narrative review' : 'Case report'}: no Results section`) : ans('no', 'No Results section was found to compare with the Materials and Methods');
+    else if (!methods) items['results-methods'] = type0.key === 'case-report' ? ans('na', 'Case report: no Materials and Methods section') : ans('no', 'No Materials and Methods section was found to describe how the Results were obtained');
+    else {
+      // the techniques: a result obtained by a technique the Methods do not describe is a difference; a technique the
+      // Methods describe whose result is not reported is listed for the editor (a kit may be named without its assay)
+      const mT = termsIn(methods, TECHNIQUES), rT = termsIn(resultsText, TECHNIQUES);
+      const noMethod = rT.filter(t => !mT.includes(t)).map(t => `Results: “${around(resultsText, resultsText.toLowerCase().search(termRe(t)), t.length, 120)}” – ${t} is not described in the Materials and Methods`);
+      const noResult = mT.filter(t => !rT.includes(t) && !termsIn(results, TECHNIQUES).includes(t)).map(t => `Minor (for the editor): ${t} is described in the Materials and Methods but its result is not named in the Results`);
+      const ruleResults = () => (noMethod.length ? ans('no', `${noMethod.length} result(s) obtained by a technique the Materials and Methods do not describe`, [...noMethod, ...noResult])
+        : ans('yes', `${rT.length ? `Every technique the Results report (${rT.slice(0, 8).join(', ')}) is described in the Materials and Methods` : 'The Results report no technique that the Materials and Methods do not describe'}${noResult.length ? `; ${noResult.length} minor point(s) for the editor` : ''}`, noResult));
+      if (sectionsAi?.results) {
+        const issues = [...noMethod, ...shown(sectionsAi.results.issues, [['aQuote', 'Results', results], ['bQuote', 'Methods', methods]])];
+        items['results-methods'] = aiPoint(sectionsAi.results.same && !noMethod.length, issues, 'Every result has its method described, and every planned outcome is reported', 'result(s) not matching the Materials and Methods', noResult);
+        if (items['results-methods'].value == null) items['results-methods'] = ruleResults();
+      } else items['results-methods'] = ruleResults();
+    }
   }
   {
     const R0 = main;
@@ -2102,6 +2234,24 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     if (fc.values) items['results-figures'] = fc.values;
     if (fc.panels) items['fig-panels'] = fc.panels;
     if (fc.axes) items['fig-axes'] = fc.axes;
+  }
+  if (hasFigs && items['fig-axes'].value == null) {
+    // the axes could not be read (pictures, no AI): the units each caption states against the units the text gives
+    // for that figure ("ALT (U/L) ... Fig. 2" with a caption in IU/L); doses (/kg, /day) are the treatment's, not an axis'
+    const UNIT = /(?<![\w/])(?:[µμunmpk]?g|[µμunmp]?mol|I?U|[µμm]?Eq|cells?|copies|CFU)\s*\/\s*(?:[µμum]?[lL]|d[lL]|g|mg|min|h|hr|well|cell|mm[²2]|cm[²2])\b|(?<=\d\s?)[µμunmp]M\b|\bmm\s?Hg\b|\bbeats\/min\b/g;
+    const unitsOf = t => uniq((String(t || '').match(UNIT) || []).map(normUnit));
+    const det = [], compared = [];
+    for (const c of caps) {
+      const cu = unitsOf(c.body);
+      if (!cu.length) continue;
+      const tu = uniq([...Array.from({ length: c.to - c.n + 1 }, (x, k) => c.n + k)].flatMap(n => unitsOf((figSaid.get(n) || []).join(' '))));
+      const other = tu.filter(u => !cu.includes(u));
+      compared.push(c.n);
+      if (other.length) det.push(`Fig. ${c.n}: the text citing it gives ${other.join(', ')}; the caption gives ${cu.join(', ')}`);
+    }
+    items['fig-axes'] = det.length ? ans('no', `${det.length} figure(s) whose caption states other units than the text citing it`, det)
+      : ans('yes', compared.length ? `The units of ${compared.length} figure caption(s) (${compared.map(n => `Fig. ${n}`).join(', ')}) match the units the text gives for those figures; no caption states a unit that differs from the text (the axes drawn inside the pictures were not read)`
+        : 'No figure caption states a unit that differs from the text (the captions name no units; the axes drawn inside the pictures were not read)');
   }
   {
     // sharpness: the pixels a picture has for its printed size (under 150 dpi, or under 600 pixels wide, is soft in
@@ -2292,11 +2442,28 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
 
   // ---- Discussion
   {
-    if (!discText.trim()) items['discussion-results'] = ans(null, 'No Discussion heading was found: the editor compares the Discussion with the Results', [], 'manual');
-    else if (sectionsAi?.discussion) {
-      const issues = shown(sectionsAi.discussion.issues, [['aQuote', 'Discussion', discussion], ['bQuote', 'Results', results]]);
-      items['discussion-results'] = aiPoint(sectionsAi.discussion.same, issues, 'The Discussion interprets the Results without claims beyond them', 'statement(s) of the Discussion going beyond or against the Results');
-    } else items['discussion-results'] = ans(null, 'The AI reading is not available: the editor compares the Discussion with the Results', [], 'manual');
+    if (!discText.trim()) items['discussion-results'] = narrative ? ans('na', 'Narrative review: no separate Discussion of results') : ans('no', 'No Discussion section was found to interpret the Results');
+    else {
+      // the Discussion's own findings ("in the present study ... 45.2%", "our results showed ... 3.2-fold"): every value
+      // it gives for this study must be in the Results (text or tables); a significance claim the Results do not make
+      const resAll = `${results}\n${tables.filter(t => !t.supplementary).map(t => t.rows.flat().join(' ')).join('\n')}`;
+      const resNums = numbersIn(resAll);
+      const OWN = /\b(?:(?:the )?(?:present|current) (?:study|work|investigation|research|findings|results|data)|this (?:study|work|investigation)|our (?:study|results|findings|data|work)|we (?:found|observed|showed|demonstrated|noted|recorded|report)|in this (?:study|work)|(?:the )?results (?:of this study )?(?:showed|revealed|indicated|demonstrated))\b/i;
+      const notInResults = [];
+      for (const s of discText.split(/(?<=[.!?])\s+(?=[A-Z(])/).filter(x => OWN.test(x) && !/\([^()]*\b(?:19|20)\d{2}[a-z]?\)|\bet al\b/i.test(x))) {
+        // (values with decimals or a percent sign: whole numbers are doses, days, group counts as often as findings)
+        const vals = [...s.matchAll(/(?<![\w.,-])\d+\.\d+(?:\s*%)?(?![\w.]*\d)|(?<![\w.,-])\d+\s*%/g)].map(m => m[0].replace(/\s+/g, ''));
+        const lost = uniq(vals.filter(v => !hasNumber(v, resNums)));
+        if (lost.length) notInResults.push(`Discussion: “${clip(s, 200)}” – ${lost.slice(0, 4).join(', ')} not in the Results`);
+      }
+      const ruleDisc = () => (notInResults.length ? ans('no', `${notInResults.length} statement(s) of the Discussion giving values of this study that the Results do not report`, notInResults.slice(0, 15))
+        : ans('yes', 'Every value the Discussion gives for this study is reported in the Results'));
+      if (sectionsAi?.discussion) {
+        const issues = [...notInResults, ...shown(sectionsAi.discussion.issues, [['aQuote', 'Discussion', discussion], ['bQuote', 'Results', results]])];
+        items['discussion-results'] = aiPoint(sectionsAi.discussion.same && !notInResults.length, issues, 'The Discussion interprets the Results without claims beyond them', 'statement(s) of the Discussion going beyond or against the Results');
+        if (items['discussion-results'].value == null) items['discussion-results'] = ruleDisc();
+      } else items['discussion-results'] = ruleDisc();
+    }
   }
   {
     // (a "Results and Discussion" holds the tables: their cells are not the Discussion's sentences)
@@ -2448,15 +2615,44 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const missing = [aiPct == null && 'AI', si == null && 'overall similarity', single == null && 'individual similarity'].filter(Boolean);
     // each score against its threshold, so a Yes shows what it rests on
     const each = [aiPct != null && `AI score: ${aiPct}% – limit 30% – ${aiPct > 30 ? 'above' : 'within'} (${aiFrom})`, si != null && `Overall similarity (SI): ${si}% – limit 19% – ${si > 19 ? 'above' : 'within'} (${from('si')})`,
-      single != null && `Largest individual source: ${single}% – limit 5% – ${single > 5 ? 'above' : 'within'} (${from('single')})`, ...missing.map(m => `${m}: not available – pick the Full Screening Report or type it`)].filter(Boolean);
+      single != null && `Largest individual source: ${single}% – limit 5% – ${single > 5 ? 'above' : 'within'} (${from('single')})`, ...missing.map(m => `${m}: not documented – run the Full Screening of this manuscript (or type it)`)].filter(Boolean);
     const aiNote = aiPct != null && num(scores.ai) == null && num(r?.plagiarism?.external?.aiText) == null ? ['AI: the portal’s AI-writing indicator (vocabulary and sentence patterns), not a detector score – type the detector’s % if the journal used one'] : [];
-    items.screening = !parts.length ? ans(null, 'No screening scores: pick the manuscript’s Full Screening Report or type the AI and similarity percentages', [], 'manual')
-      : ans(bad.length ? 'no' : missing.length ? null : 'yes', `${parts.join(', ')}${missing.length ? `; not available: ${missing.join(', ')}` : ''}`, [...bad, ...each, ...aiNote], missing.length && !bad.length ? 'manual' : 'auto');
+    // a score that is not documented does not meet the threshold yet: No, with what is missing (the Report asks for the
+    // Full Screening Report or the scores), never left open
+    items.screening = !parts.length ? ans('no', 'No screening scores documented: run the Full Screening of this manuscript (or type the AI and similarity percentages)', missing.map(m => `${m}: not documented`))
+      : ans(bad.length || missing.length ? 'no' : 'yes', `${parts.join(', ')}${missing.length ? `; not documented: ${missing.join(', ')} – run the Full Screening of this manuscript (or type the scores)` : ''}`, [...bad, ...each, ...aiNote]);
+    if (missing.length && !bad.length) items.screening.action = `Run the Full Screening of this manuscript (or record the scores) to document the ${missing.join(' and ')}; then check them against the limits (AI ≤ 30%, overall similarity ≤ 19%, single source ≤ 5%).`;
   }
   {
-    const list = String(paperList || '').trim();
-    if (!list) items['paper-list'] = ans(null, 'Paste the authors as they are on the Paper List to compare them', [], 'manual');
-    else {
+    // no Paper List pasted: the authors of the screened submission (the Full Screening Report's) stand for it, else the
+    // title page is compared with the Authors' contributions
+    const reportAuthors = (Array.isArray(screening?.meta?.authors) ? screening.meta.authors : []).map(a => (typeof a === 'string' ? a : a?.name || [a?.given, a?.family].filter(Boolean).join(' '))).map(n => String(n).replace(/^(?:(?:dr|prof|professor)\.?\s+)+/i, '').trim()).filter(Boolean);
+    const list = String(paperList || '').trim() || reportAuthors.join('; ');
+    const fromReport = !String(paperList || '').trim() && reportAuthors.length > 0;
+    if (!list) {
+      const mine = (meta.authors || []).map(a => a.name);
+      // the Authors' contributions ("Author’s contributions", curly apostrophe or not) up to the next declaration; each
+      // title-page author named there by surname or initials ("TW", "T.W.")
+      const head = body.match(/(?:^|\n)[^\S\n]*(?:\d+(?:\.\d+)*\.?\s*)?(?:authors?['’`]?s?['’`]?\s+contributions?|authorship contributions?|contributions? of (?:the )?authors|CRediT authorship contribution statement)\b\s*:?/i);
+      const block = head ? body.slice(head.index + head[0].length, head.index + head[0].length + 2000).split(/\n\s*(?:\d+(?:\.\d+)*\.?\s*)?(?:funding|conflicts? of interests?|competing interests?|data availability|ethic(?:al|s)|acknowledge?ments?|references|declaration)\b/i)[0] : '';
+      const plain = s => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase();
+      const blk = plain(block);
+      const co = !block.trim() ? { found: false } : {
+        found: true, allAuthors: /\ball authors\b/i.test(block) && !mine.some(n => blk.includes(plain(n.split(/\s+/).pop()))),
+        unnamed: mine.filter(n => {
+          const w = plain(n).replace(/[^a-z\s-]/g, ' ').trim().split(/\s+/);
+          const ini = w.map(x => x.split('-').map(y => y[0]).join('')).join('');
+          const flat = s => s.replace(/[^a-z]+/g, ' ').trim();
+          return !flat(blk).includes(flat(w.join(' '))) && !(w[w.length - 1].length > 2 && blk.includes(w[w.length - 1])) && !(ini.length >= 2 && new RegExp(`\\b${ini.split('').join('\\.?\\s?-?')}\\.?\\b`, 'i').test(block));
+        })
+      };
+      if (co.allAuthors) co.unnamed = [];
+      items['paper-list'] = !mine.length ? ans('no', 'No author names were found on the title page to match with the Paper List')
+        : !co.found ? ans('no', `No Paper List was given and the manuscript has no Authors’ contributions to check the ${mine.length} author name(s) against – paste the Paper List authors`, mine.map(n => `Title page: ${n}`))
+          : co.unnamed.length ? ans('no', `${co.unnamed.length} title-page author(s) not named in the Authors’ contributions (no Paper List given)`, co.unnamed.map(n => `Title page: “${n}” – not in the Authors’ contributions`))
+            : ans('yes', `No Paper List was given: all ${mine.length} title-page author(s) are the ones named in the Authors’ contributions${co.allAuthors ? ' (“all authors”)' : ''}`, mine.map(n => `Title page: ${n}`));
+      if (items['paper-list'].value === 'no') items['paper-list'].action = !co.found ? 'Compare the authors with the Paper List (paste it in the Galley Proof Checklist) and add an Authors’ contributions statement naming every author.' : 'Name every title-page author in the Authors’ contributions, and make the names identical to the Paper List.';
+    } else {
       const norm = s => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z\s.-]/g, ' ').replace(/\s+/g, ' ').trim();
       const listed = list.split(/\s*(?:;|\n|,(?!\s*(?:Jr|Sr)\b)|\band\b|&)\s*/).map(norm).filter(x => x.length > 2);
       const mine = (meta.authors || []).map(a => norm(a.name));
@@ -2465,7 +2661,8 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       mine.forEach((m, i) => { if (!listed.some(l => l === m)) det.push(`Manuscript: “${m}” – ${listed.some(l => nk(l) === nk(m)) ? 'differs in capitals' : listed[i] ? `Paper List has “${listed[i]}”` : 'not on the Paper List'}`); });
       listed.forEach(l => { if (!mine.some(m => nk(m) === nk(l))) det.push(`Paper List: “${l}” – not among the manuscript’s authors`); });
       if (mine.length === listed.length && !det.length && mine.some((m, i) => m !== listed[i])) det.push('Same names in a different order');
-      items['paper-list'] = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} difference(s) between the manuscript’s ${mine.length} author(s) and the Paper List’s ${listed.length}` : `All ${mine.length} author names match the Paper List exactly`, det);
+      const src = fromReport ? 'the authors of the screened submission (Full Screening Report; no Paper List pasted)' : 'the Paper List';
+      items['paper-list'] = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} difference(s) between the manuscript’s ${mine.length} author(s) and ${src} (${listed.length})` : `All ${mine.length} author names match ${src} exactly`, fromReport ? det.map(d => d.replace(/Paper List/g, 'screened submission')) : det);
     }
   }
 
@@ -2513,6 +2710,15 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   }
 
   // ---- Reporting checklist
+  // none uploaded as the checklist: one sent among the supplementary files, or a checklist table at the end of the
+  // manuscript, is the authors' checklist
+  if (!checklists.length) {
+    const isChk = t => (t.rows || []).length > 5 && /\bitems?\b|\bno\.?\b/i.test((t.rows[0] || []).join(' ')) && /\b(?:page|reported|location|line)s?\b/i.test(t.rows.slice(0, 2).flat().join(' '));
+    const GUIDES = /\b(?:CONSORT|STROBE|RECORD|CARE|PRISMA(?:-ScR)?|ARRIVE|TREND|STARD|TRIPOD|COREQ|CHEERS|SPIRIT|SQUIRE)\b/;
+    checklists = supplements.filter(s => (GUIDES.test(s.text || '') && /\bchecklist\b/i.test(s.text || '')) || (s.tables || []).some(isChk));
+    const inMs = tables.filter(isChk);
+    if (!checklists.length && inMs.length) checklists = [{ name: 'the checklist table in the manuscript', text: inMs.map(t => t.rows.map(r => r.join('\t')).join('\n')).join('\n'), tables: inMs.map(t => ({ rows: t.rows })) }];
+  }
   {
     const T = RS.TYPES.find(t => t.key === items._type.key);
     const guide = T?.guideline || null;
@@ -2546,11 +2752,16 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const reported = rows.filter(r => !isNA(r) && !/\bnot reported\b/i.test(textOfRow(r)));
     const PAGE = /\b(?:page|pg\.?|p\.)\s*\d+|\b(?:lines?|ln\.?)\s*\d+|(?:^|\|)\s*\d{1,3}(?:\s*[-–,]\s*\d{1,3})*\s*(?:\||$)/i;
     const HEAD = /\b(?:title|abstract|introduction|background|methods?|materials|results?|discussion|conclusions?|declarations?|ethic\w*|funding|acknowledg\w*|references?|figure|table|supplement\w*|statistical analysis|study design|participants|limitations?)\b/i;
-    // (no checklist attached: the point above is No; these wait for the file rather than repeat it in the Report)
-    const noChecklist = what => (!guide ? ans('na', `No reporting guideline applies to this article type (${items._type.kind})`) : ans(null, `No ${guide} checklist attached: ${what} cannot be checked – upload the checklist the authors sent`, [], 'manual'));
+    // (no checklist with the manuscript, its supplementary files or its tables: each point is No - its items cannot list
+    // headings, pages, excerpts or justified NAs that are not there)
+    const noChecklist = what => (!guide ? ans('na', `No reporting guideline applies to this article type (${items._type.kind})`) : ans('no', `The ${guide} checklist is not with the manuscript or its supplementary files, so ${what} – the authors send the completed checklist (or upload it here if they did)`));
     if (!checklists.length || !rows.length) {
-      for (const k of ['chk-locations', 'chk-excerpts', 'chk-subitems', 'chk-na']) items[k] = noChecklist(k === 'chk-na' ? 'its NA items' : k === 'chk-subitems' ? 'its sub-items' : 'its locations');
-      if (checklists.length && !rows.length) for (const k of ['chk-locations', 'chk-excerpts', 'chk-subitems', 'chk-na']) items[k] = ans(null, 'No items could be read from the checklist file: the editor checks it', [], 'manual');
+      items['chk-locations'] = noChecklist('no item gives its heading, subheading and page number');
+      items['chk-excerpts'] = noChecklist('no item quotes the manuscript');
+      items['chk-subitems'] = noChecklist('its items and sub-items are not addressed');
+      items['chk-na'] = noChecklist('its “Not applicable” items are not justified');
+      if (checklists.length && !rows.length) for (const k of ['chk-locations', 'chk-excerpts', 'chk-subitems', 'chk-na']) items[k] = ans('no', `No checklist items could be read from ${checklists.map(c => c.name).join(', ')}: the authors send the checklist as a Word table (item, location, comment)`);
+      if (guide) for (const k of ['chk-locations', 'chk-excerpts', 'chk-subitems', 'chk-na']) items[k].action = `Ask the authors for the completed ${guide} checklist (a Word table: item, location with heading, subheading and page, text excerpt, comment) and check it.`;
     } else {
       // heading and page number in each reported item
       const noLoc = reported.filter(r => !(PAGE.test(textOfRow(r)) && HEAD.test(r.slice(1).join(' '))));
@@ -2571,7 +2782,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       const nums = uniq(ids.map(i => +i.match(/\d+/)[0]));
       const missingNums = nums.length ? Array.from({ length: Math.max(...nums) }, (x, k) => k + 1).filter(k => !nums.includes(k)) : [];
       const sub = [...merged.map(i => `Items ${i} answered together – answer each sub-item separately`), ...empty.slice(0, 10).map(r => `Item ${idOf(r)}: no location or comment`), ...(missingNums.length && missingNums.length < nums.length ? [`Item number(s) missing from the checklist: ${missingNums.join(', ')}`] : [])];
-      items['chk-subitems'] = !ids.length ? ans(null, `${rows.length} row(s) read but no item numbers (1, 2a, 2b …): the editor checks that every item and sub-item is answered`, [], 'manual')
+      items['chk-subitems'] = !ids.length ? ans('no', `${rows.length} row(s) read but none numbered as the guideline’s items and sub-items (1, 2a, 2b …): each must be addressed on a row of its own`, rows.slice(0, 6).map(r => `“${clip(textOfRow(r), 140)}”`))
         : ans(sub.length ? 'no' : 'yes', sub.length ? `${sub.length} problem(s) with the items and sub-items` : `All ${ids.length} items and sub-items answered on rows of their own`, sub);
       // NA justified; no "Not reported"
       const bareNA = rows.filter(r => isNA(r) && words(textOfRow(r).replace(/\b(?:N\/?A|not applicable)\b/gi, '').replace(/^\s*\S+/, '')) < 6);
@@ -2758,7 +2969,14 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     // Module 1: references found, not retracted, links, journals, duplicates, self-citation, indexing, age
     {
       const s = r?.references?.summary;
-      if (!s) items['int-m1'] = ans(null, `${pick} Module 1 (the references checked against the databases)`, [], 'manual');
+      const m = s ? null : await own.m1;
+      if (!s && !refs.length) items['int-m1'] = ans('no', 'No reference list was found');
+      else if (!s && m) {
+        // worked out from the portal's own databases: each reference's registry verification is the Full Screening's
+        const det = [...m.retracted, ...m.predatory, ...m.dups, m.old && `${m.old} of ${m.total} reference(s) older than 5 years`, m.pjps && m.pjps / m.total > 0.2 && `${m.pjps} of ${m.total} references cite PJPS (${Math.round(m.pjps / m.total * 100)}%)`].filter(Boolean);
+        const bad = m.retracted.length || m.predatory.length || m.dups.length || m.old || (m.pjps && m.pjps / m.total > 0.2);
+        items['int-m1'] = ans(bad ? 'no' : 'yes', `Module 1 (worked out from the manuscript – no Full Screening Report): ${m.total} reference(s); ${bad ? 'findings to resolve' : 'no retracted, predatory or duplicate references and none older than 5 years'} (verification of each reference against the registries needs the Full Screening)`, det);
+      } else if (!s) items['int-m1'] = ans('no', 'Module 1 could not be worked out and no Full Screening Report of this manuscript was found: run the Full Screening');
       else {
         const j = r.journals?.summary || {};
         const flags = (r.indicators?.flags || []).filter(f => f.severity !== 'info' && f.severity !== 'low');
@@ -2797,41 +3015,66 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     }
     // Module 4: paper-mill signals
     {
-      const pm = r?.papermill;
-      if (!pm?.risk) items['int-m4'] = ans(null, `${pick} Module 4 (paper-mill signals)`, [], 'manual');
+      const pm = r?.papermill?.risk ? r.papermill : await own.pm;
+      const mine = !r?.papermill?.risk;
+      if (!pm?.risk) items['int-m4'] = ans('no', 'Module 4 could not be worked out and no Full Screening Report of this manuscript was found: run the Full Screening');
       else {
         const sig = (pm.signals || []).filter(x => x.code !== 'published-pjps' && x.severity !== 'info');
-        items['int-m4'] = ans(pm.risk.level === 'LOW' && !sig.some(x => x.severity === 'high' || x.severity === 'medium') ? 'yes' : 'no', `Module 4: paper-mill risk ${pm.risk.level} (score ${pm.risk.score})`, sig.slice(0, 12).map(x => `${x.severity}: ${x.title}`));
+        items['int-m4'] = ans(pm.risk.level === 'LOW' && !sig.some(x => x.severity === 'high' || x.severity === 'medium') ? 'yes' : 'no', `Module 4${mine ? ' (text signals worked out from the manuscript – no Full Screening Report)' : ''}: paper-mill risk ${pm.risk.level} (score ${pm.risk.score})`, sig.slice(0, 12).map(x => `${x.severity}: ${x.title}`));
       }
     }
     // Module 5: image integrity
     {
-      const im = r?.images?.summary;
-      if (!r) items['int-m5'] = ans(null, `${pick} Module 5 (image integrity)`, [], 'manual');
-      else if (!im) items['int-m5'] = ans(null, `Module 5 was not run with this report (${clip(r.imagesNote || 'no figures report', 120)}): run it or the editor checks the figures`, [], 'manual');
-      else items['int-m5'] = ans(im.findings ? 'no' : 'yes', `Module 5: ${lines.images || `${im.level}, ${im.findings} finding(s) in ${im.panels} panels`}`, (r.images.findings || []).slice(0, 10).map(f => `${f.level}: ${clip(f.description || f.title || f.category || '', 160)}`));
+      // the report's figures report, else Module 5 run on its own for this manuscript, else the figures of the Word file
+      // compared here (whole pictures used twice, as they are or mirrored)
+      const block = r?.images?.summary ? r.images : imageCheck?.summary ? imageCheck : null;
+      const im = block?.summary;
+      const pics = figs.filter(f => f.n != null).reduce((a, f) => a + f.pics.length, 0);
+      if (im) items['int-m5'] = ans(im.findings ? 'no' : 'yes', `Module 5${block === imageCheck ? ` (its own report${imageCheck.checkId ? ` #${imageCheck.checkId}` : ''})` : ''}: ${(block === r?.images && lines.images) || `${im.level}, ${im.findings} finding(s) in ${im.panels} panels`}`, (block.findings || []).slice(0, 10).map(f => `${f.level}: ${clip(f.description || f.title || f.category || '', 160)}`));
+      else if (!hasFigs) items['int-m5'] = ans('na', 'The manuscript has no figures');
+      else if (!pics) items['int-m5'] = Object.assign(ans('no', `The figures are not in the Word file and Module 5 was not run on them${r?.imagesNote ? ` (${clip(r.imagesNote, 100)})` : ''}: run Module 5 on the figure files`), { action: 'Run Module 5 (image integrity) on the figure files and explain or replace any figure it flags.' });
+      else {
+        const rep = await repeatedPictures(figs).catch(() => ({ checked: 0, pairs: [] }));
+        items['int-m5'] = !rep.checked ? ans('no', 'The figures of the Word file could not be compared and Module 5 was not run on them: run Module 5 on the figure files')
+          : ans(rep.pairs.length ? 'no' : 'yes', rep.pairs.length ? `${rep.pairs.length} picture(s) used in two figures (whole pictures compared in the Word file – no Module 5 report)` : `No picture is used in two figures (${rep.checked} picture(s) of the Word file compared whole, as they are and mirrored; panel-level checks – cropped, rotated, cloned areas – are Module 5’s)`, rep.pairs);
+      }
     }
     // PJPS Scribe: spelling and grammar (the language areas of clarity and style are suggestions)
     {
-      const lg = r?.language && !r.language.error && !r.language.pending ? r.language.summary : null;
-      if (!lg) items['int-scribe'] = ans(null, r ? `PJPS Scribe was not run with this report${r.language?.error ? ` (${clip(r.language.error, 100)})` : ''}: run it from PJPS Scribe` : `${pick} PJPS Scribe`, [], 'manual');
+      const fromReport = r?.language && !r.language.error && !r.language.pending && r.language.summary;
+      const L = fromReport ? r.language : await own.language;
+      const lg = L?.summary;
+      if (!lg) items['int-scribe'] = ans('no', `PJPS Scribe could not read the manuscript${r?.language?.error ? ` (${clip(r.language.error, 100)})` : ''}: run it from PJPS Scribe`);
       else {
-        const ex = (r.language.examples || []).slice(0, 8).map(x => clip(typeof x === 'string' ? x : `${x.text || x.original || ''} → ${x.suggestion || x.replacement || ''}`, 140));
-        items['int-scribe'] = ans(lg.spelling || lg.grammar ? 'no' : 'yes', `PJPS Scribe: ${lines.language || `language score ${lg.score}/100`}`, ex);
+        // the examples: a list, or the Full Screening's per area (correctness first), with the misspelled words
+        const exs = Array.isArray(L.examples) ? L.examples : ['correctness', 'clarity', 'style'].flatMap(a => L.examples?.[a] || []);
+        const ex = [...(L.spelling || []).slice(0, 4).map(w => `Spelling: “${w.word}”${w.suggestions?.length ? ` → ${w.suggestions[0]}` : ''}${w.count > 1 ? ` (${w.count}×)` : ''}`),
+          ...exs.slice(0, 6).map(x => clip(typeof x === 'string' ? x : `${x.title || x.message || ''}: “${x.text || x.original || ''}”${x.replacement || x.suggestion ? ` → ${x.replacement || x.suggestion}` : ''}`, 140))];
+        items['int-scribe'] = ans(lg.spelling || lg.grammar ? 'no' : 'yes', `PJPS Scribe${fromReport ? '' : ' (run here on the manuscript – no Full Screening Report)'}: ${(fromReport && lines.language) || `language score ${lg.score}/100, ${lg.spelling} misspelled word(s), ${lg.grammar} grammar point(s)`}`, ex);
       }
     }
     // the Preliminary Review Sheet
     {
-      const rs = r?.reviewSheet;
-      if (!rs || rs.error) items['int-review'] = ans(null, r ? `The Preliminary Review Sheet was not filled with this report${rs?.error ? ` (${clip(rs.error, 100)})` : ''}` : `${pick} the Preliminary Review Sheet`, [], 'manual');
+      const fromReport = r?.reviewSheet && !r.reviewSheet.error;
+      const rs = fromReport ? r.reviewSheet : await own.review;
+      if (!rs) items['int-review'] = ans('no', `The Preliminary Review Sheet could not be filled${r?.reviewSheet?.error ? ` (${clip(r.reviewSheet.error, 100)})` : ''}: fill it from the Preliminary Review Sheet page`);
       else {
         const no = (rs.items || []).filter(i => i.value === 'no');
-        items['int-review'] = ans(no.length ? 'no' : 'yes', `Preliminary Review Sheet: ${lines.reviewSheet || (no.length ? `${no.length} point(s) to correct` : 'nothing to correct')}`, no.map(i => `No: ${i.label}${i.evidence ? ` – ${clip(i.evidence, 120)}` : ''}`));
+        items['int-review'] = ans(no.length ? 'no' : 'yes', `Preliminary Review Sheet${fromReport ? '' : ' (filled here from the manuscript – no Full Screening Report)'}: ${(fromReport && lines.reviewSheet) || (no.length ? `${no.length} point(s) to correct` : 'nothing to correct')}`, no.map(i => `No: ${i.label}${i.evidence ? ` – ${clip(i.evidence, 120)}` : ''}`));
       }
     }
-    // overall: the report's recommendation and every module above
-    if (!r) items.integrity = ans(null, 'Pick the manuscript’s Full Screening Report to read the data integrity results', [], 'manual');
-    else {
+    // overall: the report's recommendation and every module above (no report: the modules worked out here, the scores
+    // documented and within their limits)
+    if (!r) {
+      const mods = ['int-m1', 'int-m2', 'int-m3', 'int-m4', 'int-m5', 'int-scribe', 'int-review'];
+      const noMods = mods.filter(k => items[k].value === 'no');
+      const blocking = noMods.filter(k => !['int-m2', 'int-scribe', 'int-m3'].includes(k));
+      const scoresOk = items.screening.value === 'yes';
+      const okay = !blocking.length && scoresOk;
+      items.integrity = ans(okay ? 'yes' : 'no', `No Full Screening Report of this manuscript (modules worked out from the manuscript): ${okay ? `satisfactory to proceed${noMods.length ? ` (${noMods.map(k => PARAMS[k][0].replace(/\s*\(.*$/, '')).join(', ')} to correct in proof)` : ''}` : 'concerns to resolve before the next step'}`,
+        [...blocking.map(k => `${PARAMS[k][0]}: findings to resolve`), ...(scoresOk ? [] : [`Screening scores: ${items.screening.evidence}`]), ...noMods.filter(k => !blocking.includes(k)).map(k => `${PARAMS[k][0]}: to correct in proof`)]);
+      if (!okay) items.integrity.action = 'Run the Full Screening of this manuscript and resolve every data integrity finding above before the manuscript proceeds.';
+    } else {
       const sc = r.screening || {};
       const mods = ['int-m1', 'int-m2', 'int-m3', 'int-m4', 'int-m5', 'int-scribe', 'int-review'];
       const noMods = mods.filter(k => items[k].value === 'no');
@@ -2972,7 +3215,7 @@ function reportOf(sheet) {
     const changed = a.auto !== 'no';
     const finding = a.note ? a.note : changed ? 'Marked No by the editor' : [a.evidence, ...(a.details || []).slice(0, 4)].filter(Boolean).join(' • ');
     rows.push({ key: it.key, order: [PART_ORDER.indexOf(partOf(it.key, a.where)), i], parameter: PARAMS[it.key]?.[0] || it.label, section: SECTIONS.find(s => s[0] === it.section)?.[1] || '',
-      finding: clip(finding, 900), location: a.where || (PARTS[it.key] || []).map(p => sheet.parts?.[p]).filter(Boolean).join('; ') || 'Whole manuscript', action: FIX[it.key] || 'Correct as noted.' });
+      finding: clip(finding, 900), location: a.where || (PARTS[it.key] || []).map(p => sheet.parts?.[p]).filter(Boolean).join('; ') || 'Whole manuscript', action: (!changed && a.action) || FIX[it.key] || 'Correct as noted.' });
   });
   rows.sort((x, y) => x.order[0] - y.order[0] || x.order[1] - y.order[1]);
   return rows.map(({ order, ...r }, k) => ({ n: k + 1, ...r }));

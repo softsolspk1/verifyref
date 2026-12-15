@@ -56,14 +56,24 @@ async function screeningOf(userId, id) {
  * No report picked: the user's latest Full Screening Report of the same manuscript (its title, or its manuscript
  * number), so the screening scores are read without the editor finding it. -> its id or null
  */
-async function sameManuscriptScreening(userId, text, msNo) {
+async function sameManuscriptScreening(userId, text, msNo, kind = 'manuscript') {
   const title = String(P.extractManuscriptMeta(text).title || '').trim();
   if (title.length < 20 && !msNo) return null;
-  const rows = await db.all("SELECT id, title, manuscript_code FROM checks WHERE user_id = $1 AND kind = 'manuscript' ORDER BY id DESC LIMIT 300", [userId]).catch(() => []);
+  const rows = await db.all('SELECT id, title, manuscript_code FROM checks WHERE user_id = $1 AND kind = $2 ORDER BY id DESC LIMIT 300', [userId, kind]).catch(() => []);
   const { titleSimilarity } = require('../text');
   const code = s => String(s || '').replace(/\D+/g, '');
   const hit = rows.find(r => (msNo && code(msNo).length >= 3 && code(r.manuscript_code) === code(msNo)) || (title.length >= 20 && r.title && titleSimilarity(title, r.title) >= 0.9));
   return hit ? hit.id : null;
+}
+
+/** The user's latest Module 5 image report of the same manuscript (run on its own, not in a Full Screening), as the
+ * Full Screening Report holds one (summary and findings), or null */
+async function sameManuscriptImages(userId, text, msNo) {
+  const id = await sameManuscriptScreening(userId, text, msNo, 'images');
+  if (!id) return null;
+  const c = await db.one("SELECT id, result FROM checks WHERE id = $1 AND user_id = $2 AND kind = 'images'", [id, userId]).catch(() => null);
+  const r = c?.result ? await require('../reportStore').load(c.result).catch(() => null) : null;
+  return r?.summary ? require('../pipeline').imagesBlock(r, c.id) : null;
 }
 
 router.post('/galley', mod, upload.fields([{ name: 'file', maxCount: 1 }, { name: 'figures', maxCount: 30 }, { name: 'checklist', maxCount: 5 }, { name: 'supplementary', maxCount: 5 }]), wrap(async (req, res) => {
@@ -84,11 +94,15 @@ router.post('/galley', mod, upload.fields([{ name: 'file', maxCount: 1 }, { name
   for (const x of req.files?.checklist || []) checklists.push(await readOne(x));
   const supplements = [];
   for (const x of req.files?.supplementary || []) supplements.push(await readOne(x));
+  // the manuscript number typed, else the one in the file name ("1-Return-G.P-16941-FPS-...docx")
+  const msNo = String(b.msNo || '').trim() || (String(f.originalname).match(/(?:G\.?P|PJPS|MS)[-_\s.]*(\d{4,6})/i) || [])[1] || '';
+  // the report is looked up even when some scores are typed: the typed ones win, the others come from it (a typed
+  // similarity left the AI score out)
+  const screening = await screeningOf(req.user.id, b.screeningId || await sameManuscriptScreening(req.user.id, text, msNo));
   const sheet = await G.analyse(text, {
-    filename: f.originalname, buffer: f.buffer, figures, checklists, supplements,
-    // the report is looked up even when some scores are typed: the typed ones win, the others come from it (a typed
-    // similarity left the AI score out)
-    screening: await screeningOf(req.user.id, b.screeningId || await sameManuscriptScreening(req.user.id, text, String(b.msNo || '').trim())),
+    filename: f.originalname, buffer: f.buffer, figures, checklists, supplements, screening,
+    // Module 5 run on its own when the report has no figures report
+    imageCheck: screening?.images?.summary ? null : await sameManuscriptImages(req.user.id, text, msNo).catch(() => null),
     scores: { ai: b.ai, si: b.si, single: b.single },
     paperList: String(b.paperList || '').slice(0, 4000),
     manuscriptNo: String(b.msNo || '').trim()

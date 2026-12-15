@@ -90,7 +90,7 @@ export async function renderGalley(view, id) {
   };
   const VAL = { yes: ['Yes', 'good'], no: ['No', 'bad'], na: ['NA', 'neutral'] };
   const choice = (key, a) => `<span class="rs-choice">${['yes', 'no', 'na'].map(o => `<label class="rs-opt ${a?.value === o ? 'on' : ''}"><input type="radio" name="g-${key}" value="${o}" ${a?.value === o ? 'checked' : ''}> ${VAL[o][0]}</label>`).join('')}${a && a.value !== a.auto ? ' <span class="badge b-info" title="Changed by the editor">edited</span>' : ''}${a?.value == null ? ' <span class="badge b-warn">to check</span>' : ''}</span>`;
-  const tag = a => (a?.how === 'ai' ? ' <span class="badge b-info" title="Read by an AI model; the editor confirms">AI</span>' : a?.how === 'manual' ? ' <span class="badge b-neutral" title="Needs the editor’s eye">editor</span>' : '');
+  const tag = a => (a?.how === 'ai' ? ' <span class="badge b-info" title="Read by an AI model">AI</span>' : a?.how === 'manual' ? ' <span class="badge b-neutral" title="Needs the editor’s eye">editor</span>' : '');
 
   // the findings of the checklist's points about one figure or table, shown above it in the review: the detail lines
   // naming it ("Table 3: statistical test", "Fig. 2: missing ...", "4.5 (Table 1): ...")

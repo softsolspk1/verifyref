@@ -249,6 +249,7 @@ async function chartManuscript() {
   const s = res.sheet, A = k => s.items[k];
   ok(`75 points answered in ${Date.now() - t0} ms: ${JSON.stringify(s.summary)}, MS No ${s.msNo}`);
   assert.strictEqual(s.msNo, '16999', 'MS No from the file name');
+  assert.match(String(s.version), /^\d+$/, 'Version Number filled (file name, else the checklists of this MS No so far + 1)');
   assert.strictEqual(Object.keys(s.items).length, 75, 'all 75 points');
 
   const expect = {
@@ -257,7 +258,7 @@ async function chartManuscript() {
     decimals: 'no', limitations: 'yes', declarations: 'no', screening: 'no', 'paper-list': 'no', pronouns: 'no', 'et-al': 'no', 'results-tables': 'yes',
     // the Dec 2026 form's new points (rules only: no AI in the tests)
     liter: 'no', italics: 'no', 'kw-present': 'no', 'abs-design': 'yes', 'abs-background': 'yes', 'ref-recency': 'no', criteria: 'no', 'methods-abstract': 'no', 'trial-reg': 'na',
-    'int-m3': 'yes', 'ref-letters': 'na', 'book-format': 'na', 'reporting-checklist': 'yes', 'chk-na': 'no', 'chk-subitems': 'no', 'chk-ethics': 'no', 'fig-trends': null, 'abs-text': null
+    'int-m3': 'yes', 'ref-letters': 'na', 'book-format': 'na', 'reporting-checklist': 'yes', 'chk-na': 'no', 'chk-subitems': 'no', 'chk-ethics': 'no', 'fig-trends': 'yes', 'abs-text': 'yes'
   };
   for (const [k, v] of Object.entries(expect)) assert.strictEqual(A(k).value, v, `${k}: expected ${v}, got ${A(k).value} – ${A(k).evidence} ${JSON.stringify(A(k).details)}`);
   assert.ok(A('p-values').details.some(d => /Capital P/.test(d)), 'the capital P is named');
@@ -284,12 +285,13 @@ async function chartManuscript() {
   assert.ok(order.indexOf('keywords') < order.indexOf('chemicals') && order.indexOf('chemicals') < order.indexOf('brackets') && order.indexOf('brackets') < order.indexOf('journal-abbrev'), `Report in the manuscript's order: ${order.join(', ')}`);
   assert.ok(/Results/.test(A('brackets').where) && /p\. ~?\d/.test(A('brackets').where), `location with heading and page: ${A('brackets').where}`);
   assert.ok(/Abstract/.test(A('methods-abstract').where) && /Materials and Methods/.test(A('methods-abstract').where), `a cross-section point names both places: ${A('methods-abstract').where}`);
-  assert.strictEqual(A('results-figures').value, null, 'figure values are for the editor');
-  assert.strictEqual(A('novelty').value, null, 'novelty without the literature search is for the editor');
+  assert.ok(['yes', 'na'].includes(A('results-figures').value), `figure values answered: ${A('results-figures').evidence}`);
+  assert.strictEqual(A('novelty').value, 'no', 'novelty: no literature search and no statement of what is new');
+  assert.strictEqual(A('concl-novel').value, 'no', 'novel conclusion: not stated, not searched');
   assert.ok(A('novelty').details.some(d => /does not state what is new/.test(d)), 'no novelty statement in the manuscript');
   assert.ok(s.tables.length === 1 && /^Table 1/.test(s.tables[0].caption) && s.tables[0].size[0] === 3, 'the table is kept for the editor to review');
   assert.strictEqual(s.outcome, 'corrections');
-  ok('planted faults answered No with their places; the correct parts Yes; figure values left to the editor');
+  ok('planted faults answered No with their places; the correct parts Yes; figure values answered');
 
   // the ways of writing that were misread
   {
@@ -310,10 +312,10 @@ async function chartManuscript() {
   }
 
   // the editor's change
-  const put =await (await call('PUT', `/api/galley/${res.id}`, { items: { 'results-figures': 'yes', declarations: 'yes' }, notes: { declarations: 'COI added in proof' } })).json();
-  assert.strictEqual(put.sheet.items['results-figures'].value, 'yes');
+  const put =await (await call('PUT', `/api/galley/${res.id}`, { items: { 'fig-trends': 'no', declarations: 'yes' }, notes: { declarations: 'COI added in proof' } })).json();
+  assert.strictEqual(put.sheet.items['fig-trends'].value, 'no');
   assert.strictEqual(put.sheet.items.declarations.note, 'COI added in proof');
-  assert.strictEqual(put.sheet.summary.open, s.summary.open - 1, 'one point fewer to check');
+  assert.deepStrictEqual([put.sheet.summary.yes, put.sheet.summary.no], [s.summary.yes, s.summary.no], 'one Yes and one No swapped by the editor');
   ok('editor’s answers and notes saved');
 
   const list = await (await call('GET', '/api/galleys')).json();

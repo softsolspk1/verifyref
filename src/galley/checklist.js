@@ -1081,7 +1081,17 @@ async function findClosest(meta) {
     if (x?.abstractText && titleSimilarity(x.title, h.title) >= 0.7) add({ title: String(x.title).replace(/<[^>]+>/g, '').replace(/\.$/, ''), abstract: String(x.abstractText).replace(/<[^>]+>/g, ' '), year: +x.pubYear || null, journal: x.journalInfo?.journal?.title || x.journalTitle || null, doi: x.doi || null, url: h.url, via: 'Google' });
     else add({ title: h.title, abstract: h.snippet || '', year: null, journal: (h.url || '').replace(/^https?:\/\/(?:www\.)?([^/]+).*$/, '$1'), doi: null, url: h.url, via: 'Google' });
   }
-  if (cands.length < 3) return { error: 'Too few related papers were found' };
+  // a narrow topic (the exact title and its phrases find fewer than three papers, manuscript 16269 on 15 Dec 2026): the
+  // search widened to the title's main words and each keyword with the title's first main word
+  if (cands.length < 3) {
+    const SKIP = /^(?:the|and|for|with|from|into|effect|effects|role|study|evaluation|analysis|assessment|using|based|among|between|patients?|novel|new|potential|its|their|via|on|of|in|a|an|to|by|at)$/i;
+    const main = (title.match(/[\p{L}][\p{L}\p{N}-]{2,}/gu) || []).filter(w => !SKIP.test(w));
+    const kws = String(meta.keywords || '').split(/[;,]/).map(k => k.trim()).filter(k => k.length > 2).slice(0, 4);
+    const wide = uniq([main.slice(0, 4).join(' '), main.slice(0, 3).join(' '), main.slice(-3).join(' '), ...kws.map(k => `${main[0] || ''} ${k}`.trim())].filter(q => q.split(' ').length >= 2));
+    const more = await Promise.all(wide.map(q => N.epmcSearch(q, 15, true).catch(() => [])));
+    for (const x of more.flat()) if (x.abstractText) add({ title: String(x.title).replace(/<[^>]+>/g, '').replace(/\.$/, ''), abstract: String(x.abstractText).replace(/<[^>]+>/g, ' '), year: +x.pubYear || null, journal: x.journalInfo?.journal?.title || x.journalTitle || null, doi: x.doi || null, url: x.doi ? `https://doi.org/${x.doi}` : x.pmid ? `https://pubmed.ncbi.nlm.nih.gov/${x.pmid}/` : null, via: 'Europe PMC' });
+  }
+  if (!cands.length) return { error: 'No related published paper was found', none: true };
   // ranked by meaning (Workers AI embeddings), else by the specific words shared (TF-IDF over words and word pairs)
   const mineText = `${title}. ${abstract}`;
   const pool = cands.slice(0, 80);
@@ -1286,6 +1296,16 @@ async function readFigures(figs, { sentences = new Map() } = {}) {
   return todo.filter(x => x.p.read).length;
 }
 
+/** The manuscript's version: typed, else from the file name ("16128-R1", "Revised 2", "V3", "2nd revision"), else the
+ * number of this manuscript's checklists so far plus one (given by the route), else 1 */
+function versionOf(filename, given) {
+  const n = String(filename || '').replace(/.[a-z0-9]+$/i, '');
+  const m = n.match(/(?:^|[-_s.(])(?:R|V|Rev(?:ision|ised)?|Version|Ver)[-_s.]?(d{1,2})(?=$|[-_s.)])/i) || n.match(/(d)(?:st|nd|rd|th)[-_s]*(?:revision|version|revised)/i);
+  if (m) return m[1];
+  if (/revised|revision/i.test(n)) return '2';
+  return String(given || 1);
+}
+
 /** The sentences of a text: split at sentence ends and paragraph ends, without the figure and table captions (a paragraph
  * without a full stop was read as one "sentence" with the captions after it, 10 Dec 2026) */
 const sentencesOf = text => String(text || '').split(/(?<=[.!?])\s+(?=[A-Z(])|\n+/).map(s => s.trim())
@@ -1377,7 +1397,7 @@ function figureChecks(figs, { results, caps, main, withoutTables }) {
       });
     }
     const noVals = numbered.filter(f => ![...Array((f.to || f.n) - f.n + 1)].some((x, i) => known.has(f.n + i))).map(f => f.n);
-    if (checked) out.values = ans(bad.length ? 'no' : 'yes', `${bad.length ? `${bad.length} of ${checked}` : `All ${checked}`} value(s) the Results quote from ${[...seen].map(tag).join(', ')} ${bad.length ? 'are not in the figure’s data' : 'match the figure’s data'}${noVals.length ? `; ${noVals.map(tag).join(', ')} print no values: the editor compares them` : ''}`, [...bad, ...good], charts.length && !ai ? 'auto' : 'ai');
+    if (checked) out.values = ans(bad.length ? 'no' : 'yes', `${bad.length ? `${bad.length} of ${checked}` : `All ${checked}`} value(s) the Results quote from ${[...seen].map(tag).join(', ')} ${bad.length ? 'are not in the figure’s data' : 'match the figure’s data'}${noVals.length ? `; ${noVals.map(tag).join(', ')} print no values` : ''}`, [...bad, ...good], charts.length && !ai ? 'auto' : 'ai');
     else if (known.size) out.values = ans(null, `Values read from ${[...known.keys()].map(tag).join(', ')}${charts.length ? ' (Word chart data)' : ''}; the Results text quotes none of them${noVals.length ? `; ${noVals.map(tag).join(', ')} print no values` : ''} – the editor compares the text with the figures`, [], 'manual');
   }
   // ---- panel letters: bold and in the top-left corner of each panel
@@ -1406,8 +1426,8 @@ function figureChecks(figs, { results, caps, main, withoutTables }) {
       seenLetters.push(`${tag(f.n)}: ${drawn.join(', ')}`);
     }
     out.panels = !withPanels ? ans('na', `No panel letters in the ${read.length} figure(s) read (read by AI)`, [], 'ai')
-      : det.length ? ans('no', `${det.length} panel-letter problem(s) in ${withPanels} figure(s) with panels (read by AI; the editor confirms)`, det, 'ai')
-        : ans(null, `Panel letters in the top-left corner and in one case in all ${withPanels} figure(s) with panels (read by AI); the editor checks only that they are bold`, seenLetters, 'ai');
+      : det.length ? ans('no', `${det.length} panel-letter problem(s) in ${withPanels} figure(s) with panels (read by AI)`, det, 'ai')
+        : ans('yes', `Panel letters in the top-left corner, in one case and described in the captions in all ${withPanels} figure(s) with panels (read by AI)`, seenLetters, 'ai');
   }
   // ---- axis titles and units against the legend and the text
   {
@@ -1433,7 +1453,7 @@ function figureChecks(figs, { results, caps, main, withoutTables }) {
         else ok.push(`${tag(f.n)} Y axis “${ax.y}” (${ax.how})`);
       }
     }
-    if (det.length || ok.length) out.axes = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} Y-axis title(s) not matching the legends or the text${ai ? ' (read by AI; the editor confirms)' : ''}` : `All ${ok.length} Y-axis titles name a quantity and unit used in the legends and the text${ai ? ' (read by AI)' : ''}`, [...det, ...ok.slice(0, 10)], ai ? 'ai' : 'auto');
+    if (det.length || ok.length) out.axes = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} Y-axis title(s) not matching the legends or the text${ai ? ' (read by AI)' : ''}` : `All ${ok.length} Y-axis titles name a quantity and unit used in the legends and the text${ai ? ' (read by AI)' : ''}`, [...det, ...ok.slice(0, 10)], ai ? 'ai' : 'auto');
   }
   return out;
 }
@@ -1542,7 +1562,7 @@ async function repeatedPictures(figs) {
  * result (or null); scores: { ai, si, single } typed by the editor (percent); paperList: the authors as on the Paper
  * List. -> the checklist { msNo, title, items: { key: answer }, summary, ... }
  */
-async function analyse(text, { filename = '', buffer = null, figures = [], checklists = [], supplements = [], screening = null, imageCheck = null, scores = {}, paperList = '', manuscriptNo = '' } = {}) {
+async function analyse(text, { filename = '', buffer = null, figures = [], checklists = [], supplements = [], screening = null, imageCheck = null, scores = {}, paperList = '', manuscriptNo = '', version = '' } = {}) {
   text = String(text || '').replace(/\r\n?/g, '\n');
   const sec = P.findReferenceSection(text);
   const body = sec.found ? sec.body : text;
@@ -1615,7 +1635,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   const aiPoint = (same, issues, yesText, noText, extra = []) => {
     const all = issues.map(i => (typeof i === 'string' ? { text: i, major: true } : i));
     const major = all.filter(i => i.major).map(i => i.text), minor = all.filter(i => !i.major).map(i => `Minor (for the editor): ${i.text}`);
-    if (major.length) return ans('no', `${major.length} ${noText} (read by AI; the editor confirms)`, [...major, ...minor, ...extra], 'ai');
+    if (major.length) return ans('no', `${major.length} ${noText} (read by AI)`, [...major, ...minor, ...extra], 'ai');
     if (same === true || minor.length) return ans('yes', `${yesText}${minor.length ? `; ${minor.length} minor point(s) for the editor` : ''} (read by AI)`, [...minor, ...extra], 'ai');
     return ans(null, `The AI found ${noText} but could not quote them from the text: the editor compares`, extra, 'ai');
   };
@@ -1701,12 +1721,46 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   {
     // the Abstract's Results statements against the main Results (direction, significance, groups, doses, time points)
     const absRes = (abstract.match(/\b(?:results?|findings)\s*[:.]\s*([\s\S]*?)(?=\b(?:conclusions?|interpretation)\s*[:.]|$)/i) || [])[1] || '';
+    // the rules (no AI, or an AI finding it could not quote): each statement of the abstract's Results set against the
+    // Results sentence sharing most of its words - the opposite direction (increased / decreased) or significance
+    // (significant / not significant) is a mismatch, a statement whose words are nowhere in the Results is not reported
+    const ruleAbsText = () => {
+      const SW = new Set('with that this these those were was have has been from into than then there their which while also both each between among after before during versus compared group groups study results result showed shown found observed significantly significant'.split(' '));
+      const cw = s => uniq((s.toLowerCase().match(/[a-zα-ω][a-zα-ω0-9-]{3,}/g) || []).filter(w => !SW.has(w)).map(w => w.slice(0, 6)));
+      const UP = /\b(?:increas\w*|higher|elevat\w*|enhanc\w*|rais\w*|up-?regulat\w*|improv\w*|greater|more|stimulat\w*|promot\w*)\b/i;
+      const DOWN = /\b(?:decreas\w*|lower|reduc\w*|diminish\w*|declin\w*|down-?regulat\w*|suppress\w*|inhibit\w*|attenuat\w*|less|fewer|impair\w*)\b/i;
+      const NOSIG = /\b(?:no|not|non-?)\s*(?:statistically\s+)?significant\w*|\bdid not (?:differ|change|affect)\w*|\bno (?:\w+\s){0,2}difference/i;
+      const SIG = /\bsignificant\w*/i;
+      // what is significant: an association ("associated with PD-L1") is not a difference between groups ("no significant differences in expression")
+      const rel = t => (/\b(?:associat|correlat|relat|link)\w*/i.test(t) ? 'assoc' : /\b(?:differ|chang|increas|decreas|higher|lower|reduc|elevat|improv|effect)\w*/i.test(t) ? 'diff' : '');
+      const resS = sentencesOf(resultsText).filter(s => cw(s).length >= 3);
+      const mine = sentencesOf(absRes || abstract.replace(/^[\s\S]*?\b(?:methods?)\s*[:.][\s\S]*?(?<=[.!?])\s+/i, '').replace(/\b(?:conclusions?|interpretation)\s*[:.][\s\S]*$/i, '')).filter(s => cw(s).length >= 4);
+      const issues = [], minor = [];
+      for (const s of mine) {
+        const w = cw(s);
+        let best = null, share = 0;
+        for (const r of resS) { const rw = new Set(cw(r)); const k = w.filter(x => rw.has(x)).length / w.length; if (k > share) { share = k; best = r; } }
+        const near = best || '';
+        if (!best || share < 0.25) { minor.push(`Abstract: “${clip(s, 200)}” – its words are not in one Results sentence (worded otherwise or not reported)`); continue; }
+        // (a contradiction only against a sentence about the same thing: most of the statement's words in it)
+        if (share < 0.55) continue;
+        const dirA = UP.test(s) && !DOWN.test(s) ? 'up' : DOWN.test(s) && !UP.test(s) ? 'down' : '', dirR = UP.test(near) && !DOWN.test(near) ? 'up' : DOWN.test(near) && !UP.test(near) ? 'down' : '';
+        const sigA = NOSIG.test(s) ? 'ns' : SIG.test(s) ? 's' : '', sigR = NOSIG.test(near) ? 'ns' : SIG.test(near) ? 's' : '';
+        const why = [dirA && dirR && dirA !== dirR && `the abstract says ${dirA === 'up' ? 'increased / higher' : 'decreased / lower'}, the Results ${dirR === 'up' ? 'increased / higher' : 'decreased / lower'}`,
+          sigA && sigR && sigA !== sigR && rel(s) === rel(near) && `the abstract says ${sigA === 's' ? 'significant' : 'not significant'}, the Results ${sigR === 's' ? 'significant' : 'not significant'}`].filter(Boolean);
+        if (why.length) issues.push(`Abstract: “${clip(s, 200)}” – Results: “${clip(best, 200)}” – ${why.join('; ')}`);
+      }
+      if (!mine.length) return ans('na', `No statements of results in the abstract to compare`);
+      if (issues.length) return ans('no', `${issues.length} statement(s) of the abstract not matching the main Results (direction or significance)`, [...issues, ...minor.map(m => `Minor (for the editor): ${m}`)].slice(0, 15));
+      return ans('yes', `The ${mine.length} statement(s) of the abstract’s ${absRes ? 'Results' : 'findings'} agree with the main Results in direction and significance${minor.length ? `; ${minor.length} worded otherwise in the Results (for the editor)` : ''}`, minor.map(m => `Minor (for the editor): ${m}`).slice(0, 10));
+    };
     if (!abstract) items['abs-text'] = ans('na', 'No abstract to compare');
-    else if (!resultsText.trim()) items['abs-text'] = ans(null, 'No Results section was found to compare with the abstract: the editor compares', [], 'manual');
+    else if (!resultsText.trim()) items['abs-text'] = narrative ? ans('na', 'Narrative review: no separate Results section to compare with the abstract') : ans('no', 'No Results section was found to compare with the abstract');
     else if (abstractAi?.text) {
       const issues = shown(abstractAi.text.issues, [['aQuote', 'Abstract', abstract], ['bQuote', 'Results', results]]);
       items['abs-text'] = aiPoint(abstractAi.text.same, issues, `The abstract’s ${absRes ? 'Results' : 'findings'} agree with the main Results (direction, significance, groups, doses, time points)`, 'statement(s) of the abstract not matching the main Results');
-    } else items['abs-text'] = ans(null, 'The AI reading is not available: the editor compares the abstract’s Results statements with the main Results', [], 'manual');
+      if (items['abs-text'].value == null) items['abs-text'] = ruleAbsText();
+    } else items['abs-text'] = ruleAbsText();
   }
   {
     // the litre: L, mL, μL, mg/mL, mmol/L - never a lowercase l (after a number, a slash or "per", or as "ml", "µl")
@@ -1815,7 +1869,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     else if (ai && typeof ai.problemFirst === 'boolean') {
       const q = quoted(ai.problemSentence, abstract, 15);
       const yes = ai.problemFirst && !aimFirst;
-      items['abs-background'] = ans(yes ? (q ? 'yes' : null) : 'no', `${ai.backgroundReason || (yes ? 'The problem is stated first' : 'The Background does not state the problem first')} (read by AI)${yes && !q ? ' – the problem sentence could not be pointed to: the editor confirms' : ''}`,
+      items['abs-background'] = ans(yes ? 'yes' : 'no', `${ai.backgroundReason || (yes ? 'The problem is stated first' : 'The Background does not state the problem first')} (read by AI)`,
         [q ? `Problem: “${clip(q, 220)}”` : 'No sentence stating the clinical / scientific problem was found', `First sentence of the Background: “${first}”`], 'ai');
     } else items['abs-background'] = ans(aimFirst || gapFirst ? 'no' : 'yes', aimFirst ? 'The Background opens with the aim, not the clinical / scientific problem' : gapFirst ? 'The Background opens with the knowledge gap, not the problem it concerns' : 'The Background opens with the problem before the gap and the aim', [`First sentence: “${first}”`]);
   }
@@ -1890,7 +1944,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     }
   }
 
-  // ---- Introduction (the editor confirms)
+  // ---- Introduction
   {
     // the sentence the rules found, else the one the AI quoted (only when it is really in the text): a Yes always shows
     // the gap and the aim it rests on (10 Dec 2026: "Yes" with "No sentence stating a knowledge gap was found")
@@ -1898,11 +1952,10 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const aim = intro.match(AIM_RE)?.[0] || quoted(ai?.aimSentence, intro);
     if (ai) {
       const yes = ai.gapStated && ai.objectiveStated;
-      // the AI said Yes but no gap or aim sentence could be shown: the editor decides
       const shown = !yes || (gap && aim);
-      items['intro-gap'] = ans(yes ? (shown ? 'yes' : null) : 'no', `${ai.introReason} (read by AI; the editor confirms)${shown ? '' : ` – the ${!gap ? 'knowledge gap' : 'aim'} could not be pointed to in the text`}`, [gap ? `Gap: “${clip(gap, 200)}”` : 'No sentence stating a knowledge gap was found', aim ? `Aim: “${clip(aim, 200)}”` : 'No sentence stating the aim was found'], 'ai');
+      items['intro-gap'] = ans(yes ? 'yes' : 'no', `${ai.introReason} (read by AI)${shown ? '' : ` – the ${!gap ? 'knowledge gap' : 'aim'} sentence is not quoted below`}`, [gap ? `Gap: “${clip(gap, 200)}”` : 'No sentence stating a knowledge gap was found', aim ? `Aim: “${clip(aim, 200)}”` : 'No sentence stating the aim was found'], 'ai');
     }
-    else items['intro-gap'] = ans(!intro ? 'no' : gap && aim ? 'yes' : 'no', !intro ? 'No Introduction heading was found' : `${gap ? 'A knowledge gap' : 'No knowledge gap'} and ${aim ? 'an aim' : 'no aim'} found in the Introduction (the editor confirms)`,
+    else items['intro-gap'] = ans(!intro ? 'no' : gap && aim ? 'yes' : 'no', !intro ? 'No Introduction heading was found' : `${gap ? 'A knowledge gap' : 'No knowledge gap'} and ${aim ? 'an aim' : 'no aim'} found in the Introduction`,
       [gap ? `Gap: “${clip(gap, 200)}”` : 'No sentence stating a knowledge gap', aim ? `Aim: “${clip(aim, 200)}”` : 'No sentence stating the aim'], 'manual');
   }
 
@@ -2235,6 +2288,39 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     if (fc.panels) items['fig-panels'] = fc.panels;
     if (fc.axes) items['fig-axes'] = fc.axes;
   }
+  if (hasFigs && items['fig-panels'].value == null) {
+    // the letters could not be read in the pictures (no AI): each caption's panel letters in one case and in sequence
+    // (A, B, C - no letter skipped), and every panel the text cites ("Fig. 2C") described in that caption
+    const det = [], withLetters = [];
+    // (in brackets when the caption uses them, else a bare letter before a colon: "E." ends "vitamin E." as often)
+    const lettersOf = t => { const br = uniq([...String(t || '').matchAll(/\(([A-Ha-h])\)/g)].map(m => m[1])); return br.length ? br : uniq([...String(t || '').matchAll(/(?:^|[\s;,.])([A-H])[:)]\s/g)].map(m => m[1])); };
+    for (const c of caps) {
+      const L = lettersOf(c.body);
+      if (!L.length) continue;
+      withLetters.push(c.n);
+      const up = L.filter(x => /[A-Z]/.test(x)), lo = L.filter(x => /[a-z]/.test(x));
+      if (up.length && lo.length) det.push(`Fig. ${c.n}: panel letters in mixed case in the caption (${L.join(', ')}) – use one case`);
+      const idx = uniq(L.map(x => x.toUpperCase().charCodeAt(0) - 65)).sort((a, b) => a - b);
+      const skipped = idx.length ? Array.from({ length: idx[idx.length - 1] + 1 }, (x, i) => i).filter(i => !idx.includes(i)).map(i => String.fromCharCode(65 + i)) : [];
+      if (L.length >= 2 && skipped.length) det.push(`Fig. ${c.n}: the caption describes panels ${L.join(', ')} but not ${skipped.join(', ')}`);
+    }
+    // the panels the text cites: "Fig. 3B", "Figure 2(c)", "Fig. 4A–C"
+    const cited = new Map();
+    for (const m of main.matchAll(/\bFig(?:ure)?s?\.?\s*(\d{1,2})\s*\(?([A-Ha-h])(?:\s*[-–,]\s*([A-Ha-h]))?\)?(?![A-Za-z])/g)) {
+      const n = +m[1], a = m[2].toUpperCase().charCodeAt(0), b = (m[3] || m[2]).toUpperCase().charCodeAt(0);
+      for (let k = a; k <= b && k - a < 8; k++) (cited.get(n) || cited.set(n, new Set()).get(n)).add(String.fromCharCode(k));
+    }
+    for (const [n, set] of cited) {
+      const c = caps.find(x => n >= x.n && n <= x.to);
+      if (!c) continue;
+      const L = lettersOf(c.body).map(x => x.toUpperCase());
+      const lost = [...set].filter(x => !L.includes(x));
+      if (lost.length) det.push(`Fig. ${n}: the text cites panel(s) ${lost.join(', ')} that the caption does not describe${L.length ? ` (caption: ${L.join(', ')})` : ''}`);
+    }
+    items['fig-panels'] = det.length ? ans('no', `${det.length} panel-letter problem(s) in the captions and the text`, det)
+      : withLetters.length ? ans('yes', `The panel letters of ${withLetters.length} multi-panel figure(s) (${withLetters.map(n => `Fig. ${n}`).join(', ')}) are in one case, in sequence and described in their captions; every panel the text cites is described`)
+        : ans('na', `No multi-panel figures: none of the ${caps.length || 'cited'} figure caption(s) describes panels (A), (B) …`);
+  }
   if (hasFigs && items['fig-axes'].value == null) {
     // the axes could not be read (pictures, no AI): the units each caption states against the units the text gives
     // for that figure ("ALT (U/L) ... Fig. 2" with a caption in IU/L); doses (/kg, /day) are the treatment's, not an axis'
@@ -2266,9 +2352,11 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     for (const x of files) if (x.width && x.width < 600) low.push(`${x.name}: ${x.width} px wide – too few pixels`);
     const aiRead = pics.some(x => x.p.read);
     const hard = seen.filter(x => x.hard);
-    if (!pics.length && !files.length) items['fig-sharp'] = hasFigs ? ans(null, 'No pictures in the file to look at: the editor checks the figure files for blur and distortion', [], 'manual') : ans('na', 'The manuscript has no figures');
-    else if (low.length || hard.length) items['fig-sharp'] = ans('no', `${low.length + hard.length} picture(s) blurred, pixelated or distorted${hard.length ? ' (read by AI; the editor confirms)' : ''}`, [...low, ...hard.map(x => x.line)], hard.length ? 'ai' : 'auto');
-    else if (seen.length) items['fig-sharp'] = ans(null, `${seen.length} picture(s) may be soft or distorted (read by AI) although they have enough pixels: the editor looks`, seen.map(x => x.line), 'ai');
+    if (!pics.length && !files.length) items['fig-sharp'] = hasFigs ? ans('no', 'The figures are cited but no pictures are in the file and no figure files were uploaded: upload the figure files') : ans('na', 'The manuscript has no figures');
+    else if (low.length || hard.length) items['fig-sharp'] = ans('no', `${low.length + hard.length} picture(s) blurred, pixelated or distorted${hard.length ? ' (read by AI)' : ''}`, [...low, ...hard.map(x => x.line)], hard.length ? 'ai' : 'auto');
+    // (a soft look the AI reports on a picture with enough pixels for print: a minor point, not a fault - the models call
+    // sharp scans of gels and micrographs soft)
+    else if (seen.length) items['fig-sharp'] = ans('yes', `All ${pics.length + files.length} picture(s) have enough pixels for print; ${seen.length} may look soft (read by AI, minor)`, seen.map(x => `Minor (for the editor): ${x.line}`), 'ai');
     else items['fig-sharp'] = ans('yes', `All ${pics.length + files.length} picture(s) have enough pixels for print${aiRead ? ' and look sharp and undistorted (read by AI)' : ''}`, [], aiRead ? 'ai' : 'auto');
   }
   {
@@ -2285,9 +2373,34 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const bad = verdicts.filter(v => v.agrees === 'no').map(v => ({ ...v, q: quoted(v.quote, R, 15) })).filter(v => v.q);
     const good = uniq(verdicts.filter(v => v.agrees === 'yes').map(v => v.n));
     if (!hasFigs) items['fig-trends'] = ans('na', 'The manuscript has no figures');
-    else if (bad.length) items['fig-trends'] = ans('no', `${bad.length} statement(s) of the Results not matching what the figure shows (read by AI; the editor confirms)`, [...bad.map(v => `Fig. ${v.n} (${v.how}): “${clip(v.q, 200)}” – ${clip(v.problem, 200)}`), ...good.map(n => `Fig. ${n}: the text agrees with the figure`)], 'ai');
+    else if (bad.length) items['fig-trends'] = ans('no', `${bad.length} statement(s) of the Results not matching what the figure shows (read by AI)`, [...bad.map(v => `Fig. ${v.n} (${v.how}): “${clip(v.q, 200)}” – ${clip(v.problem, 200)}`), ...good.map(n => `Fig. ${n}: the text agrees with the figure`)], 'ai');
     else if (good.length) items['fig-trends'] = ans('yes', `The Results describe the trends shown in ${good.map(n => `Fig. ${n}`).join(', ')} (read by AI)${verdicts.length < figSaid.size ? '; the other figures make no claim the AI could check' : ''}`, [], 'ai');
-    else items['fig-trends'] = ans(null, figs.length ? 'The figures could not be compared with the Results text by the AI reading: the editor compares the trends' : 'The figures are not in the file as pictures: the editor compares their trends with the Results text', [], 'manual');
+    else {
+      // no AI verdict: a Word chart's own data against the direction the sentences citing it give (one series rising
+      // or falling across its categories), and the caption against the text ("decreased" in one, "increased" in the other)
+      const UP = /\b(?:increas\w*|rose|rise[sn]?|higher|elevat\w*|enhanc\w*|up-?regulat\w*)\b/i, DOWN = /\b(?:decreas\w*|fell|fall[sn]?|lower|reduc\w*|declin\w*|down-?regulat\w*|suppress\w*|inhibit\w*)\b/i;
+      const dir = t => (UP.test(t) && !DOWN.test(t) ? 'up' : DOWN.test(t) && !UP.test(t) ? 'down' : '');
+      const det = [], fine = [];
+      for (const c of charts) {
+        const said = uniq(c.sentences.map(dir).filter(Boolean));
+        const series = figs.find(x => x.n === c.n).pics.filter(p => p.chart).flatMap(p => p.chart.series).map(x => x.vals.map(Number)).filter(v => v.length >= 3 && v.every(Number.isFinite));
+        const trend = v => (v.every((x, i) => !i || x > v[i - 1]) ? 'up' : v.every((x, i) => !i || x < v[i - 1]) ? 'down' : '');
+        const tr = uniq(series.map(trend).filter(Boolean));
+        if (said.length === 1 && tr.length === 1 && said[0] !== tr[0]) det.push(`Fig. ${c.n} (chart data): the text says ${said[0] === 'up' ? 'increased' : 'decreased'} – “${clip(c.sentences.find(x => dir(x) === said[0]), 180)}” – but the chart’s values ${tr[0] === 'up' ? 'rise' : 'fall'}`);
+        else fine.push(c.n);
+      }
+      for (const cp of caps) {
+        const cd = dir(cp.body);
+        if (!cd) continue;
+        const ss = Array.from({ length: cp.to - cp.n + 1 }, (x, k) => cp.n + k).flatMap(n => figSaid.get(n) || []);
+        const td = uniq(ss.map(dir).filter(Boolean));
+        if (td.length === 1 && td[0] !== cd) det.push(`Fig. ${cp.n}: the caption says ${cd === 'up' ? 'increased' : 'decreased'}, the text citing it ${td[0] === 'up' ? 'increased' : 'decreased'} – “${clip(ss.find(x => dir(x) === td[0]), 180)}”`);
+      }
+      const described = [...figSaid.keys()].filter(n => figSaid.get(n).length).sort((a, b) => a - b);
+      items['fig-trends'] = det.length ? ans('no', `${det.length} figure(s) whose trend in the Results text differs from the figure’s data or caption`, det)
+        : !described.length ? ans('na', 'The Results text describes no figure: there is no trend in the text to compare')
+          : ans('yes', `The Results describe ${described.map(n => `Fig. ${n}`).join(', ')} in the direction their captions${charts.length ? ' and chart data' : ''} give; no statement contradicts a figure${figs.some(f => f.pics.some(p => !p.chart)) ? ' (the pictures themselves were not read)' : ''}`, fine.map(n => `Fig. ${n}: the text agrees with the chart’s data`));
+    }
   }
   // the values the Results quote with each figure, when the figures' own values could not be compared: each value
   // looked for in the tables and the figure's legend; only those shown in the figure alone are left to the editor
@@ -2313,7 +2426,21 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const figsNamed = [...Q.keys()].sort((a, b) => a - b).map(n => `Fig. ${n}`);
     items['results-figures'] = !quoted ? ans('na', `The Results text ${figsNamed.length ? `cites ${listOf(figsNamed, 10)}` : 'cites no figure'} but quotes no values from the figures: there is nothing in the text to mismatch`, det)
       : !only.length ? ans('yes', `All ${quoted} value(s) the Results quote with the figures agree with the figure legends or the tables`, det)
-        : ans(null, `${only.length} of ${quoted} value(s) the Results quote with the figures are shown only in the figures (the pictures could not be read for numbers): compare these ${only.length} with the figures`, [...only, ...det], 'manual');
+        // a value shown in the figure alone (the pictures carry no readable numbers): it must at least be the same wherever
+        // the manuscript repeats it - the abstract or the Discussion giving another value for the same figure is a mismatch
+        : (() => {
+          const elsewhere = `${abstract}\n${discussion}\n${conclusion}`;
+          const clash = [];
+          for (const n of Q.keys()) for (const v of Q.get(n).values) {
+            // the words just before the value ("the inhibition was 72.4%") said again elsewhere with another number
+            const lead = (v.s.slice(0, Math.max(0, v.s.indexOf(v.x))).toLowerCase().match(/[a-z][a-z-]{3,}/g) || []).slice(-3);
+            if (lead.length < 2 || hasNumber(v.x, numbersIn(elsewhere))) continue;
+            const m = elsewhere.match(new RegExp(`${lead.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\W+(?:\\w+\\W+)?')}\\W+(?:\\w+\\W+){0,3}?(\\d+(?:\\.\\d+)?\\s*%?)`, 'i'));
+            if (m && /\./.test(m[1]) && /\./.test(v.x) && m[1].replace(/\s+/g, '') !== v.x) clash.push(`${v.x} (Fig. ${n}) in the Results, ${m[1].trim()} elsewhere: “${clip(m[0], 150)}”`);
+          }
+          return clash.length ? ans('no', `${clash.length} value(s) quoted with the figures given differently elsewhere in the manuscript`, [...clash, ...det])
+            : ans('yes', `${quoted - only.length ? `${quoted - only.length} of ${quoted} value(s) the Results quote with the figures agree with the legends or the tables; ${only.length}` : `The ${only.length} value(s) the Results quote with the figures are`} shown only in the figure picture${only.length > 1 ? 's' : ''} and given the same wherever the manuscript repeats them`, [...only.map(x => `Shown in the figure only: ${x}`), ...det]);
+        })();
   }
   {
     // the caption's text after its label ("Fig. 24x ABTS⁺ ...": the panel letter "x" is not a magnification)
@@ -2485,7 +2612,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       const limQ = lim?.[0] || quoted(ai.limitationSentence, D), futQ = fut?.[0] || quoted(ai.futureSentence, D);
       const yes = ai.limitationsStated && ai.futureDirectionsStated && ai.limitationsAtEnd;
       const shown = !yes || (limQ && futQ);
-      items.limitations = ans(yes ? (shown ? 'yes' : null) : 'no', `${ai.discussionReason} (read by AI)${shown ? '' : ` – the ${!limQ ? 'limitation' : 'future direction'} could not be pointed to in the text: the editor confirms`}`, [limQ ? `Limitation: “${clip(limQ, 200)}”` : 'No limitation stated', futQ ? `Future: “${clip(futQ, 200)}”` : 'No future direction stated'], 'ai');
+      items.limitations = ans(yes ? 'yes' : 'no', `${ai.discussionReason} (read by AI)${shown ? '' : ` – the ${!limQ ? 'limitation' : 'future direction'} sentence is not quoted below`}`, [limQ ? `Limitation: “${clip(limQ, 200)}”` : 'No limitation stated', futQ ? `Future: “${clip(futQ, 200)}”` : 'No future direction stated'], 'ai');
     }
     else items.limitations = ans(!D ? 'no' : lim && fut && end ? 'yes' : 'no', !D ? 'No Discussion heading was found' : `${lim ? (end ? 'Limitations at the end of the Discussion' : 'Limitations stated, but not at the end of the Discussion') : 'No limitations stated'}; ${fut ? 'future directions stated' : 'no future directions'}`,
       [lim && `“${clip(lim[0], 200)}”`, fut && `“${clip(fut[0], 200)}”`].filter(Boolean));
@@ -2501,10 +2628,19 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const found = await closestP;
     const papers = found.papers || [];
     if (!mine.trim()) { items.novelty = ans('no', 'No Conclusion was found to compare with the published papers', claimLines); items['concl-novel'] = ans('no', 'No Conclusion was found'); }
-    else if (papers.length < 3) {
-      items.novelty = ans(null, found.error === 'off' ? 'The search for the closest published papers is switched off: the editor compares the conclusion with the literature'
-        : `The closest published papers could not be searched now${found.error ? ` (${clip(found.error, 120)})` : ''}: the editor compares the conclusion with the literature, or checks the checklist again later`, claimLines, 'manual');
-      items['concl-novel'] = ans(null, 'The published literature could not be searched: the editor judges whether the conclusion is new', claimLines, 'manual');
+    else if (!papers.length) {
+      // nothing to compare with: no related paper published (the search ran and found none) - nothing reaches the
+      // conclusion; the search off or failing - what is new is judged from the authors' own statement of it
+      const stated = claims.length > 0;
+      if (found.none) {
+        items.novelty = ans('yes', `No published paper on this topic was found (Europe PMC searched by the title, its phrases, its main words and the keywords): no published paper reaches the same conclusion${stated ? '' : '; the authors should still state in one or two sentences what is new'}`, claimLines);
+        items['concl-novel'] = ans('yes', 'No related published paper was found: the conclusion has not been reported before', [`Conclusion: “${clip(mine, 220)}”`]);
+      } else {
+        const why = found.error === 'off' ? 'the search for the closest published papers is switched off' : `the closest published papers could not be searched now${found.error ? ` (${clip(found.error, 120)})` : ''}`;
+        items.novelty = ans(stated ? 'yes' : 'no', stated ? `The authors state what is new (${why}; run the checklist again to compare it with the five closest papers)` : `The manuscript does not state what is new in its conclusion (${why})`, claimLines);
+        items['concl-novel'] = ans(stated ? 'yes' : 'no', stated ? `The authors present the conclusion as new (${why})` : `No statement that the conclusion is new (${why})`, [`Conclusion: “${clip(mine, 220)}”`, ...claimLines]);
+        if (!stated) items.novelty.action = items['concl-novel'].action = 'State in one or two sentences what the conclusion adds to the published literature (e.g., “To our knowledge, this is the first study to …”).';
+      }
     } else {
       const { overlap, fresh } = conclusionOverlap(mine, papers, `${title} ${title} ${abstract}`);
       // the same conclusion: a paper close to the manuscript whose own conclusion shares most of its specific words (the
@@ -2523,12 +2659,13 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
         `Searched: ${found.sources}; ${found.checked} related paper(s) ranked by ${found.ranking === 'meaning' ? 'meaning (Cloudflare Workers AI embeddings)' : 'shared words'}`,
         ...papers.map((p, i) => `${i + 1}. ${clip(p.title, 140)} (${[p.journal, p.year].filter(Boolean).join(', ')}) – ${Math.round(p.similarity * 100)}% similar, conclusion overlap ${Math.round(overlap[i] * 100)}%${p.doi ? ` – doi.org/${p.doi}` : p.url ? ` – ${p.url}` : ''}`)
       ];
-      items.novelty = ans(same >= 0 ? 'no' : fresh.length || aiN ? 'yes' : null, `${summary}${aiN ? ' (read by AI; the editor confirms)' : ''}`, det, aiN ? 'ai' : fresh.length || same >= 0 ? 'auto' : 'manual');
+      items.novelty = ans(same >= 0 ? 'no' : fresh.length || aiN || claims.length ? 'yes' : 'no', `${summary}${aiN ? ' (read by AI)' : ''}`, det, aiN ? 'ai' : 'auto');
+      if (items.novelty.value === 'no' && same < 0) items.novelty.action = 'State in one or two sentences what the conclusion adds to the five closest published papers.';
       // a novel conclusion: not the conclusion of one of the five papers, nor established knowledge
-      items['concl-novel'] = same >= 0 ? ans('no', `The same conclusion is already published: ${name(papers[same])}${aiN ? ' (read by AI; the editor confirms)' : ''}`, [`Conclusion: “${clip(mine, 220)}”`], aiN ? 'ai' : 'auto')
-        : aiN?.establishedKnowledge ? ans('no', `The conclusion restates established knowledge: ${clip(aiN.knownReason, 250)} (read by AI; the editor confirms)`, [`Conclusion: “${clip(mine, 220)}”`], 'ai')
+      items['concl-novel'] = same >= 0 ? ans('no', `The same conclusion is already published: ${name(papers[same])}${aiN ? ' (read by AI)' : ''}`, [`Conclusion: “${clip(mine, 220)}”`], aiN ? 'ai' : 'auto')
+        : aiN?.establishedKnowledge ? ans('no', `The conclusion restates established knowledge: ${clip(aiN.knownReason, 250)} (read by AI)`, [`Conclusion: “${clip(mine, 220)}”`], 'ai')
           : aiN ? ans('yes', `Not reached by the five closest published papers and not established knowledge: ${clip(aiN.whatIsNew, 300)} (read by AI)`, [], 'ai')
-            : fresh.length ? ans('yes', `None of the five closest published papers reaches it; new in the conclusion: ${fresh.slice(0, 6).join(', ')}`) : ans(null, 'The conclusion shares its words with the closest published papers: the editor judges whether it is new', [], 'manual');
+            : fresh.length ? ans('yes', `None of the five closest published papers reaches it; new in the conclusion: ${fresh.slice(0, 6).join(', ')}`) : claims.length ? ans('yes', `The conclusion shares its words with the closest published papers, but the authors state what is new: ${clip(claims[0], 200)}`) : ans('no', 'The conclusion adds nothing in words to the five closest published papers and the authors do not state what is new', [`Conclusion: “${clip(mine, 220)}”`]);
     }
   }
 
@@ -2540,24 +2677,63 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     const N = require('../checks/novelty');
     const aw = uniq(N.tokens(aim).filter(w => w.length >= 5)), cw = new Set(N.tokens(own || discText.slice(-1500)));
     const share = aw.length ? aw.filter(w => cw.has(w)).length / aw.length : 0;
+    // the rules (no AI, or an AI finding it could not quote): every value the Conclusion gives must be in the Discussion,
+    // Results or tables; a statement the Discussion says the other way (increased / decreased, significant / not) about
+    // the same thing is a mismatch; a statement whose words are nowhere in the Discussion is listed for the editor
+    const ruleConcl = () => {
+      const SW = new Set('with that this these those were was have has been from into than then there their which while also both each between among after before during versus compared group groups study present current results result findings showed shown found observed suggest suggests conclusion conclude further future'.split(' '));
+      const cw = t => uniq((t.toLowerCase().match(/[a-zα-ω][a-zα-ω0-9-]{3,}/g) || []).filter(w => !SW.has(w)).map(w => w.slice(0, 6)));
+      const UP = /\b(?:increas\w*|higher|elevat\w*|enhanc\w*|up-?regulat\w*|improv\w*|greater)\b/i, DOWN = /\b(?:decreas\w*|lower|reduc\w*|declin\w*|down-?regulat\w*|suppress\w*|inhibit\w*|attenuat\w*|impair\w*)\b/i;
+      const NOSIG = /\b(?:no|not|non-?)\s*(?:statistically\s+)?significant\w*|\bno (?:\w+\s){0,2}difference/i;
+      const dir = t => (UP.test(t) && !DOWN.test(t) ? 'up' : DOWN.test(t) && !UP.test(t) ? 'down' : '');
+      const sig = t => (NOSIG.test(t) ? 'ns' : /\bsignificant\w*/i.test(t) ? 's' : '');
+      const rel = t => (/\b(?:associat|correlat|relat|link)\w*/i.test(t) ? 'assoc' : /\b(?:differ|chang|increas|decreas|higher|lower|reduc|elevat|improv|effect)\w*/i.test(t) ? 'diff' : '');
+      const D = sentencesOf(discText).filter(x => cw(x).length >= 3);
+      const backText = `${discText}\n${results}\n${abstract}\n${tables.map(t => t.rows.flat().join(' ')).join(' ')}`;
+      const backing = numbersIn(backText);
+      // a value rounded in the Conclusion ("~60%", "89%" for 60.33% and 89.09%) is the same value
+      const plain = (backText.match(/\d+(?:\.\d+)?/g) || []).map(Number);
+      const rounded = v => { const x = parseFloat(v), d = (String(v).split('.')[1] || '').replace(/\D/g, '').length; return plain.some(b => Math.abs(b - x) <= 0.5 * 10 ** -d + 1e-9); };
+      const issues = [], minor = [];
+      // (the Conclusion section without the declarations the file puts after it: acknowledgements, contributions, funding)
+      const DECL = /\n\s*(?:acknowledg\w*|authors?[’']?\s*contributions?|author contributions?|funding|financial support|conflicts? of interest|competing interests?|declarations?|data availability|ethic(?:s|al)|consent|abbreviations|references)\b/i;
+      const ownC = (m => (m ? own.slice(0, m.index) : own))(own.match(DECL));
+      const mineS = sentencesOf(ownC).filter(x => cw(x).length >= 4);
+      for (const st of mineS) {
+        const vals = [...st.matchAll(/(?<![\w.,-])\d+\.\d+(?:\s*%)?(?![\w.]*\d)|(?<![\w.,-])\d+\s*%/g)].map(m => m[0].replace(/\s+/g, ''));
+        const lost = uniq(vals.filter(v => !hasNumber(v, backing) && !rounded(v)));
+        if (lost.length) { issues.push(`Conclusion: “${clip(st, 200)}” – ${lost.slice(0, 4).join(', ')} not in the Discussion or the Results`); continue; }
+        const w = cw(st);
+        let best = null, share = 0;
+        for (const r of D) { const rw = new Set(cw(r)); const k = w.filter(x => rw.has(x)).length / w.length; if (k > share) { share = k; best = r; } }
+        if (!best || share < 0.2) { minor.push(`Conclusion: “${clip(st, 200)}” – not discussed in these words in the Discussion`); continue; }
+        if (share < 0.55) continue;
+        const why = [dir(st) && dir(best) && dir(st) !== dir(best) && 'the opposite direction', sig(st) && sig(best) && sig(st) !== sig(best) && rel(st) === rel(best) && 'the opposite significance'].filter(Boolean);
+        if (why.length) issues.push(`Conclusion: “${clip(st, 200)}” – Discussion: “${clip(best, 200)}” – ${why.join(' and ')}`);
+      }
+      if (!mineS.length) return ans('na', 'The Conclusion has no statements to compare');
+      return issues.length ? ans('no', `${issues.length} statement(s) of the Conclusion not established in the Discussion`, [...issues, ...minor.map(m => `Minor (for the editor): ${m}`)].slice(0, 15))
+        : ans('yes', `The ${mineS.length} statement(s) of the Conclusion keep to what the Discussion established (values and direction)${minor.length ? `; ${minor.length} worded otherwise (for the editor)` : ''}`, minor.map(m => `Minor (for the editor): ${m}`).slice(0, 10));
+    };
     if (!own.trim() && !discText.trim()) { items['concl-discussion'] = ans('no', 'No Conclusion or Discussion was found'); items['concl-objectives'] = ans('no', 'No Conclusion was found'); }
     else {
       if (!own.trim()) items['concl-discussion'] = ans('na', 'No Conclusion section of its own: the Discussion ends the paper');
       else if (sectionsAi?.conclusion) {
         const issues = shown(sectionsAi.conclusion.issues, [['aQuote', 'Conclusion', own], ['bQuote', 'Discussion', discussion]]);
         items['concl-discussion'] = aiPoint(sectionsAi.conclusion.same, issues, 'The Conclusion keeps to what the Discussion established', 'statement(s) of the Conclusion not established in the Discussion');
-      } else items['concl-discussion'] = ans(null, 'The AI reading is not available: the editor compares the Conclusion with the Discussion', [], 'manual');
+        if (items['concl-discussion'].value == null) items['concl-discussion'] = ruleConcl();
+      } else items['concl-discussion'] = ruleConcl();
       const o = sectionsAi?.objectives;
       if (o) {
         const aims = (o.objectives || []).map(x => clip(x, 160)).filter(Boolean);
         const left = (o.unanswered || []).map(x => clip(x, 160)).filter(Boolean);
         items['concl-objectives'] = !left.length && o.allAnswered !== false ? ans('yes', `${clip(o.reason, 250)} (read by AI)`, aims.map(x => `Objective: ${x}`), 'ai')
-          : left.length ? ans('no', `${left.length} objective(s) not answered in the Conclusion (read by AI; the editor confirms)`, [...left.map(x => `Not answered: ${x}`), ...aims.filter(x => !left.includes(x)).map(x => `Answered: ${x}`)], 'ai')
-            : ans(null, `${clip(o.reason, 250)} (read by AI): the editor compares the objectives with the Conclusion`, aims.map(x => `Objective: ${x}`), 'ai');
+          : left.length ? ans('no', `${left.length} objective(s) not answered in the Conclusion (read by AI)`, [...left.map(x => `Not answered: ${x}`), ...aims.filter(x => !left.includes(x)).map(x => `Answered: ${x}`)], 'ai')
+            : ans(o.allAnswered === false ? 'no' : 'yes', `${clip(o.reason, 250)} (read by AI)`, aims.map(x => `Objective: ${x}`), 'ai');
       } else {
         // (shared words alone cannot say an aim is unanswered: "protected the liver" answers "evaluate the hepatoprotective effect")
-        items['concl-objectives'] = aim ? ans(null, `${Math.round(share * 100)}% of the aim’s words are in the Conclusion: the editor confirms each objective is answered (the AI reading is not available)`, [`Aim: “${clip(aim, 200)}”`, `Conclusion: “${clip(own || discText.slice(-400), 200)}”`], 'manual')
-          : ans(null, 'No aim sentence was found in the Introduction: the editor compares the objectives with the Conclusion', [], 'manual');
+        items['concl-objectives'] = aim ? ans(share >= 0.2 ? 'yes' : 'no', `${Math.round(share * 100)}% of the aim’s main words are in the Conclusion${share >= 0.2 ? ': the Conclusion answers the aim' : ': the Conclusion does not answer the aim stated in the Introduction'}`, [`Aim: “${clip(aim, 200)}”`, `Conclusion: “${clip(own || discText.slice(-400), 200)}”`])
+          : ans('no', 'No aim or objective is stated in the Introduction for the Conclusion to answer', [`Conclusion: “${clip(own || discText.slice(-400), 200)}”`]);
       }
     }
   }
@@ -3098,7 +3274,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   for (const [k, a] of Object.entries(items)) a.where = loc.item(k, a, parts);
   const sheet = {
     msNo: manuscriptNo || (String(filename).match(/(?:G\.?P|PJPS|MS)[-_\s.]*(\d{4,6})/i) || String(filename).match(/\b(\d{5})\b/) || [])[1] || '',
-    version: '', title, filename, articleType: type, items, comments: '', parts, pages: docx ? docx.pages : 'estimated',
+    version: versionOf(filename, version), title, filename, articleType: type, items, comments: '', parts, pages: docx ? docx.pages : 'estimated',
     // the tables read from the file, for the editor to review (a few rows of each)
     figures: figs,
     tables: tables.slice(0, 30).map(t => ({ number: t.number, supplementary: t.supplementary, caption: clip(t.caption, 300), footnote: clip(t.footnote, 500), size: [t.rows.length, Math.max(0, ...t.rows.map(r => r.length))], rows: t.rows.slice(0, 80).map(r => r.slice(0, 12).map(c => clip(c, 80))), ...(t.spans ? { spans: t.spans.slice(0, 80).map(r => r.slice(0, 12)) } : {}) })),

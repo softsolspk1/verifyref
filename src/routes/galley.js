@@ -68,6 +68,16 @@ async function sameManuscriptScreening(userId, text, msNo, kind = 'manuscript') 
 
 /** The user's latest Module 5 image report of the same manuscript (run on its own, not in a Full Screening), as the
  * Full Screening Report holds one (summary and findings), or null */
+// the version when the file name gives none: the same file checked again keeps its version, another file of the same
+// manuscript number is the next version
+async function versionNo(userId, msNo, filename) {
+  if (!msNo) return '';
+  const rows = await db.all('SELECT filename, data FROM galley_checklists WHERE user_id = $1 AND ms_no = $2 ORDER BY id', [userId, msNo]);
+  const same = rows.find(r => r.filename === filename);
+  if (same) { const d = typeof same.data === 'string' ? JSON.parse(same.data) : same.data; if (d?.version) return String(d.version); }
+  return String(new Set(rows.map(r => r.filename)).size + 1);
+}
+
 async function sameManuscriptImages(userId, text, msNo) {
   const id = await sameManuscriptScreening(userId, text, msNo, 'images');
   if (!id) return null;
@@ -105,7 +115,8 @@ router.post('/galley', mod, upload.fields([{ name: 'file', maxCount: 1 }, { name
     imageCheck: screening?.images?.summary ? null : await sameManuscriptImages(req.user.id, text, msNo).catch(() => null),
     scores: { ai: b.ai, si: b.si, single: b.single },
     paperList: String(b.paperList || '').slice(0, 4000),
-    manuscriptNo: String(b.msNo || '').trim()
+    manuscriptNo: String(b.msNo || '').trim(),
+    version: String(b.version || '').trim() || await versionNo(req.user.id, msNo, f.originalname).catch(() => '')
   });
   await storeThumbs(sheet);
   const row = await db.one('INSERT INTO galley_checklists(user_id, ms_no, title, filename, outcome, data) VALUES($1, $2, $3, $4, $5, $6) RETURNING *',

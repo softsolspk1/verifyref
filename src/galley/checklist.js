@@ -1306,6 +1306,32 @@ function versionOf(filename, given) {
   return String(given || 1);
 }
 
+/**
+ * The supplementary files the manuscript links to instead of containing them ("Supplementary data
+ * https://pjps.pk/uploads/2026/10/SUP1792743159.pdf", 15 Dec 2026): each linked PDF or Word file under the
+ * Supplementary heading is downloaded (at most 3, 20 MB each, 20 s) and read as an uploaded supplementary file would be
+ */
+async function linkedSupplements(body) {
+  if (/^(?:off|0|false|no)$/i.test(process.env.GALLEY_SUPP_LINKS || '')) return [];
+  const sec = body.match(/\n\s*(?:supplementary|supporting)\s+(?:materials?|data|information|files?)\s*:?\s*\n([\s\S]{0,1500})/i);
+  const urls = uniq((sec ? sec[1].split(/\n\s*(?:references?|bibliography)\s*\n/i)[0] : '').match(/https?:\/\/[^\s<>"')\]]+/g) || []).slice(0, 3);
+  const out = [];
+  for (const url of urls) {
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(20000), redirect: 'follow' });
+      if (!r.ok) continue;
+      const buf = Buffer.from(await r.arrayBuffer());
+      if (!buf.length || buf.length > 20 * 1024 * 1024) continue;
+      const ext = buf.slice(0, 5).toString() === '%PDF-' ? 'pdf' : buf.slice(0, 2).toString() === 'PK' ? 'docx' : null;
+      if (!ext) continue;
+      const name = `${decodeURIComponent(url.split('/').pop().split('?')[0]).replace(/\.[a-z0-9]+$/i, '') || 'supplementary'}.${ext}`;
+      const d = await P.extractDocument(buf, name);
+      if ((d.text || '').trim().length > 50) out.push({ name, text: d.text, tables: [], url });
+    } catch { /* an unreachable link is reported as a missing file */ }
+  }
+  return out;
+}
+
 /** The sentences of a text: split at sentence ends and paragraph ends, without the figure and table captions (a paragraph
  * without a full stop was read as one "sentence" with the captions after it, 10 Dec 2026) */
 const sentencesOf = text => String(text || '').split(/(?<=[.!?])\s+(?=[A-Z(])|\n+/).map(s => s.trim())
@@ -3000,8 +3026,22 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   {
     // the supplementary figures and tables the text cites, against the supplementary files sent: each one there, and
     // the values the text quotes with it found in it
-    const suppText = supplements.map(s => s.text || '').join('\n');
-    const suppTables = supplements.flatMap(s => s.tables || []);
+    // (supplementary material placed in the manuscript file itself counts too: its supplementary tables, and the text
+    // from a "Supplementary material / data / information" heading or the first "Fig. S1:" / "Table S1:" caption on)
+    // (a section holding only a link is not the material: the linked file is downloaded and read instead)
+    const inMs = (() => {
+      const m = body.match(/\n\s*(?:supplementary|supporting)\s+(?:materials?|data|information|files?)\s*:?\s*\n|\n\s*(?:Fig(?:ure)?\.?\s*S|Table\s*S)1\s*[:.]/i);
+      if (!m) return '';
+      const sec = body.slice(m.index).split(/\n\s*(?:references?|bibliography)\s*\n/i)[0];
+      return sec.replace(/https?:\/\/\S+/g, '').replace(/^\s*(?:supplementary|supporting)\s+\w+\s*:?/i, '').trim().length >= 200 ? sec : '';
+    })();
+    const linked = supplements.length ? [] : await linkedSupplements(body);
+    const allSupp = [...supplements, ...linked];
+    const msSuppTables = tables.filter(t => t.supplementary);
+    const suppText = [...allSupp.map(s => s.text || ''), inMs].join('\n');
+    const suppTables = [...allSupp.flatMap(s => s.tables || []), ...msSuppTables];
+    const provided = allSupp.length > 0 || inMs.length > 0 || msSuppTables.length > 0;
+    const linkNote = linked.length ? ` (downloaded from the link in the manuscript: ${linked.map(s => s.name).join(', ')})` : '';
     for (const [key, kind, re, label] of [['supp-figures', 'figure', /\b(?:Fig(?:ure)?\.?\s*S|Supplementary (?:Fig(?:ure)?\.?|Figure)s?\s*)(\d+)/gi, 'Fig. S'], ['supp-tables', 'table', /\b(?:Table\s*S|Supplementary Tables?\s*)(\d+)/gi, 'Table S']]) {
       const cited = new Map();
       for (const s of sentencesOf(withoutTables(main))) {
@@ -3017,7 +3057,12 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       }
       if (!cited.size) { items[key] = ans('na', `No supplementary ${kind}s cited in the text`); continue; }
       const names = [...cited.keys()].sort((a, b) => a - b).map(n => `${label}${n}`);
-      if (!supplements.length) { items[key] = ans(null, `The text cites ${listOf(names, 10)}: upload the supplementary files to compare them with the text`, [], 'manual'); continue; }
+      if (!provided) {
+        const hasLink = /\n\s*(?:supplementary|supporting)\s+(?:materials?|data|information|files?)\s*:?\s*\n\s*https?:\/\//i.test(body);
+        items[key] = ans('no', `The text cites ${listOf(names, 10)}, but ${hasLink ? 'the supplementary file linked in the manuscript could not be downloaded or read' : 'no supplementary file was uploaded and the manuscript does not contain them'}`, names.map(x => `Not provided: ${x}`));
+        items[key].action = `Send the supplementary file(s) with ${listOf(names, 10)} (or upload them with the checklist), or remove the citations from the text.`;
+        continue;
+      }
       const det = [], ok = [];
       let quoted0 = 0;
       for (const n of [...cited.keys()].sort((a, b) => a - b)) {
@@ -3033,7 +3078,8 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
         if (miss.length && miss.length >= Math.ceil(vals.length / 2)) for (const v of miss) det.push(`${v.x} (${label}${n}): not in the supplementary ${kind} – “${clip(v.s, 150)}”`);
         else ok.push(`${label}${n}: ${vals.length ? `${vals.length - miss.length} of ${vals.length} value(s) quoted found` : 'present (no values quoted)'}`);
       }
-      items[key] = ans(det.length ? 'no' : (quoted0 || kind === 'table' ? 'yes' : null), det.length ? `${det.length} problem(s): supplementary ${kind}s missing or values not matching the text` : `${listOf(names, 10)} found in the supplementary files${quoted0 ? '; the values the text quotes match them' : kind === 'figure' ? ': the editor compares the figures with the text' : ''}`, [...det, ...ok], det.length || quoted0 || kind === 'table' ? 'auto' : 'manual');
+      // (a supplementary figure the text cites without values: present with its caption is all the text can be held to)
+      items[key] = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} problem(s): supplementary ${kind}s missing or values not matching the text${linkNote}` : `${listOf(names, 10)} found in the supplementary ${allSupp.length ? 'files' : 'material of the manuscript'}${linkNote}${quoted0 ? '; the values the text quotes match them' : '; the text quotes no values from them'}`, [...det, ...ok]);
     }
   }
 

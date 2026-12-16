@@ -224,11 +224,11 @@ router.post('/language/import', mod, upload.single('file'), wrap(async (req, res
     text = String(text).replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_TEXT);
     const title = ref.name.replace(/\.[^.]+$/, '').slice(0, 200);
     const settings = req.body?.settings ? JSON.parse(req.body.settings) : {};
-    // a Word file set in two columns (a galley proof) is shown and downloaded in its columns
-    if (/\.docx$/i.test(ref.name) || /wordprocessingml/.test(f.mimetype || '')) {
-      const sections = await Layout.docxSections(f.buffer).catch(() => null);
-      if (sections) settings.layout = { sections };
-    }
+    // a Word file or PDF set in two columns (a galley proof, a published article) is shown and downloaded in its columns
+    let sections = null;
+    if (/\.docx$/i.test(ref.name) || /wordprocessingml/.test(f.mimetype || '')) sections = await Layout.docxSections(f.buffer).catch(() => null);
+    else if (/\.pdf$/i.test(ref.name) || f.mimetype === 'application/pdf') sections = await Layout.pdfSections(f.buffer, text).catch(() => null);
+    if (sections) settings.layout = { sections };
     const d = await db.one('INSERT INTO language_docs(user_id, title, body, original, settings, words) VALUES($1, $2, $3, $3, $4, $5) RETURNING *', [req.user.id, title, text, JSON.stringify(settings), countWords(text)]);
     await auth.audit(req, 'language-import', ref.name, { words: countWords(text) });
     res.json({ success: true, doc: docOut(d) });

@@ -295,6 +295,18 @@ References
   const gtext = 'Effect of metformin on blood pressure\nAbstract: rats were treated.\nINTRODUCTION\nHypertension is common.\nReferences';
   assert.deepStrictEqual(LY.sectionRanges(gtext, secs).map(r => [r.cols, gtext.slice(r.start, r.start + 12)]), [[1, 'Effect of me'], [2, 'INTRODUCTION']], 'column sections in the text');
   assert.strictEqual(await LY.docxSections(await D.Packer.toBuffer(new D.Document({ sections: [{ children: [new D.Paragraph('One column')] }] }))), null, 'a one-column file has no layout');
+  // the columns' first paragraph changed in the text: the columns start at INTRODUCTION
+  assert.deepStrictEqual(LY.sectionRanges('Title\nAbstract x\nIntroduction\nBody', [{ cols: 1, start: 'Title' }, { cols: 2, start: 'Something else' }]).map(r => r.cols), [1, 2], 'columns from INTRODUCTION when the start is not found');
+  // a PJPS galley proof saved as PDF is in two columns; a one-column PDF is not
+  const fsx = require('fs'), px = require('path');
+  const gpPdf = px.join(__dirname, '..', '1-Return-G.P-16941-FPS-Comprehensive analysis of the therapeutic effect-30-10-2026.pdf');
+  if (fsx.existsSync(gpPdf)) {
+    const buf = fsx.readFileSync(gpPdf);
+    const ptext = (await require('../src/parse').extractDocument(buf, 'gp.pdf')).text;
+    assert.deepStrictEqual((await LY.pdfSections(buf, ptext)).map(s => s.cols), [1, 2], 'two-column PDF found');
+  }
+  const onePdf = px.join(__dirname, '..', 'report.pdf');
+  if (fsx.existsSync(onePdf)) assert.strictEqual(await LY.pdfSections(fsx.readFileSync(onePdf), 'x'), null, 'one-column PDF');
   const fd = new FormData();
   fd.append('file', new Blob([gp]), 'galley.docx');
   const imp = await (await fetch(`${base}/api/language/import`, { method: 'POST', body: fd, headers: { cookie } })).json();

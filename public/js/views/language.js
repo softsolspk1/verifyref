@@ -133,6 +133,7 @@ export async function renderLanguageEditor(view, id) {
         <span class="muted le-save" id="le-save"></span>
         <span class="spacer"></span>
         <label class="gx-switch" title="Text changed since the original is shown in red, in the editor and in the Word downloads"><input type="checkbox" id="le-red"> <span>Changes in red</span></label>
+        <select id="le-cols" class="gx-btn" title="Page layout"><option value="auto">Layout as in the file</option><option value="1">One column</option><option value="2">Two columns</option></select>
         <select id="le-variant" class="gx-btn" title="English variety"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option></select>
         <button class="gx-btn" id="le-ask">✦ Ask AI</button>
         <div class="le-menu"><button class="gx-btn" id="le-dl">Download ▾</button>
@@ -202,7 +203,8 @@ export async function renderLanguageEditor(view, id) {
   $('#le-variant', view).value = S.variant;
   $('#le-red', view).checked = S.showChanges !== false;
   // a Word file set in columns gets a page wide enough for them
-  $('#le-page', view).classList.toggle('gx-wide', !!S.layout?.sections?.some(x => x.cols > 1));
+  const setCols = () => { $('#le-page', view).classList.toggle('gx-wide', !!layoutSections()?.some(x => x.cols > 1)); $('#le-cols', view).value = S.columns ? String(S.columns) : 'auto'; };
+  setCols();
   let original = doc.original || '';
   let paraCache = new Map(), aiCache = new Map();
   let docResult = null, issues = [], activeId = null, area = 'all', engines = null;
@@ -281,8 +283,16 @@ export async function renderLanguageEditor(view, id) {
   // ---------------------------------------------------------------- the Word file's columns and the text changed since the original
   const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
   /** Sections of the uploaded Word file ([{ cols, start }] from src/language/layout.js) as text ranges */
+  // the columns: as found in the uploaded file, or as the writer chose with the switch in the top bar (one / two columns)
+  function fileCols() { return !!S.layout?.sections?.some(x => x.cols > 1); }
+  function layoutSections() {
+    if (S.columns === 1) return null;
+    if (S.columns === 2 && !fileCols()) return [{ cols: 1, start: '' }, { cols: 2, start: '' }];
+    return S.layout?.sections || null;
+  }
+  const introStart = text => { const m = text.match(/(^|\n)[ \t]*(?:\d+\.?\s*)?introduction\s*:?[ \t]*(?=\n)/i); return m ? m.index + m[1].length : -1; };
   function sectionRanges(text) {
-    const secs = S.layout?.sections;
+    const secs = layoutSections();
     if (!Array.isArray(secs) || !secs.length) return [{ start: 0, end: text.length, cols: 1 }];
     const lines = paragraphs(text).map(p => ({ start: p.start, key: norm(p.text.slice(0, 120)) }));
     const out = [];
@@ -299,6 +309,11 @@ export async function renderLanguageEditor(view, id) {
       if (out.length && at <= out[out.length - 1].start) { out[out.length - 1].cols = s.cols; return; }
       out.push({ start: at, cols: s.cols });
     });
+    // the columns' first paragraph not found in the text: from INTRODUCTION, as PJPS sets its articles (src/language/layout.js)
+    if (secs.some(x => x.cols > 1) && !out.some(x => x.cols > 1)) {
+      const at = introStart(text), cols = Math.max(...secs.map(x => x.cols));
+      return at > 0 ? [{ start: 0, end: at, cols: 1 }, { start: at, end: text.length, cols }] : [{ start: 0, end: text.length, cols }];
+    }
     out.forEach((s, k) => { s.end = k + 1 < out.length ? out[k + 1].start : text.length; });
     return out.length ? out : [{ start: 0, end: text.length, cols: 1 }];
   }
@@ -1112,6 +1127,7 @@ export async function renderLanguageEditor(view, id) {
     if (e.key === 'Tab') { e.preventDefault(); editSel('\t'); }
     if (e.key === 'Escape') { activeId = null; render(); }
   });
+  $('#le-cols', view).onchange = e => { S.columns = e.target.value === 'auto' ? undefined : +e.target.value; setCols(); paint(); showPop(); scheduleSave(); };
   $('#le-red', view).onchange = e => { S.showChanges = e.target.checked; paint(); scheduleSave(); };
 
   const onCardAction = (el, e) => {
@@ -1183,7 +1199,7 @@ export async function renderLanguageEditor(view, id) {
       if (f === 'copy') return copyText(ta.value);
       if (f === 'original') { await save({ resetOriginal: true }); original = ta.value; paint(); return toast('This version is now the original: tracked changes and red text start from here.'); }
       if (f === 'tracked' && original === ta.value) return toast('No changes since the original text yet.', 'error');
-      await download('/api/language/export', { format: f, title, text: ta.value, original, layout: S.layout, red: S.showChanges !== false, score: docResult?.score, stats: docResult?.stats, tone: docResult?.tone, structure: docResult?.structure,
+      await download('/api/language/export', { format: f, title, text: ta.value, original, layout: { sections: layoutSections() }, red: S.showChanges !== false, score: docResult?.score, stats: docResult?.stats, tone: docResult?.tone, structure: docResult?.structure,
         issues: f === 'report' ? issues.map(i => ({ category: i.category, title: i.title, message: i.message, text: i.text, replacements: i.replacements })) : undefined });
     } catch (err) { toast(err.message, 'error'); }
   });

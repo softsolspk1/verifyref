@@ -955,3 +955,4 @@ body.le-full #view > .tabs { display: none; }
 .le-td { display: table-cell; padding: 4px 8px; vertical-align: top; border-bottom: 1px solid var(--gx-line); min-width: 1.5em; }
 .le-th .le-td { font-weight: 700; border-top: 1.5px solid var(--gx-ink); border-bottom: 1px solid var(--gx-ink); }
 .le-hid { display: none; }
+.le-zw { display: inline-block; min-width: 2em; min-height: 1em; }

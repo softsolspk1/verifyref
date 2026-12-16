@@ -219,7 +219,7 @@ export async function renderLanguageEditor(view, id) {
     let out = '';
     const rec = n => {
       for (let c = n.firstChild; c; c = c.nextSibling) {
-        if (c.nodeType === 3) { if (visit) visit(c, out.length); out += c.data; } else if (c.nodeName === 'BR') { if (!c.classList.contains('le-end')) { if (visit) visit(c, out.length); out += '\n'; } } else if (c.nodeType === 1) {
+        if (c.nodeType === 3) { const d = isZw(c) ? c.data.replace(/\u200b/g, '') : c.data; if (visit) visit(c, out.length, d.length); out += d; } else if (c.nodeName === 'BR') { if (!c.classList.contains('le-end')) { if (visit) visit(c, out.length); out += '\n'; } } else if (c.nodeType === 1) {
           if (/^(DIV|P|LI)$/.test(c.nodeName) && !c.classList.contains('le-sec') && out && !out.endsWith('\n')) out += '\n';
           rec(c);
         }
@@ -228,6 +228,8 @@ export async function renderLanguageEditor(view, id) {
     rec(root);
     return out;
   }
+  // an empty table cell holds an invisible character (in a .le-zw span) so the caret can go there; it is not part of the text
+  function isZw(n) { return n.parentNode?.classList?.contains('le-zw'); }
   const offsetAt = (node, off) => {
     if (!ed.contains(node)) return null;
     const r = document.createRange();
@@ -247,13 +249,16 @@ export async function renderLanguageEditor(view, id) {
   /** The DOM point of a text offset (the start of the next line rather than the end of the previous one) */
   function pointAt(off) {
     let hit = null, last = null;
-    walk(ed, (n, start) => {
-      const len = n.nodeType === 3 ? n.data.length : 1;
+    walk(ed, (n, start, tlen) => {
+      const len = n.nodeType === 3 ? tlen : 1;
+      // an empty cell at this place takes the caret, not the hidden tab after it
+      if (!hit && len === 0 && isZw(n) && start === off) { hit = { n, start, len, zw: true }; return; }
       last = { n, start, len };
       if (!hit && off < start + len) hit = { n, start, len };
     });
     const p = hit || last;
     if (!p) return [ed, 0];
+    if (p.zw) return [p.n, p.n.data.length];
     if (p.n.nodeType === 3) return [p.n, Math.max(0, Math.min(p.len, off - p.start))];
     const idx = [...p.n.parentNode.childNodes].indexOf(p.n);
     return [p.n.parentNode, off > p.start ? idx + 1 : idx];
@@ -503,7 +508,7 @@ export async function renderLanguageEditor(view, id) {
         for (;;) {
           const t = text.indexOf('\t', c);
           const ce = t < 0 || t >= e ? e : t;
-          out += `<span class="le-td">${inline(c, ce)}</span>`;
+          out += `<span class="le-td">${ce > c ? inline(c, ce) : '<span class="le-zw">\u200b</span>'}</span>`;
           if (ce >= e) break;
           out += `<span class="le-hid">${runs(ce, ce + 1)}</span>`;
           c = ce + 1;
@@ -1108,7 +1113,7 @@ export async function renderLanguageEditor(view, id) {
       // one character inside a text node: the browser does it; a word, a line or across elements: done here
       const sel = getSelection(), n = sel.anchorNode, o = sel.anchorOffset;
       const back = /Backward/.test(t);
-      if ((t === 'deleteContentBackward' || t === 'deleteContentForward') && n?.nodeType === 3 && (back ? o > 0 : o < n.data.length)) {
+      if ((t === 'deleteContentBackward' || t === 'deleteContentForward') && n?.nodeType === 3 && !isZw(n) && (back ? o > 0 : o < n.data.length)) {
         if (Date.now() - lastPush > 1000) pushUndo();
         return;
       }

@@ -13,7 +13,8 @@ const SOURCE_WORDS = [0, 10, 20, 30, 50, 100];
 const COLORS = ['#d7263d', '#1b998b', '#3a50d9', '#f46036', '#8e44ad', '#2e86ab', '#c2185b', '#8d6e63', '#6b8e23', '#283593', '#e0a100', '#00897b', '#7b1fa2', '#5d4037', '#455a64'];
 export const srcColor = no => COLORS[(no - 1) % COLORS.length];
 const pctText = p => (p > 0 && p < 1 ? '<1%' : `${Math.round(p)}%`);
-const TYPE = { internet: 'Internet source', publication: 'Publication', submission: 'Submitted work' };
+// Internet sources and publications are one group (editor's request, 16 Dec 2026); only submitted works are named apart
+const TYPE = { internet: 'Internet / publication', publication: 'Internet / publication', submission: 'Submitted work' };
 const LEVEL = { ok: ['Low similarity', 'good'], warn: ['Moderate similarity', 'warn'], bad: ['High similarity', 'bad'] };
 const PERCENTS = [0, 0.5, 1, 2, 3, 5];
 
@@ -83,8 +84,7 @@ export function renderSimilarity(body, original, { checkId = null } = {}) {
         <div class="card-head" style="margin-bottom:6px"><h3 style="margin:0">Similarity Report</h3>
           <div class="row no-print" style="gap:6px">${checkId ? `<button class="btn btn-sm" data-dl="docx">${ICONS.download} Word</button><button class="btn btn-sm" data-dl="pdf">${ICONS.download} PDF</button><button class="btn btn-sm" data-dl="csv" title="Primary sources as a spreadsheet">${ICONS.download} CSV</button>` : ''}</div></div>
         <div class="sim-facts"><span><b>${(s.compared ?? s.words).toLocaleString()}</b> words compared${s.compared !== undefined && s.compared < s.words ? ` <span class="muted">of ${s.words.toLocaleString()} (sections excluded)</span>` : ''}</span><span><b>${s.sources}</b> primary source${s.sources === 1 ? '' : 's'}</span><span>largest source <b>${pctText(s.largestSource)}</b></span></div>
-        ${bar('Publications', s.publications, 'pub')}
-        ${bar('Internet sources', s.internet, 'web')}
+        ${bar('Internet sources and publications', s.internetAndPublications ?? Math.max(s.publications || 0, s.internet || 0), 'pub')}
         ${pl.publishedOnPjps?.length ? `<div class="alert alert-bad" style="margin:6px 0"><b>Already published on the PJPS website${pl.publishedOnPjps[0].journal && !/Article in Press/i.test(pl.publishedOnPjps[0].journal) ? '' : ' (Article in Press)'}:</b> ${pl.publishedOnPjps.map(x => `${x.url ? `<a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.title)}</a>` : esc(x.title)}${x.doi ? ` · DOI ${esc(x.doi)}` : ''} · ${esc(x.percent)}% of the manuscript`).join('; ')}</div>` : ''}
         ${pl.aiWriting ? `<div class="sim-ai" title="${esc((pl.aiWriting.parts || []).join(' · ') || 'No AI writing pattern found')}"><b>AI-writing indicator:</b> ${pl.aiWriting.leftovers ? `<span class="badge b-bad">chatbot text left in the manuscript (${pl.aiWriting.leftovers})</span> ` : ''}<span class="badge b-${pl.aiWriting.score >= 55 ? 'bad' : pl.aiWriting.score >= 25 ? 'warn' : 'good'}">${pl.aiWriting.score}/100</span> <span class="muted">an indicator, not proof (vocabulary, sentence rhythm, stock transitions); details in Module 4</span>${Number.isFinite(pl.external?.aiText) ? ` · <b>AI-text detector:</b> <span class="badge b-${pl.external.aiText >= 80 ? 'bad' : pl.external.aiText >= 50 ? 'warn' : 'good'}">${pl.external.aiText}% likely AI-written</span>` : ''}</div>` : Number.isFinite(pl.external?.aiText) ? `<div class="sim-ai"><b>AI-text detector:</b> <span class="badge b-${pl.external.aiText >= 80 ? 'bad' : pl.external.aiText >= 50 ? 'warn' : 'good'}">${pl.external.aiText}% likely AI-written</span> <span class="muted">an estimate, not proof</span></div>` : ''}
         ${flags.length ? `<div class="sim-flags-line"><b>Flags:</b> ${flags.map(f => `<a href="#" class="badge b-bad" data-flags>${f.count} ${esc(f.label.toLowerCase())}</a>`).join(' ')} <span class="muted">text changed to hide it from similarity software</span></div>` : ''}

@@ -1048,7 +1048,7 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     publishedOnPjps: view.sources.filter(x => pjpsCopy(x) && meta.title && titleSimilarity(meta.title, x.title || '') >= 0.85).slice(0, 3)
       .map(x => ({ title: x.title, doi: x.doi || null, url: x.url || null, year: x.year || null, journal: x.journal || null, percent: x.percent })),
     checked: { references: refStats, passages: stats.windows, passagesFound: stats.windowsFound, commonPhrases: stats.common, queries: stats.queries, openalexSearches: stats.openalexSearches, webSearches: stats.webSearches, scholarSearches: stats.scholarSearches || 0, rgSearches: stats.rgSearches || 0, wikiSearches: stats.wikiSearches, neighbours: stats.neighbours, candidates: found.size, sourcesCompared: compared.length, repositoryMatches: fromRepo.length, repository: await corpus.stats().catch(() => ({})), submissionsCompared: subsCompared, searchErrors: stats.searchErrors, timeLimited: stats.timeLimited, passagesSearched: stats.searched, databases },
-    coverage: `${extUsed ? 'The text (without the reference list) with an external full-text similarity service (web pages, publications, paraphrase detection); ' : ''}Open-access literature and all PubMed abstracts (Europe PMC), publisher full texts indexed by OpenAlex (${OPENALEX_PHRASES} passage searches at most per report), regional open-access journals (DOAJ) and repositories and theses (CORE) (${REGIONAL_PHRASES} passages at most),Wikipedia (${WIKI_PHRASES} passage searches at most), ${WEB.enabled() ? `the open web (${WEB.provider()}) and ResearchGate (${RG_PHRASES} passage searches at most)` : 'not the open web or ResearchGate (add a web search key: SerpApi, Brave Search or Google Programmable Search)'}, Google Scholar (${SCHOLAR_PHRASES} passage searches at most). ${subsOn ? 'Earlier PJPS submissions were compared (opt-in).' : 'Earlier unpublished PJPS submissions were not compared (opt-in, off).'} Turnitin's own archive of student papers is not available.`,
+    coverage: `${extUsed ? 'The text (without the reference list) with an external full-text similarity service (web pages, publications, paraphrase detection); ' : ''}Open-access literature and all PubMed abstracts (Europe PMC), publisher full texts indexed by OpenAlex (${OPENALEX_PHRASES} passage searches at most per report), regional open-access journals (DOAJ) and repositories and theses (CORE) (${REGIONAL_PHRASES} passages at most),Wikipedia (${WIKI_PHRASES} passage searches at most), ${WEB.enabled() ? `the open web (${WEB.provider()}) and ResearchGate (${WEB_PHRASES} + ${RG_PHRASES} passage searches at most${stats.webAiPicked ? ', the passages chosen by AI as the most likely copied from web pages' : ''})` : WEB.googleUsedUp() ? "not the open web or ResearchGate for this report (the day's 100 free Google searches were used; they come back at 08:00 UTC, 1 pm in Pakistan)" : 'not the open web or ResearchGate (add a web search key: Google Programmable Search, Brave Search or SerpApi)'}, Google Scholar (${SCHOLAR_PHRASES} passage searches at most). ${subsOn ? 'Earlier PJPS submissions were compared (opt-in).' : 'Earlier unpublished PJPS submissions were not compared (opt-in, off).'} Turnitin's own archive of student papers is not available.`,
     method: `Like Turnitin's similarity report: the whole manuscript was compared with the open full texts of papers on the same subject, then every remaining ${WINDOW}-word stretch, aligned on the sentences (${stats.windows} passages), was searched as an exact phrase; open sources were compared with the whole text in ${K}-word sequences (case, punctuation, plural forms and in-text citation markers ignored; up to ${GAP} different words inside one match; sentences restated in other words matched by their specific words and meaning, marked paraphrased), paywalled ones by the passages found in them. The bibliography and quotations are compared (the editor can exclude either), and matches of ${FLOOR} words or more are counted (shorter stock phrases are not; the editor can exclude larger small matches). Each entry of the reference list is matched whole to every source listing the same work (title and first author, whatever the citation style), or else its title to the cited work's own record (Crossref, Open Library, Google Books)${refStats.entries ? ` - ${refStats.inSources + refStats.citedWork} of ${refStats.entries} entries matched` : ''}. Every matched word is credited to one primary source, so the source percentages add up to the Similarity Index.`
   });
 }
@@ -1060,6 +1060,39 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
 const SCHOLAR_PHRASES = Math.max(0, parseInt(process.env.SCHOLAR_PHRASES || 8, 10) || 0);
 const RG_PHRASES = Math.max(0, parseInt(process.env.RG_PHRASES || 6, 10) || 0);
 const onResearchGate = url => /(?:^|\.)researchgate\.net$/i.test((() => { try { return new URL(url).hostname; } catch (e) { return ''; } })());
+
+/**
+ * The n passages to send to Google, chosen by the AI (Workers AI) among those no literature index had: background facts,
+ * definitions and descriptions of diseases, drugs, plants and standard methods are what manuscripts copy from web pages;
+ * the authors' own results and generic wording are not worth a search. Without the AI (or WEB_AI_PICK=off), or when it
+ * gives no usable answer, the passages are taken evenly through the manuscript as before. Only the passages are sent.
+ */
+async function pickForWeb(list, n, stats) {
+  if (list.length <= n) return list.slice();
+  const W = require('../workersAi');
+  if (!W.enabled() || /^(?:off|0|false|no)$/i.test(process.env.WEB_AI_PICK || '')) return spread(list, n);
+  const cand = spread(list, Math.min(list.length, 80));
+  const model = W.modelName(process.env.WEB_AI_PICK_MODEL) || '@cf/meta/llama-4-scout-17b-16e-instruct';
+  const schema = { type: 'object', properties: { picks: { type: 'array', items: { type: 'integer' } } }, required: ['picks'], additionalProperties: false };
+  try {
+    const r = await W.chat({
+      model,
+      system: `You help a journal's similarity checker spend a few web searches well. From numbered passages of a research manuscript, choose the ${n} most likely to have been copied word for word from an existing web page or article: background facts, definitions, descriptions of a disease, drug, plant, organism or technique, standard method descriptions, statements of what is known. Do not choose the authors' own new results (numbers measured in this study), passages that are mostly numbers, or generic wording any paper could use. Answer with JSON only, following this schema: ${JSON.stringify(schema)} - picks are the passage numbers, best first.`,
+      user: cand.map((w, i) => `${i + 1}. ${w.phrase}`).join('\n'),
+      schema, maxTokens: 400, timeout: 30000
+    });
+    const picks = [...new Set((r.json?.picks || []).map(k => k - 1).filter(k => Number.isInteger(k) && k >= 0 && k < cand.length))].slice(0, n);
+    if (picks.length < Math.min(n, 3)) return spread(list, n);
+    const chosen = picks.map(k => cand[k]);
+    // the AI chose fewer than asked for: the rest evenly through the manuscript
+    for (const w of spread(list.filter(w => !chosen.includes(w)), n - chosen.length)) chosen.push(w);
+    stats.webAiPicked = (stats.webAiPicked || 0) + picks.length;
+    return chosen;
+  } catch (e) {
+    console.warn(`Similarity: AI choice of web passages unavailable (${String(e.message).slice(0, 120)})`);
+    return spread(list, n);
+  }
+}
 
 /**
  * Internet sources for the passages no literature index has, as Turnitin's: the web through Google (or the search key
@@ -1090,9 +1123,9 @@ async function internetSearch(windows, { late, update, isSelf, stats }) {
   // only SerpApi left for the web: its few monthly searches go first to Google Scholar
   const serpOnly = WEB.provider() === 'SerpApi (Google)';
 
-  // 1. Google (the web)
+  // 1. Google (the web): the passages chosen by the AI, so the few daily searches go to the sentences most likely copied
   if (WEB.enabled()) {
-    const list = spread(open(), serpOnly ? Math.min(WEB_PHRASES, 4) : WEB_PHRASES);
+    const list = await pickForWeb(open(), serpOnly ? Math.min(WEB_PHRASES, 4) : WEB_PHRASES, stats);
     if (list.length) update(`Searching ${list.length} passages on the web`);
     await pool(list, 2, async w => {
       if (late()) return;
@@ -1129,7 +1162,7 @@ async function internetSearch(windows, { late, update, isSelf, stats }) {
 
   // 3. ResearchGate, through the web search (site:researchgate.net), for the passages still not found
   if (WEB.enabled() && RG_PHRASES) {
-    const list = spread(open(), serpOnly ? Math.min(RG_PHRASES, 2) : RG_PHRASES);
+    const list = await pickForWeb(open(), serpOnly ? Math.min(RG_PHRASES, 2) : RG_PHRASES, stats);
     if (list.length) update(`Searching ${list.length} passages in ResearchGate`);
     await pool(list, 2, async w => {
       if (late()) return;
@@ -1231,11 +1264,11 @@ async function applySettings(pl, { excluded = [], minWords = null, excludeSectio
 /** The primary sources (then the sources whose words all went to larger ones) as CSV, for the editorial file */
 function toCsv(pl) {
   const F = require('../format');
-  const row = x => [x.no ?? '', x.no ? x.percent : 0, x.words ?? 0, x.matchedWords ?? '', String(x.title || '').replace(/<[^>]+>/g, ''), x.type === 'internet' ? 'Internet source' : x.type === 'submission' ? 'Submitted work' : 'Publication',
+  const row = x => [x.no ?? '', x.no ? x.percent : 0, x.words ?? 0, x.matchedWords ?? '', String(x.title || '').replace(/<[^>]+>/g, ''), x.type === 'submission' ? 'Submitted work' : 'Internet source / publication',
     x.journal || '', x.year || '', x.doi || '', x.url || '', x.via || '', x.compared || '', x.no ? '' : x.excluded ? 'excluded by the editor' : x.small ? 'under the small-source filter' : 'all words credited to larger sources'];
   return F.toCsv(['No.', 'Similarity %', 'Words credited', 'Words matched', 'Source', 'Type', 'Journal / site', 'Year', 'DOI', 'Link', 'Found via', 'Compared', 'Not counted because'],
     [...(pl.sources || []), ...(pl.alsoMatched || [])].map(row));
 }
 
 module.exports = {
-  hideServiceNames, checkPlagiarism, earlierSubmissions, internetSearch, viaLabel, externalSources, externalPlan, referenceEntries, citesWork, citedWork, applySettings, toCsv, prepare, overlap, match, rewordedSentences, PARA, finishRuns, citeSpans, searchWindows, shared };
+  hideServiceNames, checkPlagiarism, earlierSubmissions, internetSearch, pickForWeb, viaLabel, externalSources, externalPlan, referenceEntries, citesWork, citedWork, applySettings, toCsv, prepare, overlap, match, rewordedSentences, PARA, finishRuns, citeSpans, searchWindows, shared };

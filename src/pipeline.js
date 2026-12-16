@@ -474,7 +474,7 @@ function screeningSummary(r) {
       citations: r.noReferenceList ? 'not checked (no reference list)' : c ? `${c.missing} missing, ${c.uncited} uncited, ${(c.yearMismatch || 0) + (c.etAlIssues || 0)} year / “et al.” problem(s)` : r.citations?.error || 'manuscript text not available',
       papermill: pm ? `${pm.level} (score ${pm.score})` : 'not checked',
       plagiarism: pl ? (pl.internet !== undefined
-        ? `Similarity Index ${Math.round(pl.similarity)}% (internet ${Math.round(pl.internet)}%, publications ${Math.round(pl.publications)}%, submitted to PJPS ${Math.round(pl.submissions)}%; ${pl.sources} source(s)${pl.sources ? `, largest ${Math.round(pl.largestSource)}%` : ''})`
+        ? `Similarity Index ${Math.round(pl.similarity)}% (internet sources and publications ${Math.round(pl.internetAndPublications ?? Math.max(pl.internet || 0, pl.publications || 0))}%, submitted to PJPS ${Math.round(pl.submissions)}%; ${pl.sources} source(s)${pl.sources ? `, largest ${Math.round(pl.largestSource)}%` : ''})`
         : `${pl.similarity}% overlap with ${pl.sources} published source(s)`) : r.plagiarism?.error || 'not checked',
       novelty: nv ? `Novelty ${nv.score}/100 (${nv.band}); ${nv.closeRecent} close work(s) in the last 5 years; 5-year citation outlook ${nv.outlook}${Number.isFinite(nv.fiveYearMedian) ? ` (median ${nv.fiveYearMedian})` : ''}` : r.novelty?.error || 'not assessed',
       records: rr ? `${rr.summary}${rr.flags?.length ? ` ${rr.flags.length} point(s) to check.` : ''}` : r.researchRecords?.error || 'not checked',

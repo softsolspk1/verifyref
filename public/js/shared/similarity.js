@@ -280,11 +280,12 @@ export function recompute(all, text, { tokens = null, total = null, excluded = [
   const alsoMatched = all.filter((_, i) => !number.has(i)).map(s => ({ ...s, no: null, percent: 0, similarity: 0, words: 0, excluded: ex.has(s.key), ...(small.has(s.key) ? { small: true } : {}) }));
   // each database counted on its own, overlaps included (Turnitin's "Internet sources / Publications / Submitted works":
   // a passage found both on a web page and in a paper counts in both, so the three may add up to more than the index)
-  const byType = type => {
+  // (since 3.2.32 the report shows Internet sources and Publications together, as one figure: both types at once)
+  const byType = (...types) => {
     const seen = new Uint8Array(n);
     let c = 0;
     for (const s of all) {
-      if (s.type !== type || ex.has(s.key) || small.has(s.key)) continue;
+      if (!types.includes(s.type) || ex.has(s.key) || small.has(s.key)) continue;
       const ranges = unblocked((s.ranges || []).map(([p, q]) => [p, Math.min(q, n)]).filter(([p, q]) => q > p), unmatched).filter(([p, q]) => q - p >= minWords);
       for (const [p, q] of ranges) for (let k = p; k < q; k++) if (!seen[k]) { seen[k] = 1; c++; }
     }
@@ -321,6 +322,6 @@ export function recompute(all, text, { tokens = null, total = null, excluded = [
   if (!words.length && text) document.push({ t: text.slice(0, maxText), s: 0 });
   return {
     sources, alsoMatched, document, sections, groups,
-    summary: { similarity, internet: byType('internet'), publications: byType('publication'), submissions: byType('submission'), largestSource, sources: sources.length, level: levelOf(similarity, largestSource), words: n, compared: base === 1 && n === 0 ? 0 : base }
+    summary: { similarity, internet: byType('internet'), publications: byType('publication'), internetAndPublications: byType('internet', 'publication'), submissions: byType('submission'), largestSource, sources: sources.length, level: levelOf(similarity, largestSource), words: n, compared: base === 1 && n === 0 ? 0 : base }
   };
 }

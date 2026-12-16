@@ -679,7 +679,7 @@ function plagiarismBlocks(pl) {
     if (pl.sources.length) blocks.push({ table: { headers: ['Similarity', 'Source'], rows: pl.sources.map(x => [`${x.similarity}%`, `${x.title || '-'}${x.journal ? ` - ${x.journal}` : ''}`]) } });
     return [...blocks, { p: 'Report made with the earlier method; run the screening again for the full similarity report.', italics: true }];
   }
-  blocks.push({ kv: [['Similarity Index', pt(s.similarity)], ['Internet sources', pt(s.internet)], ['Publications', pt(s.publications)], ...(pl.repository ? [] : [['Submitted to PJPS', pt(s.submissions)]]),
+  blocks.push({ kv: [['Similarity Index', pt(s.similarity)], ['Internet sources and publications', pt((s.internetAndPublications ?? Math.max(s.internet || 0, s.publications || 0)))], ...(pl.repository ? [] : [['Submitted to PJPS', pt(s.submissions)]]),
     ['Words compared', s.words.toLocaleString()], ['Filters', simFilters(pl)], ...(pl.repository ? [['Repository', pl.repository]] : [])] });
   if (pl.sources.length) {
     blocks.push({ p: 'Primary sources', bold: true });
@@ -748,7 +748,7 @@ function similarityReportBlocks(r) {
     { p: 'Confidential - for the editor. This report contains the text of an unpublished manuscript.', bold: true, color: '9B1C1C' },
     { kv: [['Manuscript ID', meta.manuscriptCode || '-'], ['Title', meta.title || '-'], ['Checked on', r.createdAt ? new Date(r.createdAt).toISOString().slice(0, 10) : '-'], ...(r.id ? [['Report no.', String(r.id)]] : []), ['Words compared', `${(s.compared ?? s.words).toLocaleString()}${s.compared !== undefined && s.compared < s.words ? ` of ${s.words.toLocaleString()} (sections excluded)` : ''}`]] },
     { callout: { level: { ok: 'ok', warn: 'warn', bad: 'bad' }[s.level] || 'na', title: `Similarity Index: ${simPt(s.similarity)}`,
-      text: `Publications ${simPt(s.publications)} - Internet sources ${simPt(s.internet)} - Submitted works: ${pl.submissions?.compared ? `${simPt(s.submissions)} (earlier PJPS submissions, compared at the editor's request)` : 'not compared (no repository)'}. ${s.sources} primary source(s), the largest ${simPt(s.largestSource)}.` } },
+      text: `Internet sources and publications ${simPt((s.internetAndPublications ?? Math.max(s.internet || 0, s.publications || 0)))} - Submitted works: ${pl.submissions?.compared ? `${simPt(s.submissions)} (earlier PJPS submissions, compared at the editor's request)` : 'not compared (no repository)'}. ${s.sources} primary source(s), the largest ${simPt(s.largestSource)}.` } },
     { kv: [['Filters', simFilters(pl)], ['Repository', pl.repository || 'not stored']] }
   ];
   const text = (pl.document || []).map(d => d.t).join('');

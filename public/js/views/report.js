@@ -257,7 +257,7 @@ function summaryTab(body, r) {
 const SRC_COLORS = ['#e6194b', '#3cb44b', '#4363d8', '#f58231', '#911eb4', '#42a5a5', '#f032e6', '#9a6324', '#808000', '#000075', '#e6a700', '#008080', '#800000', '#469990', '#aa6e28'];
 const srcColor = no => SRC_COLORS[(no - 1) % SRC_COLORS.length];
 const pctText = p => (p > 0 && p < 1 ? '<1%' : `${Math.round(p)}%`);
-const TYPE_LABEL = { internet: 'Internet source', publication: 'Publication', submission: 'Submitted to PJPS' };
+const TYPE_LABEL = { internet: 'Internet / publication', publication: 'Internet / publication', submission: 'Submitted to PJPS' };
 
 function plagiarismTab(body, pl, checkId) {
   if (pl.error) { body.innerHTML = `<div class="card"><h3>Similarity report</h3><p class="muted">${esc(pl.error)}</p></div>`; return; }
@@ -277,7 +277,7 @@ function plagiarismTab(body, pl, checkId) {
       <div class="card-head"><h3>Originality report — Similarity Index</h3>${badge(`${s.sources} primary source(s)`, s.sources ? 'warn' : 'good')}</div>
       <div class="row" style="gap:24px;align-items:center;flex-wrap:wrap">
         <div class="risk-banner risk-${tone}" style="margin:0;min-width:180px"><div class="risk-level">${pctText(s.similarity)}</div><div><b>Similarity Index</b><div class="muted">${s.words.toLocaleString()} words compared</div></div></div>
-        <div class="kpis" style="flex:1;margin:0">${typeBox('Internet sources', s.internet)}${typeBox('Publications', s.publications)}${pl.repository ? '' : typeBox('Submitted to PJPS', s.submissions)}</div>
+        <div class="kpis" style="flex:1;margin:0">${typeBox('Internet sources and publications', s.internetAndPublications ?? Math.max(s.internet || 0, s.publications || 0))}${pl.repository ? '' : typeBox('Submitted to PJPS', s.submissions)}</div>
       </div>
       <p class="muted" style="margin:10px 0 0">Filters: bibliography ${esc(pl.filters.bibliography)} · quotes ${esc(pl.filters.quotes)} · small matches ${esc(pl.filters.smallMatches)}${pl.repository ? ' · <b>No repository</b>: this manuscript was not stored' : ''}</p>
     </div>

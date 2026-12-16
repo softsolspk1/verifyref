@@ -17,7 +17,7 @@ const INK = '1F2A37', MUTED = '5B6675', LINE = 'D5DBE1', ACCENT = 'C8102E';
 const pt = v => (v > 0 && v < 1 ? '<1%' : `${Math.round(v || 0)}%`);
 // a listed source always holds matched words: under 1 % is "<1%", never "0%"
 const ptSource = v => (v < 1 ? '<1%' : pt(v));
-const TYPE = { internet: 'Internet', publication: 'Publication', submission: 'Submitted works' };
+const TYPE = { internet: 'Internet / publication', publication: 'Internet / publication', submission: 'Submitted works' };
 const host = u => { try { return new URL(u).hostname; } catch (e) { return ''; } };
 const dateTime = d => (d ? `${new Date(d).toISOString().replace('T', ', ').slice(0, 17)} UTC` : '-');
 
@@ -57,7 +57,7 @@ function model(r) {
     details: [['Report no.', r.id ? String(r.id) : '-'], ['Manuscript ID', meta.manuscriptCode || '-'], ['Submission Date', dateTime(r.createdAt)], ['Download Date', dateTime(new Date())], ['File Name', meta.fileName || meta.filename || '-']],
     counts: [[s.words, 'Words'], [text.length, 'Characters'], [s.sources, 'Sources']],
     groups: (pl.groups || []).map(g => ({ label: g.label, count: g.matches.length, percent: g.percent, about: g.about })),
-    databases: [[s.internet, 'Internet sources'], [s.publications, 'Publications'], [s.submissions, pl.submissions?.compared ? 'Submitted works (earlier PJPS submissions)' : 'Submitted works (not compared)']],
+    databases: [[s.internetAndPublications ?? Math.max(s.internet || 0, s.publications || 0), 'Internet sources and publications'], [s.submissions, pl.submissions?.compared ? 'Submitted works (earlier PJPS submissions)' : 'Submitted works (not compared)']],
     flags: pl.flags || [],
     sources: (pl.sources || []).map(x => ({ no: x.no, type: TYPE[x.type] || 'Publication', name: sourceName(x), percent: x.percent, url: x.url || (x.doi ? `https://doi.org/${x.doi}` : '') }))
   };

@@ -13,7 +13,13 @@ const keepLinks = (list, url, title, snippet) => d => ({ results: (list(d) || []
 // a refused key (expired subscription, credit used up) is left off for a day and the next provider is used
 let braveDeadUntil = 0;
 const braveOn = () => !!cfg.BRAVE_API_KEY && braveDeadUntil <= Date.now();
-const provider = () => (braveOn() ? 'Brave Search' : cfg.GOOGLE_CSE_KEY && cfg.GOOGLE_CSE_CX ? 'Google Programmable Search' : S.scholarEnabled() ? 'SerpApi (Google)' : null);
+// Google's free 100 searches a day: once used up (or the key refused) Google is left off until its allowance comes back
+// (midnight US Pacific time, 08:00 UTC), and the report says the web was not searched
+let googleDeadUntil = 0;
+const googleOn = () => !!(cfg.GOOGLE_CSE_KEY && cfg.GOOGLE_CSE_CX) && googleDeadUntil <= Date.now();
+const nextGoogleDay = () => { const d = new Date(); d.setUTCHours(8, 0, 0, 0); if (d.getTime() <= Date.now()) d.setUTCDate(d.getUTCDate() + 1); return d.getTime(); };
+const googleUsedUp = () => !!(cfg.GOOGLE_CSE_KEY && cfg.GOOGLE_CSE_CX) && googleDeadUntil > Date.now();
+const provider = () => (braveOn() ? 'Brave Search' : googleOn() ? 'Google Programmable Search' : S.scholarEnabled() ? 'SerpApi (Google)' : null);
 const enabled = () => !!provider();
 
 /** Results for an exact phrase: { ok, results: [{ url, title }], error? } */
@@ -40,12 +46,18 @@ async function phraseSearch(phrase, n = 5, extra = '', { quoted = true } = {}) {
     }
     return r.ok ? { ok: true, results: linksOf(r, keep) } : { ok: false, error: r.error || `HTTP ${r.status}` };
   }
-  if (cfg.GOOGLE_CSE_KEY && cfg.GOOGLE_CSE_CX) {
+  if (googleOn()) {
     const keep = keepLinks(d => d?.items, 'link', 'title', 'snippet');
     const r = await getJson(`https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(cfg.GOOGLE_CSE_KEY)}&cx=${encodeURIComponent(cfg.GOOGLE_CSE_CX)}&num=${Math.min(10, n)}&q=${encodeURIComponent(q)}`, { ttl: 30 * 86400, timeout: 20000, retries: 1, private: keep });
+    // 429 / "dailyLimitExceeded": the day's 100 searches are used; 400 "API key not valid" / 403: the key is refused
+    if (r.status === 429 || (r.status === 403 && /limit|quota/i.test(r.text || '')) || ((r.status === 400 || r.status === 403) && /key|forbidden|disabled|permission/i.test(r.text || ''))) {
+      googleDeadUntil = r.status === 429 || /limit|quota/i.test(r.text || '') ? nextGoogleDay() : Date.now() + 86400000;
+      console.warn(`Google Programmable Search: HTTP ${r.status} (${r.status === 429 ? 'daily allowance used' : 'key refused'}); left off until ${new Date(googleDeadUntil).toISOString()}`);
+      return provider() ? phraseSearch(phrase, n, extra, { quoted }) : { ok: false, error: 'skipped' };
+    }
     return r.ok ? { ok: true, results: linksOf(r, keep) } : { ok: false, error: r.error || `HTTP ${r.status}` };
   }
   return { ok: false, error: 'no web search provider configured' };
 }
 
-module.exports = { phraseSearch, enabled, provider };
+module.exports = { phraseSearch, enabled, provider, googleUsedUp };

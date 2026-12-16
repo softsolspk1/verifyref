@@ -123,59 +123,86 @@ export async function renderLanguageEditor(view, id) {
   const dismissed = new Set(S.dismissed || []);
   let personal = new Set((cfgCache.dictionary || []).map(w => w.toLowerCase()));
 
+  // the screen follows the editor writers already know from Grammarly: the page in the middle, the suggestion cards to its
+  // right and the assistant column (overall score, goals, the areas to filter by, the extra tools) at the far right
   view.innerHTML = `
-    <div class="le-top no-print">
-      <a href="#/language" class="btn btn-sm btn-ghost">← Documents</a>
-      <input id="le-title" class="le-title" value="${esc(doc.title)}" aria-label="Document title">
-      <span class="muted le-save" id="le-save"></span>
-      <span class="spacer"></span>
-      <select id="le-variant" class="btn btn-sm" title="English variety"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option></select>
-      <button class="btn btn-sm" id="le-goals" title="Writing goals">Goals: <span id="le-goal-label"></span></button>
-      <button class="btn btn-sm" id="le-ask">✦ Ask AI</button>
-      <div class="le-menu"><button class="btn btn-sm" id="le-dl">Download ▾</button>
-        <div class="le-menu-list" hidden>
-          <button data-f="docx">Word document (.docx)</button><button data-f="tracked">Word with tracked changes</button>
-          <button data-f="report">Language report (.docx)</button><button data-f="txt">Plain text (.txt)</button><button data-f="copy">Copy all text</button>
-          <button data-f="original">Keep this version as the original</button>
-        </div></div>
-    </div>
-    <div class="le-selbar no-print" id="le-selbar" hidden><span class="muted">Selected text:</span>
-      ${REWRITES.slice(0, 6).map(([k, l]) => `<button class="btn btn-sm" data-rw="${k}">${l}</button>`).join('')}
-      <select class="btn btn-sm" id="le-rw-more"><option value="">More…</option>${REWRITES.slice(6).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}<option value="custom">Custom instruction…</option></select>
-    </div>
-    <div class="le-layout">
-      <div class="le-main">
-        <div class="le-paper card">
-          <div class="le-wrap" id="le-wrap">
-            <div class="le-hl" id="le-hl" aria-hidden="true"></div>
-            <textarea id="le-ta" class="le-ta" spellcheck="false" placeholder="Type or paste your text here…"></textarea>
-            <div class="le-pop" id="le-pop" hidden></div>
+    <div class="gx">
+      <header class="gx-top no-print">
+        <a href="#/language" class="gx-icon" title="All documents" aria-label="All documents"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></a>
+        <span class="gx-crumb">PJPS Scribe</span>
+        <span class="muted le-save" id="le-save"></span>
+        <span class="spacer"></span>
+        <label class="gx-switch" title="Text changed since the original is shown in red, in the editor and in the Word downloads"><input type="checkbox" id="le-red"> <span>Changes in red</span></label>
+        <select id="le-variant" class="gx-btn" title="English variety"><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option></select>
+        <button class="gx-btn" id="le-ask">✦ Ask AI</button>
+        <div class="le-menu"><button class="gx-btn" id="le-dl">Download ▾</button>
+          <div class="le-menu-list" hidden>
+            <button data-f="docx">Word document (.docx)</button><button data-f="tracked">Word with tracked changes</button>
+            <button data-f="report">Language report (.docx)</button><button data-f="txt">Plain text (.txt)</button><button data-f="copy">Copy all text</button>
+            <button data-f="original">Keep this version as the original</button>
+          </div></div>
+      </header>
+      <div class="gx-body">
+        <main class="gx-docpane" id="le-docpane">
+          <div class="le-selbar no-print" id="le-selbar" hidden>
+            ${REWRITES.slice(0, 6).map(([k, l]) => `<button class="gx-chip" data-rw="${k}">${l}</button>`).join('')}
+            <select class="gx-chip" id="le-rw-more"><option value="">More…</option>${REWRITES.slice(6).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}<option value="custom">Custom instruction…</option></select>
           </div>
-        </div>
-        <div class="le-foot muted no-print" id="le-foot"></div>
-      </div>
-      <aside class="le-side no-print">
-        <div class="le-scorebox card">
-          <button class="le-score" id="le-score" title="Performance and statistics"><span id="le-score-n">–</span><small>Overall score</small></button>
-          <div class="le-score-side"><div id="le-count" class="le-count">Checking…</div><div class="muted" id="le-words"></div>
-          <button class="btn btn-sm" id="le-ai-run" title="Sentence-level rewrites from the AI editor">✦ AI sentence suggestions</button></div>
-        </div>
-        <div class="tabs le-tabs" id="le-tabs">
-          <button class="tab active" data-t="suggestions">Suggestions</button><button class="tab" data-t="research">Research tools</button><button class="tab" data-t="insights">Insights</button>
-        </div>
-        <div id="le-pane-suggestions">
+          <div class="gx-page" id="le-page">
+            <input id="le-title" class="gx-title" value="${esc(doc.title)}" placeholder="Untitled document" aria-label="Document title">
+            <div class="le-wrap" id="le-wrap">
+              <div id="le-ed" class="le-ed" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Document text" data-placeholder="Type or paste (Ctrl+V) your text here…"></div>
+              <div class="le-pop" id="le-pop" hidden></div>
+            </div>
+          </div>
+          <div class="gx-wc no-print"><button class="gx-wcbtn" id="le-words" title="Statistics">0 words</button></div>
+        </main>
+        <section class="gx-panel no-print">
+          <div id="le-pane-suggestions">
+            <div class="gx-panel-h"><h2>Review suggestions</h2><span class="gx-pill" id="le-count">…</span></div>
+            <div id="le-bulk"></div>
+            <div id="le-cards" class="le-cards"></div>
+          </div>
+          <div id="le-pane-research" hidden></div>
+          <div id="le-pane-insights" hidden></div>
+        </section>
+        <aside class="gx-rail no-print">
+          <button class="gx-score" id="le-score" title="See performance"><span class="gx-ring" id="le-score-n">–</span><span><b>Overall score</b><small>See performance</small></span></button>
+          <button class="gx-goals" id="le-goals" title="Writing goals"><b>Goals</b><small id="le-goal-label"></small></button>
+          <div class="gx-rail-h">All suggestions</div>
           <div class="le-areas" id="le-areas"></div>
-          <div id="le-bulk"></div>
-          <div id="le-cards" class="le-cards"></div>
-        </div>
-        <div id="le-pane-research" hidden></div>
-        <div id="le-pane-insights" hidden></div>
-      </aside>
+          <div class="gx-rail-h">Tools</div>
+          <div id="le-tabs" class="gx-tools">
+            <button class="tab active" data-t="suggestions">Review suggestions</button>
+            <button class="tab" data-t="research">Research tools</button>
+            <button class="tab" data-t="insights">Insights and statistics</button>
+          </div>
+          <button class="gx-tool-ai" id="le-ai-run" title="Sentence-level rewrites from the AI editor">✦ AI sentence suggestions</button>
+          <div class="gx-foot muted" id="le-foot"></div>
+        </aside>
+      </div>
     </div>`;
 
-  const ta = $('#le-ta', view), hl = $('#le-hl', view), pop = $('#le-pop', view);
-  ta.value = doc.body || '';
+  document.body.classList.add('le-full');
+  const ed = $('#le-ed', view), pop = $('#le-pop', view), pane = $('#le-docpane', view);
+  // contenteditable="plaintext-only" where the browser has it: no bold or pasted HTML ever enters the text
+  ed.contentEditable = 'plaintext-only';
+  if (ed.contentEditable !== 'plaintext-only') ed.contentEditable = 'true';
+  let cur = doc.body || '';
+  let lastSel = [0, 0];
+  // the text model is a plain string; the page shows it with the suggestions, the red changes and the Word columns.
+  // `ta` offers the few textarea calls the editor code uses (value, selectionStart / End, setSelectionRange, focus).
+  const ta = {
+    get value() { return cur; },
+    get selectionStart() { return selOffsets()[0]; },
+    get selectionEnd() { return selOffsets()[1]; },
+    setSelectionRange(s, e) { setSel(s, e); },
+    focus() { ed.focus({ preventScroll: true }); }
+  };
   $('#le-variant', view).value = S.variant;
+  $('#le-red', view).checked = S.showChanges !== false;
+  // a Word file set in columns gets a page wide enough for them
+  $('#le-page', view).classList.toggle('gx-wide', !!S.layout?.sections?.some(x => x.cols > 1));
   let original = doc.original || '';
   let paraCache = new Map(), aiCache = new Map();
   let docResult = null, issues = [], activeId = null, area = 'all', engines = null;
@@ -184,8 +211,151 @@ export async function renderLanguageEditor(view, id) {
   const goalLabel = () => { $('#le-goal-label', view).textContent = PRESETS[S.preset]?.label.split(' (')[0] || 'Custom'; };
   goalLabel();
 
-  // ---------------------------------------------------------------- layout helpers
-  const grow = () => { ta.style.height = 'auto'; ta.style.height = `${ta.scrollHeight}px`; hl.style.height = ta.style.height; };
+  // ---------------------------------------------------------------- the editable page: text <-> DOM positions
+  /** The text of the page: text nodes as they are, <br> as a line break, a block the browser added as a new line */
+  function walk(root, visit) {
+    let out = '';
+    const rec = n => {
+      for (let c = n.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) { if (visit) visit(c, out.length); out += c.data; } else if (c.nodeName === 'BR') { if (!c.classList.contains('le-end')) { if (visit) visit(c, out.length); out += '\n'; } } else if (c.nodeType === 1) {
+          if (/^(DIV|P|LI)$/.test(c.nodeName) && !c.classList.contains('le-sec') && out && !out.endsWith('\n')) out += '\n';
+          rec(c);
+        }
+      }
+    };
+    rec(root);
+    return out;
+  }
+  const offsetAt = (node, off) => {
+    if (!ed.contains(node)) return null;
+    const r = document.createRange();
+    r.setStart(ed, 0);
+    r.setEnd(node, off);
+    const box = document.createElement('div');
+    box.appendChild(r.cloneContents());
+    return walk(box).length;
+  };
+  function selOffsets() {
+    const sel = getSelection();
+    if (!sel.rangeCount || !ed.contains(sel.anchorNode)) return lastSel;
+    const r = sel.getRangeAt(0);
+    const a = offsetAt(r.startContainer, r.startOffset), b = offsetAt(r.endContainer, r.endOffset);
+    return a == null || b == null ? lastSel : [Math.min(a, b), Math.max(a, b)];
+  }
+  /** The DOM point of a text offset (the start of the next line rather than the end of the previous one) */
+  function pointAt(off) {
+    let hit = null, last = null;
+    walk(ed, (n, start) => {
+      const len = n.nodeType === 3 ? n.data.length : 1;
+      last = { n, start, len };
+      if (!hit && off < start + len) hit = { n, start, len };
+    });
+    const p = hit || last;
+    if (!p) return [ed, 0];
+    if (p.n.nodeType === 3) return [p.n, Math.max(0, Math.min(p.len, off - p.start))];
+    const idx = [...p.n.parentNode.childNodes].indexOf(p.n);
+    return [p.n.parentNode, off > p.start ? idx + 1 : idx];
+  }
+  function setSel(s, e = s) {
+    s = Math.max(0, Math.min(s, cur.length)); e = Math.max(s, Math.min(e, cur.length));
+    const r = document.createRange();
+    r.setStart(...pointAt(s));
+    r.setEnd(...pointAt(e));
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+    lastSel = [s, e];
+  }
+  const hasFocus = () => { const sel = getSelection(); return document.activeElement === ed || (sel.rangeCount && ed.contains(sel.anchorNode)); };
+  /** Scroll the page so a text offset is in view */
+  function scrollToOffset(off) {
+    const r = document.createRange();
+    const [n, o] = pointAt(off);
+    r.setStart(n, o);
+    r.setEnd(n, o);
+    const box = r.getClientRects()[0] || (n.nodeType === 3 ? n.parentNode : n).getBoundingClientRect();
+    const top = pane.getBoundingClientRect().top;
+    if (box) pane.scrollBy({ top: box.top - top - pane.clientHeight / 3, behavior: 'smooth' });
+  }
+
+  // ---------------------------------------------------------------- the Word file's columns and the text changed since the original
+  const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  /** Sections of the uploaded Word file ([{ cols, start }] from src/language/layout.js) as text ranges */
+  function sectionRanges(text) {
+    const secs = S.layout?.sections;
+    if (!Array.isArray(secs) || !secs.length) return [{ start: 0, end: text.length, cols: 1 }];
+    const lines = paragraphs(text).map(p => ({ start: p.start, key: norm(p.text.slice(0, 120)) }));
+    const out = [];
+    let li = 0;
+    secs.forEach((s, k) => {
+      let at = -1;
+      if (k === 0) at = 0;
+      else {
+        const key = norm(s.start).slice(0, 25);
+        if (key.length < 3) return;
+        for (let j = li; j < lines.length; j++) if (lines[j].key && lines[j].key.startsWith(key)) { at = lines[j].start; li = j + 1; break; }
+      }
+      if (at < 0) return;
+      if (out.length && at <= out[out.length - 1].start) { out[out.length - 1].cols = s.cols; return; }
+      out.push({ start: at, cols: s.cols });
+    });
+    out.forEach((s, k) => { s.end = k + 1 < out.length ? out[k + 1].start : text.length; });
+    return out.length ? out : [{ start: 0, end: text.length, cols: 1 }];
+  }
+  // longest-common-subsequence diff, as the tracked-changes download does it (src/language/export.js)
+  const tokens = s => s.match(/\s+|[^\s]+/g) || [];
+  function diff(a, b) {
+    const n = a.length, m = b.length;
+    let s = 0;
+    while (s < n && s < m && a[s] === b[s]) s++;
+    let e = 0;
+    while (e < n - s && e < m - s && a[n - 1 - e] === b[m - 1 - e]) e++;
+    const A = a.slice(s, n - e), B = b.slice(s, m - e);
+    const out = a.slice(0, s).map(v => ({ t: '=', v }));
+    if (A.length * B.length > 4e6) out.push(...A.map(v => ({ t: '-', v })), ...B.map(v => ({ t: '+', v })));
+    else {
+      const L = Array.from({ length: A.length + 1 }, () => new Uint32Array(B.length + 1));
+      for (let i = A.length - 1; i >= 0; i--) for (let j = B.length - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+      let i = 0, j = 0;
+      while (i < A.length && j < B.length) {
+        if (A[i] === B[j]) { out.push({ t: '=', v: A[i] }); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) out.push({ t: '-', v: A[i++] }); else out.push({ t: '+', v: B[j++] });
+      }
+      while (i < A.length) out.push({ t: '-', v: A[i++] });
+      while (j < B.length) out.push({ t: '+', v: B[j++] });
+    }
+    out.push(...a.slice(n - e).map(v => ({ t: '=', v })));
+    return out;
+  }
+  let chgMemo = { text: null, orig: null, ranges: [] };
+  /** [start, end) ranges of the text written or changed since the original (shown in red) */
+  function changes(text) {
+    if (!original || original === text || S.showChanges === false) return [];
+    if (chgMemo.text === text && chgMemo.orig === original) return chgMemo.ranges;
+    const ops = diff(original.split('\n'), text.split('\n'));
+    const out = [];
+    const add = (a, b) => { if (b <= a) return; const last = out[out.length - 1]; if (last && /^\s*$/.test(text.slice(last[1], a))) last[1] = b; else out.push([a, b]); };
+    let pos = 0;
+    for (let k = 0; k < ops.length;) {
+      if (ops[k].t === '=') { pos += ops[k].v.length + 1; k++; continue; }
+      const dels = [], adds = [];
+      while (k < ops.length && ops[k].t === '-') dels.push(ops[k++].v);
+      while (k < ops.length && ops[k].t === '+') adds.push(ops[k++].v);
+      adds.forEach((p, j) => {
+        if (j < dels.length) {
+          let at = pos;
+          for (const w of diff(tokens(dels[j]), tokens(p))) {
+            if (w.t === '-') continue;
+            if (w.t === '+' && w.v.trim()) add(at, at + w.v.length);
+            at += w.v.length;
+          }
+        } else add(pos, pos + p.length);
+        pos += p.length + 1;
+      });
+    }
+    chgMemo = { text, orig: original, ranges: out };
+    return out;
+  }
+
   const paragraphs = text => {
     const out = [];
     let pos = 0;
@@ -265,89 +435,141 @@ export async function renderLanguageEditor(view, id) {
   }
 
   // ---------------------------------------------------------------- highlighting
+  let composing = false;
   function paint() {
-    const text = ta.value;
+    if (composing) return;
+    const text = cur;
+    const caret = hasFocus() ? selOffsets() : null;
     const marks = [];
     let end = -1;
     const active = issues.find(i => i.id === activeId);
     for (const i of issues) {
       if (i.whole && i !== active) continue;
-      if (i.offset < end) continue;
+      if (i.offset < end || i.offset > text.length) continue;
       marks.push(i);
       end = i.offset + Math.max(i.length, 1);
     }
-    let html = '', pos = 0;
-    for (const m of marks) {
-      html += esc(text.slice(pos, m.offset));
-      const seg = text.slice(m.offset, m.offset + m.length) || ' ';
-      html += `<mark class="le-m le-${m.category}${m.id === activeId ? ' on' : ''}${m.whole ? ' whole' : ''}${m.ai ? ' ai' : ''}" data-id="${m.id}">${esc(seg)}</mark>`;
-      pos = m.offset + m.length;
+    const chg = changes(text);
+    let ci = 0;
+    // text from a to b, the changed parts in red
+    const runs = (a, b) => {
+      let html = '', pos = a;
+      while (ci < chg.length && chg[ci][1] <= a) ci++;
+      for (let k = ci; k < chg.length && chg[k][0] < b; k++) {
+        const s = Math.max(pos, chg[k][0]), e = Math.min(b, chg[k][1]);
+        if (s > pos) html += esc(text.slice(pos, s));
+        if (e > s) html += `<span class="le-chg">${esc(text.slice(s, e))}</span>`;
+        pos = Math.max(pos, e);
+      }
+      return html + esc(text.slice(pos, b));
+    };
+    let html = '', mi = 0;
+    for (const sec of pages(text)) {
+      html += `<div class="le-sec${sec.cols > 1 ? ' le-cols' : ''}${sec.cont ? ' le-cont' : ''}"${sec.cols > 1 ? ` style="--cols:${sec.cols}"` : ''}>`;
+      let pos = sec.start;
+      while (mi < marks.length && marks[mi].offset < sec.end) {
+        const m = marks[mi++];
+        if (m.offset < pos) continue;
+        const mEnd = Math.min(m.offset + m.length, sec.end);
+        html += runs(pos, m.offset);
+        html += `<mark class="le-m le-${m.category}${m.id === activeId ? ' on' : ''}${m.whole ? ' whole' : ''}${m.ai ? ' ai' : ''}${mEnd === m.offset ? ' zero' : ''}" data-id="${m.id}">${runs(m.offset, mEnd)}</mark>`;
+        pos = mEnd;
+      }
+      html += `${runs(pos, sec.end)}</div>`;
     }
-    html += `${esc(text.slice(pos))}\u200b\n`;
-    hl.innerHTML = html;
+    // the last empty line after a final line break needs something to stand on
+    ed.innerHTML = `${html}<br class="le-end">`;
+    ed.classList.toggle('empty', !text);
+    if (caret) setSel(caret[0], caret[1]);
   }
+  // a section in columns is laid out a page at a time, as in Word: the left column, then the right, then the next page
+  const PAGE = 5200;
+  function pages(text) {
+    const out = [];
+    for (const sec of sectionRanges(text)) {
+      if (sec.cols < 2) { out.push(sec); continue; }
+      let a = sec.start;
+      while (sec.end - a > PAGE * 1.3) {
+        const nl = text.indexOf('\n', a + PAGE);
+        if (nl < 0 || nl + 1 >= sec.end) break;
+        out.push({ start: a, end: nl + 1, cols: sec.cols, cont: a !== sec.start });
+        a = nl + 1;
+      }
+      out.push({ start: a, end: sec.end, cols: sec.cols, cont: a !== sec.start });
+    }
+    return out;
+  }
+  let paintTimer = null;
+  const paintSoon = () => { clearTimeout(paintTimer); paintTimer = setTimeout(paint, 350); };
 
   // ---------------------------------------------------------------- suggestion cards
-  const preview = i => {
-    const rep = (i.replacements || [])[0];
-    if (rep === undefined) return `<span class="le-q">${esc(clip(i.text, 70))}</span>`;
-    return rep === '' ? `<span class="le-del-t">${esc(clip(i.text, 50))}</span>` : `<span class="le-del-t">${esc(clip(i.text, 40))}</span> → <b class="le-ins-t">${esc(clip(rep, 50))}</b>`;
-  };
   const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 
-  function cardBody(i) {
+  // an open card as Grammarly lays it out: the area and kind of suggestion, the change itself (old text struck through,
+  // the new text in bold), one sentence of explanation, a green Accept, Dismiss and the "⋯" menu for the rarer actions
+  function cardBody(i, { head = true } = {}) {
     const reps = (i.replacements || []).slice(0, 4);
-    return `<div class="le-msg">${esc(i.message)}${i.ai ? ' <span class="badge b-info">AI</span>' : ''}${i.engine === 'languagetool' ? ' <span class="badge b-neutral">Grammar server</span>' : ''}</div>
-      ${reps.length ? `<div class="le-reps">${reps.map((r, k) => `<button class="btn btn-sm ${k ? '' : 'btn-primary'}" data-act="accept" data-k="${k}">${r === '' ? `Remove “${esc(clip(i.text.trim(), 30))}”` : esc(clip(r, 80))}</button>`).join('')}</div>` : ''}
+    const change = reps.length
+      ? `<div class="gx-change">${reps[0] === '' ? `<span class="le-del-t">${esc(clip(i.text, 80))}</span>` : `${i.text.trim() ? `<span class="le-del-t">${esc(clip(i.text, 50))}</span> ` : ''}<b class="le-ins-t">${esc(clip(reps[0], 80))}</b>`}</div>`
+      : '';
+    const aiBtn = i.whole || i.ai === 'shorten' || (!reps.length && i.category !== 'correctness');
+    return `${head ? `<div class="gx-card-k">${esc(AREA_LABEL[i.category] || '')} · ${esc(i.title)}</div>` : ''}${change}
+      <div class="le-msg">${esc(i.message)}${i.ai ? ' <span class="badge b-info">AI</span>' : ''}${i.engine === 'languagetool' ? ' <span class="badge b-neutral">Grammar server</span>' : ''}</div>
+      ${reps.length > 1 ? `<div class="le-reps">${reps.slice(1).map((r, k) => `<button class="gx-alt" data-act="accept" data-k="${k + 1}">${r === '' ? `Remove “${esc(clip(i.text.trim(), 30))}”` : esc(clip(r, 80))}</button>`).join('')}</div>` : ''}
       <div class="le-acts">
-        ${i.whole || i.ai === 'shorten' || (!reps.length && i.category !== 'correctness') ? '<button class="btn btn-sm" data-act="ai">✦ Rewrite with AI</button>' : ''}
-        ${i.findSources ? '<button class="btn btn-sm" data-act="sources">Find sources</button>' : ''}
-        ${i.spelling ? '<button class="btn btn-sm btn-ghost" data-act="dict">Add to dictionary</button>' : ''}
-        <button class="btn btn-sm btn-ghost" data-act="dismiss">Dismiss</button>
-        <button class="btn btn-sm btn-ghost" data-act="off" title="Stop showing this kind of suggestion">Turn off</button>
+        ${reps.length ? `<button class="gx-accept" data-act="accept" data-k="0">${reps[0] === '' ? 'Remove' : 'Accept'}</button>` : aiBtn ? '<button class="gx-accept" data-act="ai">✦ Rewrite with AI</button>' : ''}
+        <button class="gx-dismiss" data-act="dismiss">Dismiss</button>
+        <span class="gx-more-w"><button class="gx-dots" data-act="more" title="More actions" aria-label="More actions">⋯</button>
+          <span class="gx-more" hidden>
+            ${reps.length && aiBtn ? '<button data-act="ai">✦ Rewrite with AI</button>' : ''}
+            ${i.findSources ? '<button data-act="sources">Find sources</button>' : ''}
+            ${i.spelling ? '<button data-act="dict">Add to dictionary</button>' : ''}
+            <button data-act="off">Turn off this kind of suggestion</button>
+          </span></span>
       </div>`;
   }
 
   function renderCards() {
     const counts = Object.fromEntries(AREAS.map(a => [a[0], 0]));
     for (const i of issues) counts[i.category] = (counts[i.category] || 0) + 1;
-    $('#le-areas', view).innerHTML = `<button class="le-area ${area === 'all' ? 'on' : ''}" data-a="all"><b>${issues.length}</b><span>All</span></button>` +
-      AREAS.map(([k, l, d]) => `<button class="le-area le-a-${k} ${area === k ? 'on' : ''}" data-a="${k}" title="${esc(d)}"><b>${counts[k]}</b><span>${l}</span><i class="le-bar"><i style="width:${Math.min(100, counts[k] * 8)}%"></i></i></button>`).join('');
+    const max = Math.max(1, ...Object.values(counts));
+    $('#le-areas', view).innerHTML = `<button class="le-area ${area === 'all' ? 'on' : ''}" data-a="all"><span>All suggestions</span><b>${issues.length}</b></button>` +
+      AREAS.map(([k, l, d]) => `<button class="le-area le-a-${k} ${area === k ? 'on' : ''}" data-a="${k}" title="${esc(d)}"><span>${l}</span><b>${counts[k]}</b><i class="le-bar"><i style="width:${counts[k] ? Math.max(6, counts[k] / max * 100) : 0}%"></i></i></button>`).join('');
     const list = issues.filter(i => area === 'all' || i.category === area);
     const simple = list.filter(i => i.category !== 'engagement' && i.replacements?.length === 1 && !i.ai && !i.whole);
-    $('#le-bulk', view).innerHTML = simple.length >= 2 ? `<button class="btn btn-sm" id="le-accept-all">Accept all ${simple.length} quick fixes${area === 'all' ? '' : ` in ${AREA_LABEL[area]}`}</button>` : '';
+    $('#le-bulk', view).innerHTML = simple.length >= 2 ? `<button class="gx-acceptall" id="le-accept-all">Accept all ${simple.length} quick fixes${area === 'all' ? '' : ` in ${AREA_LABEL[area]}`}</button>` : '';
     const box = $('#le-cards', view);
     box.innerHTML = list.length ? list.slice(0, 400).map(i => `
       <div class="le-card le-c-${i.category} ${i.id === activeId ? 'open' : ''}" data-id="${i.id}">
-        <div class="le-card-h"><span class="le-dot"></span><span class="le-card-t">${esc(i.title)}</span><span class="le-card-p">${preview(i)}</span></div>
-        ${i.id === activeId ? `<div class="le-card-b">${cardBody(i)}</div>` : ''}
+        ${i.id === activeId ? `<div class="le-card-b">${cardBody(i)}</div>` : `<div class="le-card-h"><span class="le-dot"></span><span class="le-card-p">${esc(clip(i.text.trim() || (i.replacements?.[0] ?? ''), 40))}</span><span class="le-card-t">· ${esc(i.title)}</span></div>`}
       </div>`).join('') + (list.length > 400 ? `<div class="muted">${list.length - 400} more…</div>` : '')
-      : `<div class="le-clean">${ta.value.trim() ? (checking ? 'Checking…' : '✓ No suggestions here. Nice work!') : 'Start writing or paste your text.'}</div>`;
+      : `<div class="le-clean">${ta.value.trim() ? (checking ? 'Checking…' : '<div class="gx-clean-i">✓</div>No suggestions here. Nice work!') : 'Start writing or paste your text.'}</div>`;
   }
 
   function render() {
     paint();
     renderCards();
     const n = issues.length;
-    $('#le-count', view).textContent = checking && !docResult ? 'Checking…' : `${n} suggestion${n === 1 ? '' : 's'}`;
+    $('#le-count', view).textContent = checking && !docResult ? '…' : n;
     const sc = docResult?.score?.overall;
-    const el = $('#le-score', view);
-    $('#le-score-n', view).textContent = sc ?? '–';
-    el.className = `le-score ${scoreTone(sc)}`;
+    const ring = $('#le-score-n', view);
+    ring.textContent = sc ?? '–';
+    ring.className = `gx-ring ${scoreTone(sc)}`;
+    ring.style.setProperty('--p', sc ?? 0);
     const st = docResult?.stats;
-    $('#le-words', view).textContent = st ? `${st.words.toLocaleString()} words · ${Math.max(1, Math.round(st.readingTime / 60))} min read` : '';
+    $('#le-words', view).textContent = `${(st?.words ?? (cur.match(/\S+/g) || []).length).toLocaleString()} words${st ? ` · ${Math.max(1, Math.round(st.readingTime / 60))} min read` : ''}`;
     showPop();
     if (!$('#le-pane-insights', view).hidden) renderInsights();
   }
 
-  // ---------------------------------------------------------------- popover on the text
+  // ---------------------------------------------------------------- the card on the text (clicking an underlined word)
   function showPop() {
     const i = issues.find(x => x.id === activeId);
-    const m = i && hl.querySelector(`mark[data-id="${i.id}"]`);
+    const m = i && ed.querySelector(`mark[data-id="${i.id}"]`);
     if (!i || !m) { pop.hidden = true; return; }
     pop.hidden = false;
     pop.className = `le-pop le-c-${i.category}`;
-    pop.innerHTML = `<div class="le-pop-h"><span class="le-dot"></span><b>${esc(i.title)}</b><span class="muted">${AREA_LABEL[i.category] || ''}</span><button class="le-x" data-act="close" title="Close">×</button></div>${cardBody(i)}`;
+    pop.innerHTML = `<div class="le-pop-h"><span class="le-dot"></span><span class="gx-card-k">${esc(AREA_LABEL[i.category] || '')} · ${esc(i.title)}</span><button class="le-x" data-act="close" title="Close">×</button></div>${cardBody(i, { head: false })}`;
     pop.dataset.id = i.id;
     const wrap = $('#le-wrap', view).getBoundingClientRect(), r = m.getClientRects()[m.getClientRects().length - 1] || m.getBoundingClientRect();
     pop.style.top = `${r.bottom - wrap.top + 6}px`;
@@ -359,21 +581,46 @@ export async function renderLanguageEditor(view, id) {
     render();
     const card = $(`.le-card[data-id="${id}"]`, view);
     if (card && scroll) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    const m = hl.querySelector(`mark[data-id="${id}"]`);
+    const m = ed.querySelector(`mark[data-id="${id}"]`);
     if (m && scroll) {
-      const r = m.getBoundingClientRect();
-      if (r.top < 80 || r.bottom > innerHeight - 40) window.scrollBy({ top: r.top - innerHeight / 3, behavior: 'smooth' });
+      const r = m.getBoundingClientRect(), pr = pane.getBoundingClientRect();
+      if (r.top < pr.top + 60 || r.bottom > pr.bottom - 40) pane.scrollBy({ top: r.top - pr.top - pane.clientHeight / 3, behavior: 'smooth' });
     }
   }
 
   // ---------------------------------------------------------------- editing the text
-  function replaceRange(start, end, text) {
-    ta.focus();
-    ta.setSelectionRange(start, end);
-    // execCommand keeps the browser's undo (Ctrl+Z) working
-    const ok = text === '' ? document.execCommand('delete') : document.execCommand('insertText', false, text);
-    if (!ok) ta.setRangeText(text, start, end, 'end');
+  // the page is redrawn from the text model, so the editor keeps its own undo history (Ctrl+Z, Ctrl+Y)
+  const undoStack = [], redoStack = [];
+  let lastPush = 0;
+  function pushUndo() {
+    if (undoStack.length && undoStack[undoStack.length - 1].text === cur) return;
+    undoStack.push({ text: cur, sel: selOffsets() });
+    if (undoStack.length > 300) undoStack.shift();
+    redoStack.length = 0;
+    lastPush = Date.now();
+  }
+  function restore(from, to) {
+    const s = from.pop();
+    if (!s) return;
+    to.push({ text: cur, sel: selOffsets() });
+    cur = s.text;
+    activeId = null;
     onInput();
+    paint();
+    ta.focus();
+    setSel(...s.sel);
+  }
+  /** Put new text in the model and on the page, with the caret at `caret` */
+  function setText(next, caret) {
+    pushUndo();
+    cur = next;
+    onInput();
+    paint();
+    ta.focus();
+    setSel(caret, caret);
+  }
+  function replaceRange(start, end, text) {
+    setText(cur.slice(0, start) + text + cur.slice(end), start + text.length);
   }
 
   function accept(i, k = 0) {
@@ -399,10 +646,8 @@ export async function renderLanguageEditor(view, id) {
       out = out.slice(0, i.offset) + i.replacements[0] + out.slice(end);
       n++;
     }
-    ta.focus();
-    ta.select();
-    if (!document.execCommand('insertText', false, out)) ta.value = out;
-    onInput();
+    activeId = null;
+    setText(out, selOffsets()[1]);
     toast(`${n} suggestion${n === 1 ? '' : 's'} accepted. Ctrl+Z undoes them.`);
   }
 
@@ -417,11 +662,10 @@ export async function renderLanguageEditor(view, id) {
     if (docResult) docResult.issues = docResult.issues.filter(i => i.offset + i.length <= a || i.offset >= endOld).map(i => (i.offset >= endOld ? { ...i, offset: i.offset + delta } : i));
   }
 
+  /** After every change of the text: positions shifted, the check and the save scheduled (the caller repaints) */
   function onInput() {
-    const t = ta.value;
+    const t = cur;
     if (t !== lastText) { shift(lastText, t); lastText = t; }
-    grow();
-    paint();
     pop.hidden = true;
     clearTimeout(timer);
     timer = setTimeout(check, 650);
@@ -554,21 +798,12 @@ export async function renderLanguageEditor(view, id) {
       </div>`;
     pane.onclick = async e => {
       const g = e.target.closest('[data-goto]'), is = e.target.closest('[data-issue]'), src = e.target.closest('[data-src]');
-      if (g) { e.preventDefault(); ta.focus(); ta.setSelectionRange(+g.dataset.goto, +g.dataset.goto); const m = hl.textContent; void m; scrollToOffset(+g.dataset.goto); }
+      if (g) { e.preventDefault(); ta.focus(); ta.setSelectionRange(+g.dataset.goto, +g.dataset.goto); scrollToOffset(+g.dataset.goto); }
       if (is) { e.preventDefault(); $('#le-tabs [data-t="suggestions"]', view).click(); activate(+is.dataset.issue); }
       if (src) findSources(issues.find(i => i.id === +src.dataset.src));
     };
     $('#le-review', pane).onclick = () => runReview();
     $('#le-aidet', pane).onclick = () => runAiDetect();
-  }
-
-  function scrollToOffset(off) {
-    // a temporary marker at the offset in the highlight layer gives its position on the page
-    const text = ta.value;
-    hl.innerHTML = `${esc(text.slice(0, off))}<span id="le-anchor"></span>${esc(text.slice(off))}\u200b\n`;
-    const a = $('#le-anchor', hl);
-    if (a) window.scrollBy({ top: a.getBoundingClientRect().top - 120, behavior: 'smooth' });
-    paint();
   }
 
   async function runReview() {
@@ -786,22 +1021,98 @@ export async function renderLanguageEditor(view, id) {
   }
 
   // ---------------------------------------------------------------- events
-  ta.addEventListener('input', onInput);
+  // typing goes straight onto the page (fast, and the input methods of every language work); line breaks, pastes and
+  // deletions across the page's elements are made in the text model and the page redrawn
+  const editSel = (text, [s, e] = selOffsets()) => replaceRange(s, e, text);
+  ed.addEventListener('beforeinput', e => {
+    const t = e.inputType;
+    if (t === 'historyUndo') { e.preventDefault(); return restore(undoStack, redoStack); }
+    if (t === 'historyRedo') { e.preventDefault(); return restore(redoStack, undoStack); }
+    if (composing || e.isComposing) return;
+    const [s, en] = selOffsets();
+    if (t === 'insertParagraph' || t === 'insertLineBreak') { e.preventDefault(); return editSel('\n', [s, en]); }
+    if (t === 'insertFromPaste' || t === 'insertFromDrop' || t === 'insertReplacementText') {
+      const data = e.dataTransfer?.getData('text/plain') ?? e.data;
+      if (data == null) return;
+      e.preventDefault();
+      return editSel(data.replace(/\r\n?/g, '\n'), [s, en]);
+    }
+    if (/^format/.test(t)) { e.preventDefault(); return; }
+    if (s !== en) {
+      // a selection replaced or deleted
+      e.preventDefault();
+      return editSel(t === 'insertText' ? e.data || '' : '', [s, en]);
+    }
+    if (t === 'insertText') { if (Date.now() - lastPush > 1000 || /\s/.test(e.data || '')) pushUndo(); return; }
+    if (/^delete/.test(t)) {
+      // one character inside a text node: the browser does it; a word, a line or across elements: done here
+      const sel = getSelection(), n = sel.anchorNode, o = sel.anchorOffset;
+      const back = /Backward/.test(t);
+      if ((t === 'deleteContentBackward' || t === 'deleteContentForward') && n?.nodeType === 3 && (back ? o > 0 : o < n.data.length)) {
+        if (Date.now() - lastPush > 1000) pushUndo();
+        return;
+      }
+      e.preventDefault();
+      let a = s, b = s;
+      if (/Word/.test(t)) {
+        if (back) { a = s; while (a > 0 && /\s/.test(cur[a - 1]) && cur[a - 1] !== '\n') a--; while (a > 0 && /\S/.test(cur[a - 1])) a--; if (a === s && a > 0) a--; } else { b = s; while (b < cur.length && /\s/.test(cur[b]) && cur[b] !== '\n') b++; while (b < cur.length && /\S/.test(cur[b])) b++; if (b === s && b < cur.length) b++; }
+      } else if (/Line/.test(t)) {
+        if (back) a = cur.lastIndexOf('\n', s - 1) + 1; else { const nl = cur.indexOf('\n', s); b = nl < 0 ? cur.length : nl; }
+        if (a === b) { if (back && a > 0) a--; else if (!back && b < cur.length) b++; }
+      } else if (back) a = Math.max(0, s - 1); else b = Math.min(cur.length, s + 1);
+      if (a !== b) replaceRange(a, b, '');
+    }
+  });
+  ed.addEventListener('input', () => {
+    if (composing) return;
+    const t = walk(ed);
+    if (t === cur) return;
+    cur = t;
+    onInput();
+    // the browser may add its own <div> or <br>: redraw at once; otherwise once the typing pauses (red text, underlines)
+    if (ed.querySelector('div:not(.le-sec), p, br:not(.le-end)')) paint(); else paintSoon();
+  });
+  ed.addEventListener('compositionstart', () => { composing = true; pushUndo(); });
+  ed.addEventListener('compositionend', () => { composing = false; ed.dispatchEvent(new Event('input')); });
+  ed.addEventListener('paste', e => {
+    // a browser without the paste data in beforeinput
+    if (e.defaultPrevented) return;
+    const data = e.clipboardData?.getData('text/plain');
+    if (data == null) return;
+    e.preventDefault();
+    editSel(data.replace(/\r\n?/g, '\n'));
+  });
+  ed.addEventListener('drop', e => e.preventDefault());
   const caretCheck = () => {
-    const s = ta.selectionStart, e = ta.selectionEnd;
+    if (!hasFocus()) return;
+    const [s, e] = selOffsets();
+    lastSel = [s, e];
     $('#le-selbar', view).hidden = e - s < 2;
     if (s !== e) return;
     const hit = issues.find(i => !i.whole && s >= i.offset && s <= i.offset + i.length);
     if (hit && hit.id !== activeId) activate(hit.id, { scroll: false });
     else if (!hit && activeId) { activeId = null; render(); }
   };
-  ta.addEventListener('click', caretCheck);
-  ta.addEventListener('keyup', e => { if (!['Shift', 'Control', 'Meta', 'Alt'].includes(e.key)) caretCheck(); });
-  ta.addEventListener('select', caretCheck);
-  ta.addEventListener('keydown', e => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); save(); }
+  ed.addEventListener('click', caretCheck);
+  ed.addEventListener('keyup', e => { if (!['Shift', 'Control', 'Meta', 'Alt'].includes(e.key)) caretCheck(); });
+  const onSelChange = () => {
+    if (!view.isConnected) return document.removeEventListener('selectionchange', onSelChange);
+    if (!hasFocus()) return;
+    const [s, e] = selOffsets();
+    lastSel = [s, e];
+    $('#le-selbar', view).hidden = e - s < 2;
+  };
+  document.addEventListener('selectionchange', onSelChange);
+  ed.addEventListener('keydown', e => {
+    const k = e.key.toLowerCase();
+    if ((e.ctrlKey || e.metaKey) && k === 's') { e.preventDefault(); save(); }
+    if ((e.ctrlKey || e.metaKey) && k === 'z') { e.preventDefault(); restore(e.shiftKey ? redoStack : undoStack, e.shiftKey ? undoStack : redoStack); }
+    if ((e.ctrlKey || e.metaKey) && k === 'y') { e.preventDefault(); restore(redoStack, undoStack); }
+    if ((e.ctrlKey || e.metaKey) && ['b', 'i', 'u'].includes(k)) e.preventDefault();
+    if (e.key === 'Tab') { e.preventDefault(); editSel('\t'); }
     if (e.key === 'Escape') { activeId = null; render(); }
   });
+  $('#le-red', view).onchange = e => { S.showChanges = e.target.checked; paint(); scheduleSave(); };
 
   const onCardAction = (el, e) => {
     const card = e.target.closest('[data-id]');
@@ -811,6 +1122,7 @@ export async function renderLanguageEditor(view, id) {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (!act) { if (el === 'cards') activate(i.id === activeId ? null : i.id); return; }
     e.stopPropagation();
+    if (act === 'more') { const m = e.target.closest('.gx-more-w').querySelector('.gx-more'); m.hidden = !m.hidden; return; }
     if (act === 'close') { activeId = null; render(); }
     if (act === 'accept') accept(i, +e.target.closest('[data-k]').dataset.k);
     if (act === 'dismiss') { dismissed.add(keyOf(i, ta.value)); activeId = null; compute(); scheduleSave(); }
@@ -844,6 +1156,7 @@ export async function renderLanguageEditor(view, id) {
     if (t.dataset.t === 'insights') renderInsights();
   });
   $('#le-score', view).onclick = () => $('#le-tabs [data-t="insights"]', view).click();
+  $('#le-words', view).onclick = () => $('#le-tabs [data-t="insights"]', view).click();
   $('#le-ai-run', view).onclick = () => runAiSuggestions();
   $('#le-goals', view).onclick = goalsModal;
   $('#le-ask', view).onclick = askModal;
@@ -868,18 +1181,18 @@ export async function renderLanguageEditor(view, id) {
     const title = $('#le-title', view).value || 'Document';
     try {
       if (f === 'copy') return copyText(ta.value);
-      if (f === 'original') { await save({ resetOriginal: true }); original = ta.value; return toast('This version is now the original: tracked changes will start from here.'); }
+      if (f === 'original') { await save({ resetOriginal: true }); original = ta.value; paint(); return toast('This version is now the original: tracked changes and red text start from here.'); }
       if (f === 'tracked' && original === ta.value) return toast('No changes since the original text yet.', 'error');
-      await download('/api/language/export', { format: f, title, text: ta.value, original, score: docResult?.score, stats: docResult?.stats, tone: docResult?.tone, structure: docResult?.structure,
+      await download('/api/language/export', { format: f, title, text: ta.value, original, layout: S.layout, red: S.showChanges !== false, score: docResult?.score, stats: docResult?.stats, tone: docResult?.tone, structure: docResult?.structure,
         issues: f === 'report' ? issues.map(i => ({ category: i.category, title: i.title, message: i.message, text: i.text, replacements: i.replacements })) : undefined });
     } catch (err) { toast(err.message, 'error'); }
   });
-  window.addEventListener('resize', () => { grow(); showPop(); });
-  // save on leaving the page
-  const leave = () => { if ($('#le-save', view)?.textContent === 'Editing…') save(); };
+  const onResize = () => { if (view.isConnected) showPop(); else window.removeEventListener('resize', onResize); };
+  window.addEventListener('resize', onResize);
+  // save on leaving the page; the portal's menu comes back
+  const leave = () => { document.body.classList.remove('le-full'); if ($('#le-save', view)?.textContent === 'Editing…') save(); };
   window.addEventListener('hashchange', leave, { once: true });
 
-  grow();
   renderFoot();
   render();
   check();

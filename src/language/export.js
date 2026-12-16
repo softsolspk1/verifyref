@@ -1,6 +1,7 @@
 // language/export.js - Module 6 downloads: the edited text as a Word document, or as a Word document with tracked changes
 // (every edit since upload as an insertion or deletion the author can accept or reject in Word), and a language report.
 const D = require('docx');
+const { sectionRanges } = require('./layout');
 
 const tokens = s => s.match(/\s+|[^\s]+/g) || [];
 
@@ -33,41 +34,69 @@ function diff(a, b, eq = (x, y) => x === y) {
 const heading = (text, level = D.HeadingLevel.HEADING_1) => new D.Paragraph({ text, heading: level });
 const isHeading = p => p.trim().length > 0 && p.trim().length < 60 && !/[.:;,]$/.test(p.trim()) && p.trim().split(/\s+/).length <= 7 && /^[A-Z0-9]/.test(p.trim());
 
-/** Clean Word document of the text */
-async function cleanDocx(title, text) {
-  const children = text.split('\n').map(p => (isHeading(p) ? new D.Paragraph({ children: [new D.TextRun({ text: p, bold: true })] }) : new D.Paragraph({ children: [new D.TextRun(p)] })));
-  return D.Packer.toBuffer(new D.Document({ creator: 'Softsols PJPS Scribe', title, sections: [{ children }] }));
+const RED = 'C00000';
+
+/**
+ * The new text's paragraphs with the edits since the original: [{ ops: [{ t, v }], at }] where at is the paragraph's
+ * offset in the new text (a paragraph deleted outright has only '-' ops and the offset of the next paragraph).
+ * A run of deleted paragraphs followed by a run of inserted ones is the same paragraphs edited: compared word by word.
+ */
+function editedParagraphs(original, text) {
+  const pa = original.split('\n'), pb = text.split('\n');
+  const paras = diff(pa, pb);
+  const out = [];
+  let at = 0;
+  const merge = ops => ops.reduce((m, w) => { const last = m[m.length - 1]; if (last && last.t === w.t) last.v += w.v; else m.push({ ...w }); return m; }, []);
+  for (let k = 0; k < paras.length;) {
+    if (paras[k].t === '=') { out.push({ ops: [{ t: '=', v: paras[k].v }], at }); at += paras[k].v.length + 1; k++; continue; }
+    const dels = [], adds = [];
+    while (k < paras.length && paras[k].t === '-') dels.push(paras[k++].v);
+    while (k < paras.length && paras[k].t === '+') adds.push(paras[k++].v);
+    for (let j = 0; j < Math.max(dels.length, adds.length); j++) {
+      if (j >= adds.length) { out.push({ ops: [{ t: '-', v: dels[j] }], at }); continue; }
+      out.push({ ops: j < dels.length ? merge(diff(tokens(dels[j]), tokens(adds[j]))) : [{ t: '+', v: adds[j] }], at });
+      at += adds[j].length + 1;
+    }
+  }
+  return out;
 }
 
-/** Word document with the changes from original to text as tracked revisions */
-async function trackedDocx(title, original, text, author = 'PJPS Scribe') {
+/** Word sections for the paragraphs: one section per column layout of the uploaded file (src/language/layout.js) */
+function sectioned(text, items, sections) {
+  const ranges = sectionRanges(text, sections);
+  const out = ranges.map((r, k) => ({ properties: { ...(k ? { type: D.SectionType.CONTINUOUS } : {}), ...(r.cols > 1 ? { column: { count: r.cols, space: 360 } } : {}) }, children: [] }));
+  for (const it of items) {
+    let k = ranges.findIndex(r => it.at >= r.start && it.at < r.end);
+    if (k < 0) k = ranges.length - 1;
+    out[k].children.push(it.p);
+  }
+  return out.filter(s => s.children.length);
+}
+
+/** Clean Word document of the text; the text changed since the original in red (opts.red), in the page's columns */
+async function cleanDocx(title, text, { original = '', red = true, sections = null } = {}) {
+  const colour = red && original && original !== text;
+  const items = colour
+    ? editedParagraphs(original, text).filter(e => e.ops.some(o => o.t !== '-')).map(e => {
+      const plain = e.ops.filter(o => o.t !== '-').map(o => o.v).join('');
+      const bold = isHeading(plain);
+      return { at: e.at, p: new D.Paragraph({ children: e.ops.filter(o => o.t !== '-').map(o => new D.TextRun({ text: o.v, bold, ...(o.t === '+' ? { color: RED } : {}) })) }) };
+    })
+    : (() => { let at = 0; return text.split('\n').map(p => { const it = { at, p: new D.Paragraph({ children: [new D.TextRun({ text: p, bold: isHeading(p) })] }) }; at += p.length + 1; return it; }); })();
+  return D.Packer.toBuffer(new D.Document({ creator: 'Softsols PJPS Scribe', title, sections: sectioned(text, items, sections) }));
+}
+
+/** Word document with the changes from original to text as tracked revisions (insertions in red with opts.red) */
+async function trackedDocx(title, original, text, author = 'PJPS Scribe', { red = true, sections = null } = {}) {
   const date = new Date().toISOString();
   let id = 1;
   const runs = ops => ops.map(o => {
     if (o.t === '=') return new D.TextRun(o.v);
-    if (o.t === '+') return new D.InsertedTextRun({ text: o.v, id: id++, author, date });
+    if (o.t === '+') return new D.InsertedTextRun({ text: o.v, id: id++, author, date, ...(red ? { color: RED } : {}) });
     return new D.DeletedTextRun({ text: o.v, id: id++, author, date });
   });
-  const pa = original.split('\n'), pb = text.split('\n');
-  const paras = diff(pa, pb);
-  const children = [];
-  // a deleted paragraph followed by an inserted one is the same paragraph edited: word-level changes inside it
-  for (let k = 0; k < paras.length; k++) {
-    const o = paras[k];
-    if (o.t === '=') { children.push(new D.Paragraph({ children: [new D.TextRun(o.v)] })); continue; }
-    if (o.t === '-' && paras[k + 1]?.t === '+') {
-      const merged = [];
-      for (const w of diff(tokens(o.v), tokens(paras[k + 1].v))) {
-        const last = merged[merged.length - 1];
-        if (last && last.t === w.t) last.v += w.v; else merged.push({ ...w });
-      }
-      children.push(new D.Paragraph({ children: runs(merged) }));
-      k++;
-      continue;
-    }
-    children.push(new D.Paragraph({ children: runs([o]) }));
-  }
-  return D.Packer.toBuffer(new D.Document({ creator: 'Softsols PJPS Scribe', title, features: { trackRevisions: true }, sections: [{ children }] }));
+  const items = editedParagraphs(original, text).map(e => ({ at: e.at, p: new D.Paragraph({ children: runs(e.ops) }) }));
+  return D.Packer.toBuffer(new D.Document({ creator: 'Softsols PJPS Scribe', title, features: { trackRevisions: true }, sections: sectioned(text, items, sections) }));
 }
 
 /** Language report: score, statistics, open suggestions grouped by area */

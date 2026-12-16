@@ -275,6 +275,30 @@ References
   assert.strictEqual(res.status, 200);
   const xml = await (await require('jszip').loadAsync(Buffer.from(await res.arrayBuffer()))).file('word/document.xml').async('string');
   assert.ok(/<w:del [^>]*>.*?is<\/w:delText>/.test(xml) && /<w:ins [^>]*>.*?was<\/w:t>/.test(xml), 'tracked changes in Word');
+  assert.ok(/<w:ins [^>]*>(?:(?!<\/w:ins>).)*w:color w:val="C00000"/.test(xml), 'tracked insertions in red');
+  // the clean download: the changed words in red, the rest as it was; the columns of the uploaded file kept
+  const layout = { sections: [{ cols: 1, start: 'Title of the paper' }, { cols: 2, start: 'INTRODUCTION' }] };
+  const cres = await call('POST', '/api/language/export', { format: 'docx', title: 'Test', original: 'Title of the paper\nINTRODUCTION\nThe powder is dissolved in methanol.', text: 'Title of the paper\nINTRODUCTION\nThe powder was dissolved in methanol.', layout }, true);
+  const cxml = await (await require('jszip').loadAsync(Buffer.from(await cres.arrayBuffer()))).file('word/document.xml').async('string');
+  assert.ok(/C00000[\s\S]*?<w:t[^>]*>was<\/w:t>/.test(cxml) && !/C00000[\s\S]*?<w:t[^>]*>The powder/.test(cxml), 'changed text in red in the Word download');
+  assert.ok(/<w:cols [^>]*w:num="2"/.test(cxml) && /<w:type w:val="continuous"\/>/.test(cxml), 'two-column section kept in the Word download');
+  const cplain = await call('POST', '/api/language/export', { format: 'docx', title: 'Test', original: 'a b', text: 'a c', red: false }, true);
+  assert.ok(!/C00000/.test(await (await require('jszip').loadAsync(Buffer.from(await cplain.arrayBuffer()))).file('word/document.xml').async('string')), 'no red when switched off');
+  // a galley proof set in two columns from INTRODUCTION: the sections are found in the Word file and in its text
+  const LY = require('../src/language/layout');
+  const D = require('docx');
+  const gp = await D.Packer.toBuffer(new D.Document({ sections: [
+    { children: [new D.Paragraph('Effect of metformin on blood pressure'), new D.Paragraph('Abstract: rats were treated.')] },
+    { properties: { type: D.SectionType.CONTINUOUS, column: { count: 2, space: 360 } }, children: [new D.Paragraph('INTRODUCTION'), new D.Paragraph('Hypertension is common.'), new D.Paragraph('References')] }] }));
+  const secs = await LY.docxSections(gp);
+  assert.deepStrictEqual(secs.map(s => [s.cols, s.start]), [[1, 'Effect of metformin on blood pressure'], [2, 'INTRODUCTION']], 'Word column sections');
+  const gtext = 'Effect of metformin on blood pressure\nAbstract: rats were treated.\nINTRODUCTION\nHypertension is common.\nReferences';
+  assert.deepStrictEqual(LY.sectionRanges(gtext, secs).map(r => [r.cols, gtext.slice(r.start, r.start + 12)]), [[1, 'Effect of me'], [2, 'INTRODUCTION']], 'column sections in the text');
+  assert.strictEqual(await LY.docxSections(await D.Packer.toBuffer(new D.Document({ sections: [{ children: [new D.Paragraph('One column')] }] }))), null, 'a one-column file has no layout');
+  const fd = new FormData();
+  fd.append('file', new Blob([gp]), 'galley.docx');
+  const imp = await (await fetch(`${base}/api/language/import`, { method: 'POST', body: fd, headers: { cookie } })).json();
+  assert.ok(imp.success && imp.doc.settings.layout?.sections?.[1]?.cols === 2, 'import keeps the two-column layout');
   const rep = await call('POST', '/api/language/export', { format: 'report', title: 'Test', text: 'x', score: d.score, stats: d.stats, tone: d.tone, issues: d.issues, structure: d.structure }, true);
   assert.strictEqual(rep.status, 200, 'language report');
   r = await call('POST', '/api/language/ai-detect', { text: 'word '.repeat(200) });

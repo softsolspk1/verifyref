@@ -9,6 +9,7 @@ const auth = require('../auth');
 const P = require('../parse');
 const L = require('../language');
 const E = require('../language/export');
+const Layout = require('../language/layout');
 const { upload: uploader } = require('../uploads');
 
 const router = express.Router();
@@ -222,7 +223,13 @@ router.post('/language/import', mod, upload.single('file'), wrap(async (req, res
     let text = (await P.extractDocument(f.buffer, f.originalname, f.mimetype)).text || '';
     text = String(text).replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_TEXT);
     const title = ref.name.replace(/\.[^.]+$/, '').slice(0, 200);
-    const d = await db.one('INSERT INTO language_docs(user_id, title, body, original, settings, words) VALUES($1, $2, $3, $3, $4, $5) RETURNING *', [req.user.id, title, text, JSON.stringify(req.body?.settings ? JSON.parse(req.body.settings) : {}), countWords(text)]);
+    const settings = req.body?.settings ? JSON.parse(req.body.settings) : {};
+    // a Word file set in two columns (a galley proof) is shown and downloaded in its columns
+    if (/\.docx$/i.test(ref.name) || /wordprocessingml/.test(f.mimetype || '')) {
+      const sections = await Layout.docxSections(f.buffer).catch(() => null);
+      if (sections) settings.layout = { sections };
+    }
+    const d = await db.one('INSERT INTO language_docs(user_id, title, body, original, settings, words) VALUES($1, $2, $3, $3, $4, $5) RETURNING *', [req.user.id, title, text, JSON.stringify(settings), countWords(text)]);
     await auth.audit(req, 'language-import', ref.name, { words: countWords(text) });
     res.json({ success: true, doc: docOut(d) });
   }
@@ -241,9 +248,11 @@ router.post('/language/export', mod, wrap(async (req, res) => {
   const title = String(b.title || 'Document').slice(0, 120);
   const text = String(b.text || '').slice(0, MAX_TEXT);
   if (b.format === 'txt') return send(res, Buffer.from(text, 'utf8'), `${title}.txt`, 'text/plain; charset=utf-8');
-  if (b.format === 'tracked') return send(res, await E.trackedDocx(title, String(b.original || ''), text, `${req.user.name || 'Editor'} (PJPS Scribe)`), `${title}-tracked-changes.docx`, DOCX);
+  // the page's columns and, unless switched off, the text changed since the original in red
+  const opts = { sections: Array.isArray(b.layout?.sections) ? b.layout.sections.slice(0, 50) : null, red: b.red !== false };
+  if (b.format === 'tracked') return send(res, await E.trackedDocx(title, String(b.original || ''), text, `${req.user.name || 'Editor'} (PJPS Scribe)`, opts), `${title}-tracked-changes.docx`, DOCX);
   if (b.format === 'report') return send(res, await E.reportDocx({ title, score: b.score, stats: b.stats, tone: b.tone, issues: Array.isArray(b.issues) ? b.issues.slice(0, 2000) : [], structure: b.structure }), `${title}-language-report.docx`, DOCX);
-  send(res, await E.cleanDocx(title, text), `${title}.docx`, DOCX);
+  send(res, await E.cleanDocx(title, text, { ...opts, original: String(b.original || '') }), `${title}.docx`, DOCX);
 }));
 
 module.exports = router;

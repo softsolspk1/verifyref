@@ -295,6 +295,17 @@ References
   const gtext = 'Effect of metformin on blood pressure\nAbstract: rats were treated.\nINTRODUCTION\nHypertension is common.\nReferences';
   assert.deepStrictEqual(LY.sectionRanges(gtext, secs).map(r => [r.cols, gtext.slice(r.start, r.start + 12)]), [[1, 'Effect of me'], [2, 'INTRODUCTION']], 'column sections in the text');
   assert.strictEqual(await LY.docxSections(await D.Packer.toBuffer(new D.Document({ sections: [{ children: [new D.Paragraph('One column')] }] }))), null, 'a one-column file has no layout');
+  // a Word table: one line per row, cells separated by tabs (merged cells keep their places), and a Word table again in the download
+  const tdoc = await D.Packer.toBuffer(new D.Document({ sections: [{ children: [new D.Paragraph('Table 1. Groups'), new D.Table({ rows: [
+    new D.TableRow({ children: [new D.TableCell({ rowSpan: 2, children: [new D.Paragraph('Group')] }), new D.TableCell({ columnSpan: 2, children: [new D.Paragraph('Dose')] })] }),
+    new D.TableRow({ children: [new D.TableCell({ children: [new D.Paragraph('Low')] }), new D.TableCell({ children: [new D.Paragraph('High')] })] }),
+    new D.TableRow({ children: [new D.TableCell({ children: [new D.Paragraph('Control'), new D.Paragraph('(n = 6)')] }), new D.TableCell({ children: [new D.Paragraph('5')] }), new D.TableCell({ children: [new D.Paragraph('10')] })] })] }),
+  new D.Paragraph('After the table.')] }] }));
+  const ttext = (await require('../src/parse').extractDocument(tdoc, 't.docx', null, { tableRows: true })).text.replace(/\n+/g, '\n').trim();
+  assert.deepStrictEqual(ttext.split('\n'), ['Table 1. Groups', 'Group\tDose\t', '\tLow\tHigh', 'Control (n = 6)\t5\t10', 'After the table.'], 'Word table read as rows of tab-separated cells');
+  const tout = await require('../src/language/export').cleanDocx('t', ttext.replace('5\t10', '5\t20'), { original: ttext });
+  const txml = await (await require('jszip').loadAsync(tout)).file('word/document.xml').async('string');
+  assert.ok((txml.match(/<w:tr[ >]/g) || []).length === 3 && (txml.match(/<w:tc>/g) || []).length === 9 && /C00000[\s\S]*?<w:t[^>]*>20<\/w:t>/.test(txml), 'table back in the Word download, the changed cell in red');
   // the columns' first paragraph changed in the text: the columns start at INTRODUCTION
   assert.deepStrictEqual(LY.sectionRanges('Title\nAbstract x\nIntroduction\nBody', [{ cols: 1, start: 'Title' }, { cols: 2, start: 'Something else' }]).map(r => r.cols), [1, 2], 'columns from INTRODUCTION when the start is not found');
   // a PJPS galley proof saved as PDF is in two columns; a one-column PDF is not

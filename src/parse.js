@@ -48,7 +48,7 @@ function repairText(text) {
 
 // ------------------------------------------------------------------ document extraction
 
-async function extractDocument(buffer, filename, mimetype) {
+async function extractDocument(buffer, filename, mimetype, opts = {}) {
   const ext = (filename.match(/\.[^.]+$/) || [''])[0].toLowerCase();
   if (ext === '.pdf' || mimetype === 'application/pdf') {
     const pdfParse = require('pdf-parse');
@@ -73,6 +73,29 @@ async function extractDocument(buffer, filename, mimetype) {
     });
     if (notes.size) {
       html = html.replace(/<sup>\s*<a href="#((?:footnote|endnote)-\d+)"[^>]*>[^<]*<\/a>\s*<\/sup>/g, (m, id) => ` Footnote: ${notes.get(id) || ''} `);
+    }
+    // opts.tableRows (Module 6 PJPS Scribe): a table row on one line, its cells separated by tabs (a merged cell keeps
+    // its empty places), so the editor can show it as a table; elsewhere each cell stays a line of its own
+    if (opts.tableRows) {
+      const cellText = c => c.replace(/<\/p>\s*<p[^>]*>/g, ' ').replace(/<br\s*\/?>/g, ' ').replace(/<sup>\s*([\d,\s–-]+)\s*<\/sup>/g, (m, n) => `[${n.replace(/\s+/g, '')}]`)
+        .replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+      html = html.replace(/<table[^>]*>([\s\S]*?)<\/table>/g, (m, body) => {
+        // a cell merged across rows (rowspan) leaves an empty place in the rows below it, so the columns stay in line
+        const below = [];
+        const rows = [...body.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map(r => {
+          const out = [];
+          const fill = () => { while (below[out.length] > 0) { below[out.length]--; out.push(''); } };
+          for (const c of r[1].matchAll(/<t([dh])([^>]*)>([\s\S]*?)<\/t[dh]>/g)) {
+            fill();
+            const span = Math.max(1, +((c[2].match(/colspan="(\d+)"/) || [])[1] || 1)), down = Math.max(1, +((c[2].match(/rowspan="(\d+)"/) || [])[1] || 1));
+            for (let k = 0; k < span; k++) { if (down > 1) below[out.length] = down - 1; out.push(k ? '' : cellText(c[3])); }
+          }
+          while (below.slice(out.length).some(n => n > 0)) { if (below[out.length] > 0) below[out.length]--; out.push(''); }
+          return out.join('\t');
+        });
+        // a row of one cell still gets its tab, so it stays part of the table
+        return `<p>${rows.filter(r => r.replace(/\t/g, '').trim()).map(r => (r.includes('\t') ? r : `${r}\t`)).join('</p><p>')}</p>`;
+      });
     }
     const text = html
       .replace(/<sup>\s*([\d,\s–\-]+)\s*<\/sup>/g, (m, n) => `[${n.replace(/\s+/g, '')}]`)

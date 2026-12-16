@@ -73,30 +73,69 @@ function sectioned(text, items, sections) {
   return out.filter(s => s.children.length);
 }
 
+/** A paragraph's edits split at its tabs: one list of edits per table cell (a deleted tab does not make a cell) */
+function cellsOf(ops) {
+  const cells = [[]];
+  for (const o of ops) {
+    if (o.t === '-') { cells[cells.length - 1].push(o); continue; }
+    o.v.split('\t').forEach((v, k) => { if (k) cells.push([]); if (v) cells[cells.length - 1].push({ t: o.t, v }); });
+  }
+  return cells;
+}
+
+/**
+ * The Word paragraphs and tables of the edited text: two or more lines in a row with tab-separated cells (as PJPS
+ * Scribe reads a Word table) become a table again, with the header row in bold; runs(ops, bold) makes a line's runs.
+ */
+function assemble(items, runs) {
+  const out = [];
+  const isRow = it => it.ops.some(o => o.t !== '-' && o.v.includes('\t'));
+  for (let k = 0; k < items.length;) {
+    let j = k;
+    while (j < items.length && isRow(items[j])) j++;
+    if (j - k >= 2) {
+      const rows = items.slice(k, j).map(it => cellsOf(it.ops));
+      const n = Math.max(...rows.map(r => r.length));
+      const border = { style: D.BorderStyle.SINGLE, size: 4, color: '000000' }, none = { style: D.BorderStyle.NONE, size: 0, color: 'FFFFFF' };
+      out.push({ at: items[k].at, p: new D.Table({
+        width: { size: 100, type: D.WidthType.PERCENTAGE },
+        borders: { top: border, bottom: border, left: none, right: none, insideHorizontal: none, insideVertical: none },
+        rows: rows.map((r, ri) => new D.TableRow({ children: Array.from({ length: n }, (_, c) => new D.TableCell({
+          ...(ri === 0 ? { borders: { bottom: border } } : {}),
+          children: [new D.Paragraph({ children: runs(r[c] || [], ri === 0) })]
+        })) }))
+      }) });
+      k = j;
+      continue;
+    }
+    const it = items[k++];
+    const plain = it.ops.filter(o => o.t !== '-').map(o => o.v).join('');
+    out.push({ at: it.at, p: new D.Paragraph({ children: runs(it.ops, isHeading(plain)) }) });
+  }
+  return out;
+}
+
 /** Clean Word document of the text; the text changed since the original in red (opts.red), in the page's columns */
 async function cleanDocx(title, text, { original = '', red = true, sections = null } = {}) {
   const colour = red && original && original !== text;
   const items = colour
-    ? editedParagraphs(original, text).filter(e => e.ops.some(o => o.t !== '-')).map(e => {
-      const plain = e.ops.filter(o => o.t !== '-').map(o => o.v).join('');
-      const bold = isHeading(plain);
-      return { at: e.at, p: new D.Paragraph({ children: e.ops.filter(o => o.t !== '-').map(o => new D.TextRun({ text: o.v, bold, ...(o.t === '+' ? { color: RED } : {}) })) }) };
-    })
-    : (() => { let at = 0; return text.split('\n').map(p => { const it = { at, p: new D.Paragraph({ children: [new D.TextRun({ text: p, bold: isHeading(p) })] }) }; at += p.length + 1; return it; }); })();
-  return D.Packer.toBuffer(new D.Document({ creator: 'Softsols PJPS Scribe', title, sections: sectioned(text, items, sections) }));
+    ? editedParagraphs(original, text).filter(e => e.ops.some(o => o.t !== '-')).map(e => ({ at: e.at, ops: e.ops.filter(o => o.t !== '-') }))
+    : (() => { let at = 0; return text.split('\n').map(p => { const it = { at, ops: [{ t: '=', v: p }] }; at += p.length + 1; return it; }); })();
+  const runs = (ops, bold) => ops.map(o => new D.TextRun({ text: o.v, bold, ...(o.t === '+' ? { color: RED } : {}) }));
+  return D.Packer.toBuffer(new D.Document({ creator: 'Softsols PJPS Scribe', title, sections: sectioned(text, assemble(items, runs), sections) }));
 }
 
 /** Word document with the changes from original to text as tracked revisions (insertions in red with opts.red) */
 async function trackedDocx(title, original, text, author = 'PJPS Scribe', { red = true, sections = null } = {}) {
   const date = new Date().toISOString();
   let id = 1;
-  const runs = ops => ops.map(o => {
-    if (o.t === '=') return new D.TextRun(o.v);
-    if (o.t === '+') return new D.InsertedTextRun({ text: o.v, id: id++, author, date, ...(red ? { color: RED } : {}) });
-    return new D.DeletedTextRun({ text: o.v, id: id++, author, date });
+  const runs = (ops, bold) => ops.map(o => {
+    if (o.t === '=') return new D.TextRun({ text: o.v, bold });
+    if (o.t === '+') return new D.InsertedTextRun({ text: o.v, id: id++, author, date, bold, ...(red ? { color: RED } : {}) });
+    return new D.DeletedTextRun({ text: o.v, id: id++, author, date, bold });
   });
-  const items = editedParagraphs(original, text).map(e => ({ at: e.at, p: new D.Paragraph({ children: runs(e.ops) }) }));
-  return D.Packer.toBuffer(new D.Document({ creator: 'Softsols PJPS Scribe', title, features: { trackRevisions: true }, sections: sectioned(text, items, sections) }));
+  const items = editedParagraphs(original, text);
+  return D.Packer.toBuffer(new D.Document({ creator: 'Softsols PJPS Scribe', title, features: { trackRevisions: true }, sections: sectioned(text, assemble(items, runs), sections) }));
 }
 
 /** Language report: score, statistics, open suggestions grouped by area */

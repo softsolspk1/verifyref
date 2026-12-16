@@ -478,24 +478,67 @@ export async function renderLanguageEditor(view, id) {
       }
       return html + esc(text.slice(pos, b));
     };
-    let html = '', mi = 0;
+    let mi = 0;
+    // text from a to b with its underlines (an underline running past b is cut there and continued in the next piece)
+    const inline = (a, b) => {
+      let html = '', pos = a;
+      while (mi < marks.length && marks[mi].offset + marks[mi].length <= a && !(marks[mi].length === 0 && marks[mi].offset >= a)) mi++;
+      for (let k = mi; k < marks.length && marks[k].offset < b; k++) {
+        const m = marks[k];
+        const s = Math.max(pos, m.offset), e = Math.min(b, m.offset + m.length);
+        if (e < s || (e === s && m.length)) continue;
+        html += runs(pos, s);
+        html += `<mark class="le-m le-${m.category}${m.id === activeId ? ' on' : ''}${m.whole ? ' whole' : ''}${m.ai ? ' ai' : ''}${e === s ? ' zero' : ''}" data-id="${m.id}">${runs(s, e)}</mark>`;
+        pos = e;
+      }
+      return html + runs(pos, b);
+    };
+    // a table (lines with tab-separated cells, as Scribe reads a Word table): shown as a table across the page; the tabs
+    // and line breaks stay in the page, hidden, so the text and the caret positions are unchanged
+    const table = (a, b) => {
+      const rows = [];
+      for (let p = a; p < b;) { const nl = text.indexOf('\n', p); const e = nl < 0 || nl >= b ? b : nl; rows.push([p, e]); p = e + 1; }
+      return `<span class="le-table">${rows.map(([s, e], r) => {
+        let out = `<span class="le-tr${r === 0 ? ' le-th' : ''}">`, c = s;
+        for (;;) {
+          const t = text.indexOf('\t', c);
+          const ce = t < 0 || t >= e ? e : t;
+          out += `<span class="le-td">${inline(c, ce)}</span>`;
+          if (ce >= e) break;
+          out += `<span class="le-hid">${runs(ce, ce + 1)}</span>`;
+          c = ce + 1;
+        }
+        return `${out}${e < b ? `<span class="le-hid">${runs(e, e + 1)}</span>` : ''}</span>`;
+      }).join('')}</span>`;
+    };
+    let html = '';
     for (const sec of pages(text)) {
       html += `<div class="le-sec${sec.cols > 1 ? ' le-cols' : ''}${sec.cont ? ' le-cont' : ''}"${sec.cols > 1 ? ` style="--cols:${sec.cols}"` : ''}>`;
-      let pos = sec.start;
-      while (mi < marks.length && marks[mi].offset < sec.end) {
-        const m = marks[mi++];
-        if (m.offset < pos) continue;
-        const mEnd = Math.min(m.offset + m.length, sec.end);
-        html += runs(pos, m.offset);
-        html += `<mark class="le-m le-${m.category}${m.id === activeId ? ' on' : ''}${m.whole ? ' whole' : ''}${m.ai ? ' ai' : ''}${mEnd === m.offset ? ' zero' : ''}" data-id="${m.id}">${runs(m.offset, mEnd)}</mark>`;
-        pos = mEnd;
-      }
-      html += `${runs(pos, sec.end)}</div>`;
+      for (const blk of blocks(text, sec.start, sec.end)) html += blk.table ? table(blk.start, blk.end) : inline(blk.start, blk.end);
+      html += '</div>';
     }
     // the last empty line after a final line break needs something to stand on
     ed.innerHTML = `${html}<br class="le-end">`;
     ed.classList.toggle('empty', !text);
     if (caret) setSel(caret[0], caret[1]);
+  }
+  /** [start, end) of a section as prose and tables: two or more lines in a row with tab-separated cells are a table */
+  function blocks(text, a, b) {
+    const out = [];
+    let pos = a, run = null;
+    const flush = end => {
+      if (run && run.rows >= 2) { if (run.start > pos) out.push({ start: pos, end: run.start }); out.push({ start: run.start, end, table: true }); pos = end; }
+      run = null;
+    };
+    for (let p = a; p < b;) {
+      const nl = text.indexOf('\n', p);
+      const e = nl < 0 || nl >= b ? b : nl;
+      if (text.slice(p, e).includes('\t')) { if (!run) run = { start: p, rows: 0 }; run.rows++; } else flush(p);
+      p = e + 1;
+    }
+    flush(b);
+    if (pos < b) out.push({ start: pos, end: b });
+    return out;
   }
   // a section in columns is laid out a page at a time, as in Word: the left column, then the right, then the next page
   const PAGE = 5200;
@@ -505,7 +548,9 @@ export async function renderLanguageEditor(view, id) {
       if (sec.cols < 2) { out.push(sec); continue; }
       let a = sec.start;
       while (sec.end - a > PAGE * 1.3) {
-        const nl = text.indexOf('\n', a + PAGE);
+        let nl = text.indexOf('\n', a + PAGE);
+        // never between two rows of a table
+        while (nl >= 0 && text.slice(text.lastIndexOf('\n', nl - 1) + 1, nl).includes('\t') && (text.slice(nl + 1, (text.indexOf('\n', nl + 1) + 1 || text.length + 1) - 1)).includes('\t')) nl = text.indexOf('\n', nl + 1);
         if (nl < 0 || nl + 1 >= sec.end) break;
         out.push({ start: a, end: nl + 1, cols: sec.cols, cont: a !== sec.start });
         a = nl + 1;

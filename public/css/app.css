@@ -949,3 +949,9 @@ body.le-full #view > .tabs { display: none; }
 .print-only { display: none; }
 @media print { .print-only { display: block; } .g-t details > ul { display: block; } }
 .le-sec.le-cols.le-cont { margin-top: 0; padding-top: 1.4em; border-top: 1px dashed var(--gx-line); }
+/* a Word table in PJPS Scribe: rules above and below the header and at the foot, as PJPS sets its tables; across both columns */
+.le-table { display: table; width: 100%; border-collapse: collapse; column-span: all; margin: .9em 0 1.1em; font-size: 13px; line-height: 1.45; text-align: left; border-bottom: 1.5px solid var(--gx-ink); break-inside: avoid; }
+.le-tr { display: table-row; }
+.le-td { display: table-cell; padding: 4px 8px; vertical-align: top; border-bottom: 1px solid var(--gx-line); min-width: 1.5em; }
+.le-th .le-td { font-weight: 700; border-top: 1.5px solid var(--gx-ink); border-bottom: 1px solid var(--gx-ink); }
+.le-hid { display: none; }

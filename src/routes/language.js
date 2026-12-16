@@ -220,8 +220,9 @@ router.post('/language/import', mod, upload.single('file'), wrap(async (req, res
   if (!f) return res.status(400).json({ success: false, message: 'Choose a file to open.' });
   const ref = { name: f.originalname };
   {
-    let text = (await P.extractDocument(f.buffer, f.originalname, f.mimetype)).text || '';
-    text = String(text).replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_TEXT);
+    let text = (await P.extractDocument(f.buffer, f.originalname, f.mimetype, { tableRows: true })).text || '';
+    // (tabs at the end of a line are a table row's empty last cells: kept)
+    text = String(text).replace(/\r\n?/g, '\n').replace(/ +\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim().slice(0, MAX_TEXT);
     const title = ref.name.replace(/\.[^.]+$/, '').slice(0, 200);
     const settings = req.body?.settings ? JSON.parse(req.body.settings) : {};
     // a Word file or PDF set in two columns (a galley proof, a published article) is shown and downloaded in its columns

@@ -17,6 +17,20 @@ const PUB_NOTE = {
   ieee: 'IEEE journals and transactions'
 };
 
+// Admin > Service health: the Similarity Report's Google search - whether the key and the engine ID reach the server,
+// the last answer from Google and a one-search test (Google's own message when it refuses)
+function webRow(w) {
+  const set = w.googleKey && w.googleCx;
+  const t = w.test || w.last;
+  const state = !set ? badge(w.googleKey ? 'GOOGLE_CSE_CX missing' : w.googleCx ? 'GOOGLE_CSE_KEY missing' : 'not set up', 'bad')
+    : w.googleOffUntil ? badge(w.googleWhy === 'quota' ? 'daily 100 used' : 'key refused', w.googleWhy === 'quota' ? 'warn' : 'bad')
+      : t ? badge(t.ok ? 'working' : 'refused', t.ok ? 'good' : 'bad') : badge('set up, not used yet', 'neutral');
+  const detail = w.test ? (w.test.ok ? `test search answered (${w.test.results} result(s))` : `Google answered HTTP ${w.test.status}: ${w.test.message || ''}`)
+    : w.last ? (w.last.ok ? `last search answered ${fmtDate(w.last.at)}` : `last search refused ${fmtDate(w.last.at)}: ${w.last.message || ''}`) : '';
+  return `<tr><td><b>Similarity Report: Google web search</b><div class="muted">Google Programmable Search (GOOGLE_CSE_KEY + GOOGLE_CSE_CX): Google and ResearchGate passages, 26 searches per report, 100 free a day${w.brave ? '; a Brave key is also set and is tried first' : ''}. Now used: ${esc(w.provider || 'none')}.</div></td>
+    <td>${state}</td><td class="num">${esc(detail)}${set ? ' <button class="btn btn-sm" id="web-test" title="Makes one real search (one of the 100 a day)">Test</button>' : ''}</td></tr>`;
+}
+
 export async function renderAdmin(view) {
   const ds = await api('/api/admin/datasets');
   const desk = state.app.desktop;
@@ -241,11 +255,17 @@ export async function renderAdmin(view) {
       </table></div>
     </div>`;
 
-  if (!desk) api('/api/admin/health').then(({ grammar: g }) => {
+  if (!desk) api('/api/admin/health').then(({ grammar: g, web }) => {
     const row = s => `<tr><td><b>PJPS Scribe grammar server${s.role === 'standby' ? ' (standby)' : ''}</b><div class="muted">LanguageTool: about 12,400 grammar rules (its own 6,100 and 6,325 PJPS rules for medical and pharmaceutical writing, 2,453 of them research spelling slips), a 378,000-word research vocabulary and its n-gram model of confused words; without it the in-house rules work alone</div></td><td>${s.ok ? badge('answering', 'good') : badge('not answering', 'bad')}</td><td class="num">${s.ok ? `${s.ms} ms` : esc(s.error || '')}</td></tr>`;
     $('#health', view).innerHTML = `<div class="card-head"><h2>Service health</h2><span class="muted">${g.ok ? 'All checks can run' : g.configured ? 'Grammar server down: PJPS Scribe uses the in-house rules only' : 'No grammar server configured'}</span></div>
       <table class="t">${g.servers.map(row).join('') || '<tr><td colspan="3" class="muted">LANGUAGETOOL_URL is not set.</td></tr>'}</table>
+      ${web ? `<table class="t" style="margin-top:10px" id="web-health">${webRow(web)}</table>` : ''}
       <p class="muted" style="margin:10px 0 0">${g.servers.some(s => s.role === 'standby') ? 'When the main server does not answer, the standby is used.' : 'A standby server can be added with LANGUAGETOOL_STANDBY_URL.'} Admins are notified by the daily check when no grammar server answers.${g.lastError ? ` Last failure: ${esc(g.lastError)} (${fmtDate(g.lastErrorAt)}).` : ''}</p>`;
+    $('#health', view).addEventListener('click', async e => {
+      if (!e.target.closest('#web-test')) return;
+      e.target.disabled = true; e.target.textContent = 'Testing…';
+      try { const d = await api('/api/admin/health?test=web'); $('#web-health', view).innerHTML = webRow(d.web); } catch (err) { toast(err.message, 'error'); }
+    });
   }).catch(() => { $('#health', view).innerHTML = ''; });
   renderImageDatabases($('#image-dbs', view), { desk });
   renderStorage($('#storage', view), { desk });

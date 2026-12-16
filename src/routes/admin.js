@@ -146,7 +146,8 @@ router.get('/admin/stats', wrap(async (req, res) => {
 }));
 
 // service health: the PJPS Scribe grammar server and its standby (addresses and tokens are not shown)
-router.get('/admin/health', wrap(async (req, res) => res.json({ success: true, grammar: await require('../language/languagetool').health() })));
+// web: the Similarity Report's Google search (keys seen, last answer); ?test=web makes one real search (one of Google's 100 a day)
+router.get('/admin/health', wrap(async (req, res) => res.json({ success: true, grammar: await require('../language/languagetool').health(), web: await require('../webSearch').status({ test: req.query.test === 'web' }) })));
 
 // ------------------------------------------------------------------ datasets and journal lists
 

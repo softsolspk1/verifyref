@@ -15,7 +15,7 @@ let braveDeadUntil = 0;
 const braveOn = () => !!cfg.BRAVE_API_KEY && braveDeadUntil <= Date.now();
 // Google's free 100 searches a day: once used up (or the key refused) Google is left off until its allowance comes back
 // (midnight US Pacific time, 08:00 UTC), and the report says the web was not searched
-let googleDeadUntil = 0;
+let googleDeadUntil = 0, googleWhy = '', googleLast = null; // googleLast: the last answer from Google, for Admin > Service health
 const googleOn = () => !!(cfg.GOOGLE_CSE_KEY && cfg.GOOGLE_CSE_CX) && googleDeadUntil <= Date.now();
 const nextGoogleDay = () => { const d = new Date(); d.setUTCHours(8, 0, 0, 0); if (d.getTime() <= Date.now()) d.setUTCDate(d.getUTCDate() + 1); return d.getTime(); };
 const googleUsedUp = () => !!(cfg.GOOGLE_CSE_KEY && cfg.GOOGLE_CSE_CX) && googleDeadUntil > Date.now();
@@ -52,12 +52,33 @@ async function phraseSearch(phrase, n = 5, extra = '', { quoted = true } = {}) {
     // 429 / "dailyLimitExceeded": the day's 100 searches are used; 400 "API key not valid" / 403: the key is refused
     if (r.status === 429 || (r.status === 403 && /limit|quota/i.test(r.text || '')) || ((r.status === 400 || r.status === 403) && /key|forbidden|disabled|permission/i.test(r.text || ''))) {
       googleDeadUntil = r.status === 429 || /limit|quota/i.test(r.text || '') ? nextGoogleDay() : Date.now() + 86400000;
+      googleWhy = r.status === 429 || /limit|quota/i.test(r.text || '') ? 'quota' : 'refused';
+      googleLast = { ok: false, at: new Date().toISOString(), status: r.status, message: googleMessage(r) };
       console.warn(`Google Programmable Search: HTTP ${r.status} (${r.status === 429 ? 'daily allowance used' : 'key refused'}); left off until ${new Date(googleDeadUntil).toISOString()}`);
       return provider() ? phraseSearch(phrase, n, extra, { quoted }) : { ok: false, error: 'skipped' };
     }
+    googleLast = r.ok ? { ok: true, at: new Date().toISOString(), status: r.status } : { ok: false, at: new Date().toISOString(), status: r.status, message: googleMessage(r) };
     return r.ok ? { ok: true, results: linksOf(r, keep) } : { ok: false, error: r.error || `HTTP ${r.status}` };
   }
   return { ok: false, error: 'no web search provider configured' };
 }
 
-module.exports = { phraseSearch, enabled, provider, googleUsedUp };
+/** Google's own words when it refuses a search ("This project does not have the access to Custom Search JSON API") */
+function googleMessage(r) {
+  try { return JSON.parse(r.text || '{}').error?.message || r.error || `HTTP ${r.status}`; } catch (e) { return String(r.text || r.error || `HTTP ${r.status}`).slice(0, 300); }
+}
+
+/** What the web search can do now (Admin > Service health); test: true makes one real search (one of Google's 100 a day) */
+async function status({ test = false } = {}) {
+  const out = { googleKey: !!cfg.GOOGLE_CSE_KEY, googleCx: !!cfg.GOOGLE_CSE_CX, brave: !!cfg.BRAVE_API_KEY, provider: provider(),
+    googleOffUntil: googleDeadUntil > Date.now() ? new Date(googleDeadUntil).toISOString() : null, googleWhy: googleDeadUntil > Date.now() ? googleWhy : null, last: googleLast };
+  if (test && out.googleKey && out.googleCx) {
+    const getRaw = require('./http').getJson;
+    const r = await getRaw(`https://www.googleapis.com/customsearch/v1?key=${encodeURIComponent(cfg.GOOGLE_CSE_KEY)}&cx=${encodeURIComponent(cfg.GOOGLE_CSE_CX)}&num=3&q=${encodeURIComponent('"pharmaceutical sciences"')}`, { ttl: 0, timeout: 20000, retries: 0 });
+    out.test = r.ok ? { ok: true, results: (r.data?.items || []).length, total: r.data?.searchInformation?.totalResults || null } : { ok: false, status: r.status, message: googleMessage(r) };
+    if (r.ok) { googleDeadUntil = 0; googleLast = { ok: true, at: new Date().toISOString(), status: r.status }; } else googleLast = { ok: false, at: new Date().toISOString(), status: r.status, message: out.test.message };
+  }
+  return out;
+}
+
+module.exports = { phraseSearch, enabled, provider, googleUsedUp, status, googleWhy: () => (googleDeadUntil > Date.now() ? googleWhy : '') };

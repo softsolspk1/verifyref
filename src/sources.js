@@ -800,6 +800,11 @@ async function googleWebSearch(ref) {
     // public API and refuses automated readers, so its pages are searched for and judged on the result's title and
     // snippet (author names), never opened. researchgate: found / not-found, shown among the sources searched
     let researchgate = found.some(onRg) ? 'not-found' : null;
+    // Google's free key has 100 searches a day for everything: one search per reference (the exact title), its pages read;
+    // no extra ResearchGate, PDF and loose searches (they used the whole day's allowance, 16 Dec 2026)
+    if (require('./webSearch').provider() === 'Google Programmable Search') {
+      return { hits: await pageConfirm(ref, found.map(o => o.link).filter(Boolean).slice(0, 4)), researchgate };
+    }
     if (!researchgate) {
       const rg = await require('./webSearch').phraseSearch(title, 5, 'site:researchgate.net').catch(() => ({ ok: false }));
       const rgHits = webHits(ref, (rg.ok ? rg.results || [] : []).filter(onRg).map(o => ({ title: o.title, link: o.url, snippet: o.snippet })));

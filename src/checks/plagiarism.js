@@ -1130,7 +1130,7 @@ async function internetSearch(windows, { late, update, isSelf, stats }) {
     await pool(list, 2, async w => {
       if (late()) return;
       stats.webSearches++;
-      const r = await WEB.phraseSearch(w.phrase, 5);
+      const r = await WEB.phraseSearch(w.phrase, 5, '', { purpose: 'similarity' });
       if (!r.ok) { if (r.error !== 'skipped') stats.searchErrors++; return; }
       take(w, r.results, 'web');
     });
@@ -1167,7 +1167,7 @@ async function internetSearch(windows, { late, update, isSelf, stats }) {
     await pool(list, 2, async w => {
       if (late()) return;
       stats.rgSearches = (stats.rgSearches || 0) + 1;
-      const r = await WEB.phraseSearch(w.phrase, 5, 'site:researchgate.net');
+      const r = await WEB.phraseSearch(w.phrase, 5, 'site:researchgate.net', { purpose: 'similarity' });
       if (!r.ok) { if (r.error !== 'skipped') stats.searchErrors++; return; }
       take(w, r.results.filter(o => onResearchGate(o.url)), 'web');
     });

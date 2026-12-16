@@ -27,8 +27,9 @@ function webRow(w) {
       : t ? badge(t.ok ? 'working' : 'refused', t.ok ? 'good' : 'bad') : badge('set up, not used yet', 'neutral');
   const detail = w.test ? (w.test.ok ? `test search answered (${w.test.results} result(s))` : `Google answered HTTP ${w.test.status}: ${w.test.message || ''}`)
     : w.last ? (w.last.ok ? `last search answered ${fmtDate(w.last.at)}` : `last search refused ${fmtDate(w.last.at)}: ${w.last.message || ''}`) : '';
+  const used = w.usedToday != null ? `<div class="muted" style="font-size:12px">Today: ${w.usedToday} of ${w.dailyLimit} searches used; the last ${w.reserved} are kept for the Similarity Report (Module 1 and the Galley Proof Checklist stop before them)</div>` : '';
   return `<tr><td><b>Similarity Report: Google web search</b><div class="muted">Google Programmable Search (GOOGLE_CSE_KEY + GOOGLE_CSE_CX): Google and ResearchGate passages, 26 searches per report, 100 free a day${w.brave ? '; a Brave key is also set and is tried first' : ''}. Now used: ${esc(w.provider || 'none')}.</div></td>
-    <td>${state}</td><td class="num">${esc(detail)}${set ? ' <button class="btn btn-sm" id="web-test" title="Makes one real search (one of the 100 a day)">Test</button>' : ''}</td></tr>`;
+    <td>${state}</td><td class="num">${esc(detail)}${used}${set ? ' <button class="btn btn-sm" id="web-test" title="Makes one real search (one of the 100 a day)">Test</button>' : ''}</td></tr>`;
 }
 
 export async function renderAdmin(view) {
@@ -39,7 +40,6 @@ export async function renderAdmin(view) {
   view.innerHTML = `
     <div class="page-head"><div><h1>Datasets, journal lists &amp; PJPS rules</h1><p>Integrity datasets used by every check, and the licensed journal index lists used by Journal Check and Find a Journal.${desk ? ' On the desktop these are copies synchronised from the web platform, which is what makes the offline checks possible.' : ' Desktop computers download copies of all of these at synchronisation for offline use.'}</p></div></div>
 
-    ${desk ? '' : '<div class="card" id="health"><div class="card-head"><h2>Service health</h2><span class="muted">checking…</span></div></div>'}
 
     <div class="card">
       <div class="card-head">
@@ -253,7 +253,8 @@ export async function renderAdmin(view) {
         }).join('')}
         </tbody>
       </table></div>
-    </div>`;
+    </div>
+    ${desk ? '' : '<div class="card" id="health"><div class="card-head"><h2>Service health</h2><span class="muted">checking…</span></div></div>'}`;
 
   if (!desk) api('/api/admin/health').then(({ grammar: g, web }) => {
     const row = s => `<tr><td><b>PJPS Scribe grammar server${s.role === 'standby' ? ' (standby)' : ''}</b><div class="muted">LanguageTool: about 12,400 grammar rules (its own 6,100 and 6,325 PJPS rules for medical and pharmaceutical writing, 2,453 of them research spelling slips), a 378,000-word research vocabulary and its n-gram model of confused words; without it the in-house rules work alone</div></td><td>${s.ok ? badge('answering', 'good') : badge('not answering', 'bad')}</td><td class="num">${s.ok ? `${s.ms} ms` : esc(s.error || '')}</td></tr>`;

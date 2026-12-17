@@ -54,7 +54,9 @@ function showUpload(pct, name) {
 export async function api(url, opts = {}) {
   const init = { method: opts.method || (opts.body || opts.form ? 'POST' : 'GET'), headers: {} };
   if (opts.form) {
-    try { init.body = await viaStorage(opts.form, showUpload); } finally { uploadToast?.remove(); uploadToast = null; }
+    // opts.onUpload(percent, name): the page shows the upload itself (else a toast does)
+    try { init.body = await viaStorage(opts.form, opts.onUpload || showUpload); } finally { uploadToast?.remove(); uploadToast = null; }
+    opts.onUpload?.(100, ''); // (also when the files go in the form: no storage on the desktop)
   }
   else if (opts.body !== undefined) { init.body = JSON.stringify(opts.body); init.headers['Content-Type'] = 'application/json'; }
   const r = await fetch(url, init);

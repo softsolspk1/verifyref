@@ -35,17 +35,47 @@ export async function renderReviewSheets(view) {
     <div id="rs-list"><div class="muted">Loading…</div></div>`;
   const input = $('#file', view);
   const busy = $('#rs-busy', view);
+  let working = false;
   dropzone($('#dz', view), input, async f => {
+    if (working) return;
     const fd = new FormData();
     fd.append('file', f);
     for (const g of $('#rs-figs', view).files) fd.append('figures', g);
     fd.append('msNo', $('#rs-msno', view).value.trim());
+    // a progress bar: the upload as it is sent (to 30%), then the server's steps, timed, up to 95% until it answers
+    working = true;
+    $('#dz', view).style.pointerEvents = 'none';
+    $('#dz', view).style.opacity = '0.6';
+    busy.className = 'progress';
     busy.hidden = false;
-    busy.textContent = `Reading ${f.name} and filling the review sheet…`;
+    busy.innerHTML = `<h3>Filling the review sheet for ${esc(f.name)}</h3><div class="progress-bar"><span style="width:2%"></span></div><div class="row" style="justify-content:space-between;gap:8px"><span class="muted step">Uploading…</span><b class="pct">2%</b></div>`;
+    const bar = $('.progress-bar span', busy), step = $('.step', busy), pc = $('.pct', busy);
+    const set = (p, st) => { p = Math.max(2, Math.min(100, Math.round(p))); bar.style.width = `${p}%`; pc.textContent = `${p}%`; if (st) step.textContent = st; };
+    const STEPS = [[0, 'Reading the text of the manuscript'], [4, 'Finding the title, abstract, keywords and headings'], [9, 'Checking the scope and novelty against published PJPS articles'], [15, 'Finding the article type and its reporting guideline'],
+      [22, 'Checking the Authors’ Instructions: abstract, sections, registration and ethics'], [30, 'Checking the references and in-text citations'], [40, 'Checking the figures'], [55, 'Writing the review sheet']];
+    let timer = null;
+    const serverSide = () => {
+      const t0 = Date.now();
+      set(30, STEPS[0][1]);
+      timer = setInterval(() => {
+        const sec = (Date.now() - t0) / 1000;
+        set(30 + 65 * (1 - Math.exp(-sec / 25)), [...STEPS].reverse().find(([at]) => sec >= at)[1]);
+      }, 500);
+    };
     try {
-      const d = await api('/api/review-sheet', { form: fd });
+      let uploaded = false;
+      const d = await api('/api/review-sheet', { form: fd, onUpload: (p, name) => { set(p * 0.3, `Uploading ${name || f.name}… ${p}%`); if (p >= 100 && !uploaded) { uploaded = true; serverSide(); } } });
+      clearInterval(timer);
+      set(100, 'Done — opening the review sheet');
       location.hash = `#/review-sheet/${d.id}`;
-    } catch (e) { busy.hidden = true; toast(e.message, 'error'); }
+    } catch (e) {
+      clearInterval(timer);
+      busy.hidden = true;
+      working = false;
+      $('#dz', view).style.pointerEvents = '';
+      $('#dz', view).style.opacity = '';
+      toast(e.message, 'error');
+    }
   });
   shareManuscript(view);
 

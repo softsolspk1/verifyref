@@ -52,6 +52,16 @@ const MS = [
   assert.strictEqual(s.scope.value, 'yes', 'within the scope');
   assert.ok(s.scope.areas.includes('Pharmacology') && /^Scope: /.test(s.scope.evidence), `scope areas shown (${s.scope.evidence})`);
   assert.ok(s.scope.areas.every(a => R.SCOPE_AREAS.some(x => x.name === a)), 'only the journal\'s scope areas');
+  // the sheet's own Novelty & Outlook assessment: kept with the sheet, the same-title novelty answer taken from its score,
+  // an editor's answer left as it is
+  assert.ok(/Diabetes is common/.test(s.noveltyMeta.abstract) && s.noveltyMeta.keywords.includes('metformin'), 'what the novelty search uses is kept');
+  const nvLow = { kind: 'novelty', summary: { score: 30, band: 'low', closeRecent: 4 } };
+  const withNv = R.applyNovelty(s, nvLow);
+  assert.strictEqual(withNv.noveltyReport.summary.score, 30, 'novelty section kept with the sheet');
+  assert.ok(withNv.novelty.value === 'no' && /^Novelty 30\/100/.test(withNv.novelty.evidence), `novelty answer from the score (${withNv.novelty.evidence})`);
+  assert.strictEqual(withNv.suitable.value, 'no', 'not suitable with low novelty');
+  assert.strictEqual(R.applyNovelty(R.applyEdits(s, { novelty: 'no' }), { ...nvLow, summary: { ...nvLow.summary, score: 80, band: 'high' } }).novelty.value, 'no', 'the editor\'s answer kept');
+  assert.strictEqual(R.applyNovelty(s, { kind: 'novelty', error: 'offline' }).novelty.value, s.novelty.value, 'a failed assessment changes no answer');
   // within the scope only under one of the journal's areas; a sheet filled before the areas gets them when opened
   assert.deepStrictEqual(R.scope('Customer loyalty in football clubs', 'Supporters of football clubs were surveyed about ticket prices.', ['marketing']).areas, [], 'outside every scope area');
   assert.deepStrictEqual(R.scope('Molecular docking of quercetin against COX-2', '', ['in silico', 'docking']).areas[0], 'Medicinal Chemistry', 'molecular docking: Medicinal Chemistry (pjps.pk/aims-scope)');

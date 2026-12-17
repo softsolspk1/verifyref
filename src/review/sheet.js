@@ -692,7 +692,9 @@ async function analyse(text, { filename = '', buffer = null, figures = [], figur
     type: { key: type.key, auto: type.key, specify: otherGuide?.kind || type.specify || '', otherGuideline: otherGuide?.name || null, evidence: type.evidence, guideline },
     guidelines,
     items,
-    notes
+    notes,
+    // what the sheet's own Novelty & Outlook assessment searches with (a sheet without a Full Screening)
+    noveltyMeta: { abstract: clip(abstract || '', 4000), keywords: (meta.keywords || []).slice(0, 10) }
   };
   sheet.suitable = ans(null, null);
   return finish(sheet);
@@ -714,11 +716,24 @@ function finish(sheet) {
   return sheet;
 }
 
+/** The sheet's own Novelty & Outlook assessment (a sheet without a Full Screening): kept with the sheet, and the
+ *  "Possesses Novelty" answer taken from its score while it is still the same-title answer and not changed by the editor */
+function applyNovelty(sheet, nv) {
+  const s = JSON.parse(JSON.stringify(sheet));
+  s.noveltyReport = nv;
+  const a = s.novelty, sum = nv && !nv.error ? nv.summary : null;
+  if (sum && a && a.value === a.auto && /^No published PJPS article has the same title/.test(a.evidence || '')) {
+    const v = sum.band === 'low' ? 'no' : 'yes';
+    s.novelty = { ...a, value: v, auto: v, evidence: `Novelty ${sum.score}/100 (${sum.band}); ${sum.closeRecent} close work(s) in the last 5 years (Novelty & Outlook assessment)${sum.band === 'low' ? ' – close to work already published' : ''}` };
+  }
+  return finish(s);
+}
+
 /** Why the novelty answer is no: an already published PJPS article, the novelty score, or the editor's answer */
 function noveltyReason(nv) {
   if (nv.value !== nv.auto) return 'Novelty not accepted by the editor';
   const ev = nv.evidence || '', score = ev.match(/^Novelty (\d+)\/100/);
-  return score ? `Low novelty score (${score[1]}/100) in the Full Screening novelty assessment` : /^(Already published|A PJPS article with the same title)/.test(ev) ? 'Already published in PJPS' : 'Novelty not accepted';
+  return score ? `Low novelty score (${score[1]}/100) in the ${/Novelty & Outlook/.test(ev) ? 'Novelty & Outlook' : 'Full Screening novelty'} assessment` : /^(Already published|A PJPS article with the same title)/.test(ev) ? 'Already published in PJPS' : 'Novelty not accepted';
 }
 
 /** The reject outcome with its actual reason: outside the scope, or within the scope but not suitable (and why) */
@@ -865,4 +880,4 @@ async function toDocx(sheet) {
   return z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
-module.exports = { measureFigures, OUTCOMES, decision, refreshSummary, analyse, applyEdits, finish, toDocx, imageInfo, headings, abstractOf, ABSTRACT_PARTS, embeddedPictures, articleType, aiArticleType, pjpsTitles, fromScreening, scope, upgradeScope, upgradeReport, reportText, summaryOf, TYPES, ITEMS, SCOPE_AREAS };
+module.exports = { applyNovelty, measureFigures, OUTCOMES, decision, refreshSummary, analyse, applyEdits, finish, toDocx, imageInfo, headings, abstractOf, ABSTRACT_PARTS, embeddedPictures, articleType, aiArticleType, pjpsTitles, fromScreening, scope, upgradeScope, upgradeReport, reportText, summaryOf, TYPES, ITEMS, SCOPE_AREAS };

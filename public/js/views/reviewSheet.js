@@ -2,6 +2,7 @@
 // journal's desk-review form is filled from it, each answer with the text it was read from; the editor changes any
 // answer (saved at once) and downloads the form as the journal's Word file.
 import { api, esc, $, $$, toast, download, dropzone, shareManuscript, fmtDate } from '../core.js';
+import { noveltyTab } from './report.js';
 
 const OUTCOME = {
   'peer-review': ['The article can be processed for Peer Review', 'good'],
@@ -89,7 +90,7 @@ export async function renderReviewSheet(view, id) {
   view.innerHTML = '<div class="muted">Loading…</div>';
   let d = await api(`/api/review-sheet/${id}`);
   const save = async edits => {
-    try { d = await api(`/api/review-sheet/${id}`, { method: 'PUT', body: edits }); paint(); }
+    try { const { novelty: nv, noveltyFrom, screeningId } = d; d = { ...await api(`/api/review-sheet/${id}`, { method: 'PUT', body: edits }), novelty: nv, noveltyFrom, screeningId }; paint(); }
     catch (e) { toast(e.message, 'error'); }
   };
   // a Yes / No (/ N/A) choice: the automatic answer is marked, a changed one too
@@ -134,7 +135,13 @@ export async function renderReviewSheet(view, id) {
         ${s.notes?.length ? `<div class="card" style="margin-top:14px"><b>Also in the Instructions for Authors</b> <span class="muted">(not on the journal's form; printed in the comments of the Word form)</span><ul>${s.notes.map(n => `<li>${esc(n)}</li>`).join('')}</ul></div>` : ''}
         <div class="field" style="margin-top:14px"><label for="rs-comments">Comments (printed on the sheet)</label><textarea id="rs-comments" rows="3" placeholder="Notes to the authors or the editorial office">${esc(s.comments || '')}</textarea></div>
         <p class="muted" style="font-size:12px;margin:6px 0 0">Filled automatically from the manuscript: headings, abstract, article type and guideline statements are read from the text; references are checked with the PJPS style rules (Module 2) and against the in-text citations (Module 3); novelty is compared with the titles of all published PJPS articles. Upload the authors’ figure files with the manuscript to check their format and resolution.</p>
+      </div>
+      <div class="rs-novelty" style="margin-top:18px">
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><h2 style="margin:0">Novelty &amp; Outlook</h2>
+          <span class="muted" id="rs-nv-from" style="font-size:13px"></span></div>
+        <div id="rs-nv" style="margin-top:10px"></div>
       </div>`;
+    novelty();
     $('#rs-dl', view).onclick = () => download(`/api/review-sheet/${id}/docx`).catch(e => toast(e.message, 'error'));
     $$('input[type=radio]', view).forEach(r => (r.onchange = () => {
       const n = r.name, v = r.value;
@@ -148,6 +155,31 @@ export async function renderReviewSheet(view, id) {
     onBlur('#rs-title', 'title');
     onBlur('#rs-specify', 'specify');
     onBlur('#rs-comments', 'comments');
+  }
+  // Novelty & Outlook at the foot of the page: the Full Screening's section as in its report, else the sheet's own
+  // assessment, run once when the sheet is first opened (and again with "Run again")
+  let running = false, tried = false;
+  const runNovelty = async () => {
+    running = tried = true;
+    novelty();
+    try { d = await api(`/api/review-sheet/${id}/novelty`, { method: 'POST' }); }
+    catch (e) { toast(e.message, 'error'); }
+    running = false;
+    paint();
+  };
+  function novelty() {
+    const box = $('#rs-nv', view), from = $('#rs-nv-from', view);
+    if (!box) return;
+    const nv = d.novelty;
+    if (d.noveltyFrom === 'screening') from.innerHTML = `From the <a href="#/check/${esc(d.screeningId)}">Full Screening Report</a>`;
+    else if (nv) from.innerHTML = `Assessed for this sheet <button class="btn btn-sm no-print" id="rs-nv-run">Run again</button>`;
+    if (running) box.innerHTML = '<div class="card"><p class="muted" style="margin:0">Comparing the manuscript with the published literature (closest works, research landscape and 5-year citation outlook)… this takes up to a minute.</p></div>';
+    else if (nv?.pending) box.innerHTML = '<div class="card"><p class="muted" style="margin:0">Still running in the Full Screening. Open this sheet again when the Full Screening Report is finished.</p></div>';
+    else if (nv) noveltyTab(box, nv);
+    else if (!tried) { runNovelty(); return; }
+    else box.innerHTML = '<div class="card"><p class="muted" style="margin:0">The novelty assessment could not be run. <button class="btn btn-sm" id="rs-nv-run">Run again</button></p></div>';
+    const again = $('#rs-nv-run', view);
+    if (again) again.onclick = () => runNovelty();
   }
   paint();
 }

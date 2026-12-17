@@ -50,7 +50,33 @@ router.get('/review-sheet/:id', mod, wrap(async (req, res) => {
   // the outcome note in the current wording (outside the scope, or within the scope but not suitable and why)
   const o = out(r);
   if (o.sheet?.scope && o.sheet.items) R.finish(o.sheet);
-  res.json({ success: true, ...o });
+  res.json({ success: true, ...o, ...await noveltyOf(req.user.id, o.sheet) });
+}));
+
+/** The Novelty & Outlook section shown at the foot of the sheet: the Full Screening's own (the same as in its report),
+ *  else the sheet's own assessment (run from the sheet page) */
+async function noveltyOf(userId, sheet) {
+  if (sheet?.screeningId) {
+    const c = await db.one("SELECT id, result FROM checks WHERE id = $1 AND user_id = $2 AND kind = 'manuscript'", [sheet.screeningId, userId]).catch(() => null);
+    const result = c?.result ? await require('../reportStore').load(c.result).catch(() => null) : null;
+    if (result?.novelty) return { novelty: result.novelty, noveltyFrom: 'screening', screeningId: c.id };
+  }
+  return { novelty: sheet?.noveltyReport || null, noveltyFrom: sheet?.noveltyReport ? 'sheet' : null };
+}
+
+// the Novelty & Outlook assessment of a sheet filled without a Full Screening: the same check as the report's
+router.post('/review-sheet/:id/novelty', mod, wrap(async (req, res) => {
+  const r = await mine(req, req.params.id);
+  if (!r) return res.status(404).json({ success: false, message: 'Review sheet not found.' });
+  const sheet = out(r).sheet;
+  const cfg = require('../config');
+  const meta = { title: sheet.title || '', abstract: sheet.noveltyMeta?.abstract || '', keywords: sheet.noveltyMeta?.keywords || [] };
+  const nv = await require('../checks/novelty').checkNovelty({ meta, journal: { name: cfg.HOME_JOURNAL.name, issn: cfg.HOME_JOURNAL.issn[0] } })
+    .catch(e => ({ kind: 'novelty', error: `The novelty assessment could not be completed: ${e.message}` }));
+  const next = R.applyNovelty(sheet, nv);
+  const row = await db.one('UPDATE review_sheets SET outcome = $3, data = $4, updated_at = now() WHERE id = $1 AND user_id = $2 RETURNING *', [r.id, req.user.id, next.outcome, JSON.stringify(next)]);
+  if (next.screeningId) await syncReport(req.user.id, r.id, next).catch(() => null);
+  res.json({ success: true, ...out(row), ...await noveltyOf(req.user.id, next) });
 }));
 
 /** A saved Full Screening Report brought up to date with its edited review sheet */

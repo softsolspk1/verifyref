@@ -314,7 +314,8 @@ function plagiarismTab(body, pl, checkId) {
   }));
 }
 
-function noveltyTab(body, nv) {
+// (also shown at the foot of the Preliminary Review Sheet)
+export function noveltyTab(body, nv) {
   if (nv.error) { body.innerHTML = `<div class="card"><h3>Novelty &amp; citation outlook</h3><p class="muted">${esc(nv.error)}</p></div>`; return; }
   const s = nv.summary, f = nv.forecast, c = nv.components;
   const tone = s.band === 'high' ? 'low' : s.band === 'moderate' ? 'medium' : 'high';

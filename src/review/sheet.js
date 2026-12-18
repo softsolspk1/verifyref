@@ -97,7 +97,7 @@ const HEADINGS = {
   keywords: /^(?:key\s*words?|index terms)\b/i,
   introduction: /^(?:introduction|background)\s*:?$/i,
   methods: /^(?:materials?\s*(?:and|&)\s*methods?|methods?(?:\s*(?:and|&)\s*materials?)?|methodology|experimental(?:\s+(?:section|work|procedures?))?|patients and methods|study design and methods?)\s*:?$/i,
-  results: /^(?:results?)(?:\s*(?:and|&)\s*discussions?)?\s*:?$/i,
+  results: /^(?:results?)(?:\s*(?:and|&)\s*(?:discussions?|analys[ie]s))?\s*:?$/i,
   discussion: /^(?:discussions?)\s*:?$/i,
   conclusion: /^(?:conclusions?|concluding remarks)\s*:?$/i,
   references: /^(?:references?|bibliography|literature cited)\s*:?$/i

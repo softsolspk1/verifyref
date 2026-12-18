@@ -130,8 +130,8 @@ const PARAMS = {
   'abs-background': ['Clinical problem before knowledge gap', 'Logical narrative flaw: jumping straight to study aims without establishing the clinical/scientific relevance or what remains unknown.'],
   'abs-words': ['Abstract word count', 'Exceeding the 300-word ceiling, which causes indexing truncation in databases like PubMed.'],
   'abs-design': ['Experimental design in Abstract', 'Methodological opacity: not saying whether the study is randomized, observational, in vitro, in vivo, cross-sectional, or computational.'],
-  'abs-groups': ['Study group name consistency', 'Terminology drift: groups called "Group A/B" in the Abstract but "Control/High-dose" in the Methods/Results.'],
-  'abs-numbers': ['Abstract Results data vs. main Results data', 'Quantitative discrepancies between the Abstract Results and the main Results: sample sizes, means, SD/SEM, medians/IQR, percentages, confidence intervals, effect sizes, p-values, test values, rounding or units for the same parameter, and numbers in the Abstract missing from or contradicted by the main Results.'],
+  'abs-groups': ['Study group name consistency', 'Every group label in the Abstract against its counterpart in the Materials and Methods, Results, tables and figures: wording, spelling, abbreviations, case, dose or intervention descriptions and arm order; mismatched, renamed, swapped or inconsistently abbreviated group names.'],
+  'abs-numbers': ['Abstract Results data vs. main Results data', 'Sample sizes and group counts, primary values (means, medians, percentages, counts, rates, fold-changes, effect sizes), SD/SEM/IQR/ranges/CIs, test results and p-values, units and decimal rounding, group labels and endpoints, timeframes and doses: mismatched values, scales, directions or precision.'],
   'abs-text': ['Abstract Results text vs. main Results text', 'Narrative mismatches: a finding described in the Abstract as increasing, decreasing or significant when the main Results report a null effect or the opposite direction; over-stated claims; inconsistent group labels, doses, time points or outcome terms; findings added to or omitted from the Abstract.'],
   'p-values': ['Lowercase italicized p', 'Statistical notation errors: uppercase P, upright p, or inconsistent symbols across the text, tables and captions.'],
   liter: ["Capitalized liter ('L')", 'SI unit typography: lowercase l (confused with the numeral 1 or capital I) in ml, μl, l.'],
@@ -151,7 +151,7 @@ const PARAMS = {
   brackets: ['Adjacent parenthetical expressions', '(Group A) (n = 10) instead of (Group A; n = 10), while keeping [Abbreviation] (Citation).'],
   variation: ['Consistent data variation format', 'Switching between SD and SEM, or mixing Mean ± SD and Median/IQR for the same variable.'],
   'results-figures': ['Results text vs. figures (including supplementary)', 'Values stated in the Results text that differ from or cannot be found in the figures: bar heights, points, error bars, fold changes, percentages, sample counts, axis scales, units, group order, time points.'],
-  'results-tables': ['Results text vs. tables (including supplementary)', 'Values in the Results text that differ from or are absent from the tables: means, SD/SEM, medians, counts, percentages, CIs, p-values, totals, denominators, rounding, units.'],
+  'results-tables': ['Results text vs. tables (including supplementary)', 'Values in the Results text against the main and supplementary tables (sample sizes, means, medians, percentages, counts, SD/SEM, CIs, p-values, units, decimals, row/column-to-arm mapping) and the tables’ own arithmetic (totals, percentages of n, differences, fold-changes, rounding, GRIM): mismatched values, calculation errors, swapped entries, missing supplementary tables.'],
   'fig-order': ['Sequential figure citation', 'Fig. 3 cited before Fig. 2, a figure number skipped, or a figure never cited.'],
   'fig-panels': ['Bold top-left panel labels', 'Missing, misordered, unbolded or undescribed panel letters (A, B, C).'],
   'fig-captions': ['Self-contained figure captions', 'Captions without abbreviation definitions, SD/SEM, n, statistical tests or significance thresholds.'],
@@ -327,7 +327,13 @@ function hasNumber(x, nums) {
     return p < Math.max(d, e) && p >= 1 && Math.abs(w - v) <= 0.5 * 10 ** -p + 1e-9;
   });
 }
-const ans = (value, evidence, details = [], how = 'auto') => ({ value, auto: value, evidence: clip(evidence, 600), details: details.slice(0, 25).map(d => clip(d, 300)), how });
+/** The answers' wording for the journal: no "(read by AI)", "(the editor checks)" or "Ask the authors for" (18 Dec 2026) */
+const plain = s => String(s || '')
+  .replace(/\s*\((?:species )?read by AI(?: too)?(, minor)?\)/gi, (m, minor) => (minor ? ' (minor)' : ''))
+  .replace(/\s*\(the editor (?:checks|compares)\)/gi, '')
+  .replace(/\s*(?:[:;,–-]\s*)?(?:or\s+)?the editor (?:checks|compares)\b[^.;•]*/gi, '')
+  .replace(/\bAsk the authors for\s+/g, 'Send ').replace(/\bask the authors for\s+/g, 'send ');
+const ans = (value, evidence, details = [], how = 'auto') => ({ value, auto: value, evidence: clip(plain(evidence), 600), details: details.slice(0, 25).map(d => clip(plain(d), 300)), how });
 const COUNTRIES = /\b(?:USA|U\.S\.A\.?|United States|UK|U\.K\.|United Kingdom|England|Germany|France|Italy|Spain|Switzerland|Netherlands|Belgium|Sweden|Denmark|Norway|Finland|Austria|Ireland|Poland|Czech Republic|Hungary|Portugal|Greece|Turkey|T[üu]rkiye|Israel|Iran|Iraq|Saudi Arabia|UAE|United Arab Emirates|Qatar|Kuwait|Egypt|Nigeria|South Africa|Kenya|India|Pakistan|Bangladesh|Sri Lanka|Nepal|China|P\.?\s?R\.?\s?China|Japan|Korea|Republic of Korea|Taiwan|Hong Kong|Singapore|Malaysia|Thailand|Indonesia|Vietnam|Philippines|Australia|New Zealand|Canada|Mexico|Brazil|Argentina|Chile|Colombia|Russia|Ukraine)\b/;
 
 // ------------------------------------------------------------------ the Word file: runs with their formatting, tables
@@ -951,15 +957,15 @@ ${RULES}`;
 }
 
 /** The Abstract against the Methods and the Results (three comparisons side by side) -> { groups, text, methods } (each null when not read) */
-async function aiAbstract({ abstract, methods, results }) {
+async function aiAbstract({ abstract, methods, results, legends = '' }) {
   // each comparison reads its own part of a structured abstract: its Results (and Conclusion) against the Results, its
   // Methods against the Methods (the whole abstract made every comparison report a method sentence, 12 Dec 2026)
   const partOf = re => (abstract.match(re) || [])[1] || '';
   const absResults = partOf(/\b(?:results?|findings)\s*[:.]\s*([\s\S]*?)$/i) || abstract;
   const absMethods = partOf(/\b(?:methods?|materials and methods|design)\s*[:.]\s*([\s\S]*?)(?=\b(?:results?|findings)\s*[:.]|$)/i) || abstract;
   const [groups, text, meth] = await Promise.all([
-    aiCompare('group names', `same: the study groups (arms, treatment groups, cohorts, dose groups, control groups) are called by the same names in both texts (e.g. not "Group A/B" in the abstract but "Control/High-dose" in the other). Report ONLY group names that differ - nothing about methods, results or numbers; same is true and issues [] when the abstract names no groups.`,
-      ['Abstract', abstract, 3500], ['Materials and Methods and Results', `${methods}\n\n${results}`, 24000]),
+    aiCompare('group names', `same: every study group (arm, treatment group, cohort, dose group, control group) named in the abstract has its exact counterpart in the Materials and Methods, Results, tables and figure legends - the same wording, spelling, abbreviation, capitalisation, dose or intervention description and arm order (e.g. not "Group A/B" in the abstract but "Control/High-dose" in the other, not "200 mg/kg" in one and "250 mg/kg" in the other, not "STZ" in one and "Stz" in the other). Report ONLY group names that are mismatched, renamed, swapped or abbreviated inconsistently - nothing about methods, results or numbers; same is true and issues [] when the abstract names no groups.`,
+      ['Abstract', abstract, 3500], ['Materials and Methods, Results, tables and figure legends', `${methods}\n\n${results}${legends ? `\n\n${legends}` : ''}`, 26000]),
     aiCompare('abstract vs results', `same: ${PARAMS['abs-text'][1]} A finding of the abstract described with the opposite direction (higher / lower, increased / decreased), a significance the Results do not report, or a result the Results do not contain is a problem.`,
       ['Abstract’s Results', absResults, 3500], ['Results', results, 20000]),
     aiCompare('abstract vs methods', `same: ${PARAMS['methods-abstract'][1]} A method, assay, design, sample, dose or duration the abstract names that the Methods never describe (or describe differently) is a problem.`,
@@ -1368,7 +1374,132 @@ function quotesOf(text, kind) {
   return out;
 }
 
-const UNIT_OF = s => (String(s || '').match(/[([]\s*([^()[\]]{1,30}?)\s*[)\]]\s*$/) || String(s || '').match(/,\s*([^,]{1,20})$/) || [])[1] || '';
+/**
+ * A table's own arithmetic -> { checked, issues: [{ text, major }] }: each "n (%)" (or an n and a % column side by side)
+ * against its denominator (the column's "n = 86", the row's N column, else the block's sum), "Total" rows against the
+ * rows above, a change / difference / fold-change column against the two columns before it, and the GRIM test of mean
+ * scores (an integer scale's mean is some k / n). A last-digit rounding is minor, more is a calculation error
+ */
+function tableArithmetic(t, name) {
+  const rows = t.rows || [];
+  const issues = [];
+  let checked = 0;
+  if (rows.length < 2) return { checked, issues };
+  const lead = c => { const m = String(c || '').replace(/[↑↓]/g, '').match(/^\s*([−–-]?\d+(?:\.\d+)?)/); return m ? { v: Number(m[1].replace(/[−–]/, '-')), dp: (m[1].split('.')[1] || '').length } : null; };
+  const nPct = c => { const m = String(c || '').match(/^\s*(\d+)\s*\(\s*(\d+(?:\.\d+)?)\s*%?\s*\)\s*[*†‡#]?\s*$/); return m ? { n: +m[1], pct: +m[2], dp: (m[2].split('.')[1] || '').length, raw: m[2] } : null; };
+  const width = Math.max(...rows.map(r => r.length));
+  // the header rows: the first rows without data ("n (%)", "mean ± SD" or plain number cells)
+  const isData = r => r.slice(1).some(c => nPct(c) || /\d\s*±\s*\d/.test(c) || /^\s*\d+(?:\.\d+)?\s*%?\s*\*?$/.test(c));
+  let h = 0;
+  while (h < rows.length - 1 && h < 3 && !isData(rows[h])) h++;
+  const head = Array.from({ length: width }, (x, j) => rows.slice(0, Math.max(1, h)).map(r => r[j] || '').join(' ').replace(/\s+/g, ' ').trim());
+  const colN = head.map(x => { const m = x.match(/\b[nN]\s*=\s*(\d+)/); return m ? +m[1] : null; });
+  const tableN = (() => { const m = `${t.caption || ''} ${head.join(' ')}`.match(/\b[nN]\s*=\s*\d+/g); return m && m.length === 1 ? +m[0].match(/\d+/)[0] : null; })();
+  const nCol = head.findIndex(x => /^\s*N\s*$/.test(x));
+  const label = r => clip(r.find(c => c && !/^\s*[-–]?\s*$/.test(c)) || '', 50);
+  const off = (want, got, dp) => {
+    const d = Math.abs(want - got);
+    return d <= 0.5 * 10 ** -dp + 1e-9 ? null : { major: d > Math.max(0.15, 10 ** -dp + 1e-9) };
+  };
+  // blocks: the rows of one variable ("Age (Years)" then its rows; "PD-1-IC" over High, Intermediate, Low)
+  const body = rows.slice(h);
+  const blocks = [];
+  let cur = [];
+  body.forEach((r, i) => {
+    if (!isData(r)) { if (cur.length) blocks.push(cur); cur = []; }
+    else if (r[0] && cur.length && (cur.some(x => !x[0]) || (body[i + 1] && !body[i + 1][0]))) { blocks.push(cur); cur = [r]; }
+    else cur.push(r);
+  });
+  if (cur.length) blocks.push(cur);
+  // 1. "n (%)" cells
+  for (let j = 1; j < width; j++) {
+    for (const b of blocks) {
+      const cells = b.map(r => ({ r, c: nPct(r[j]) })).filter(x => x.c);
+      if (!cells.length) continue;
+      const sum = cells.reduce((s, x) => s + x.c.n, 0), pSum = cells.reduce((s, x) => s + x.c.pct, 0);
+      let blockN = null;
+      for (const { r, c } of cells) {
+        const rowN = nCol >= 0 ? lead(r[nCol])?.v : null;
+        if (rowN) blockN = rowN;
+        const cands = [colN[j], blockN, tableN].filter(Boolean);
+        if (!cands.length && cells.length >= 2 && Math.abs(pSum - 100) <= 1.5) cands.push(sum);
+        if (!cands.length) continue;
+        checked++;
+        const fits = cands.map(N => off((c.n / N) * 100, c.pct, c.dp));
+        if (fits.some(f => !f)) continue;
+        const major = fits.every(f => f.major), N = cands[0];
+        issues.push({ major, text: `${name}, ${label(r)} – ${clip(head[j], 40)}: ${c.n} (${c.raw}%) but ${c.n}/${N} is ${((c.n / N) * 100).toFixed(c.dp)}%${major ? '' : ' (rounding)'}` });
+      }
+    }
+  }
+  // 1b. an "n" column and a "%" column side by side (each block's n summed as the denominator, unless the column says n =)
+  for (let j = 1; h && j < width - 1; j++) {
+    if (!/^\s*n\s*$/i.test(rows[h - 1][j] || '') || !/^\s*%\s*$/.test(rows[h - 1][j + 1] || '')) continue;
+    for (const b of blocks) {
+      const cells = b.map(r => ({ r, n: lead(r[j]), p: lead(r[j + 1]) })).filter(x => x.n && x.p && Number.isInteger(x.n.v));
+      if (cells.length < 2) continue;
+      const N = colN[j] || cells.reduce((s, x) => s + x.n.v, 0);
+      if (!N) continue;
+      for (const x of cells) {
+        checked++;
+        const f = off((x.n.v / N) * 100, x.p.v, x.p.dp);
+        if (f) issues.push({ major: f.major, text: `${name}, ${label(x.r)} – ${clip(head[j], 40)}: n = ${x.n.v}, ${x.p.v.toFixed(x.p.dp)}% but ${x.n.v}/${N} is ${((x.n.v / N) * 100).toFixed(x.p.dp)}%${f.major ? '' : ' (rounding)'}` });
+      }
+    }
+  }
+  // 2. a Total row: the sum of the rows above it (back to the header or a row without data). An ANOVA table's Total is
+  // not the sum of its rows (a lack-of-fit and pure-error row are parts of the residual)
+  const intOf = c => nPct(c)?.n ?? (/^\s*\d+\s*$/.test(c || '') ? +c : null);
+  const anova = /\bdf\b|degrees? of freedom|sum of squares|mean squares?|\bF[- ]?value\b|lack of fit|residual/i.test(`${head.join(' ')} ${body.map(r => r[0]).join(' ')}`);
+  body.forEach((r, i) => {
+    if (anova || !/^\s*total\b/i.test(r[0] || '')) return;
+    const above = [];
+    for (let k = i - 1; k >= 0 && isData(body[k]) && !/^\s*total\b/i.test(body[k][0] || ''); k--) above.unshift(body[k]);
+    if (above.length < 2) return;
+    for (let j = 1; j < width; j++) {
+      const tot = intOf(r[j]), parts = above.map(x => intOf(x[j]));
+      if (tot == null || parts.some(p => p == null)) continue;
+      checked++;
+      const s = parts.reduce((a, b) => a + b, 0);
+      if (s !== tot) issues.push({ major: true, text: `${name}, ${clip(head[j], 40)}: Total ${tot} but the rows above add up to ${s} (${parts.join(' + ')})` });
+    }
+  });
+  // 3. a change / difference / fold-change column against the two numeric columns before it ("95% CI of the difference"
+  // is an interval, not a difference)
+  head.forEach((x, j) => {
+    const diff = /Δ|\bchange\b|\bdifference\b|\bdiff\.?(?!\w)|\bdelta\b/i.test(x) && !/^\s*(?:95\s*%\s*)?(?:CI|confidence)|%\s*change|percent/i.test(x);
+    const fold = /\bfold\b/i.test(x);
+    if ((!diff && !fold) || j < 2) return;
+    for (const r of body) {
+      const c = lead(r[j]), a = lead(r[j - 2]), b = lead(r[j - 1]);
+      if (!c || !a || !b || /\bp\b|effect|CI/i.test(`${head[j - 2]} ${head[j - 1]}`)) continue;
+      checked++;
+      if (diff) {
+        const tol = 0.5 * 10 ** -c.dp + 0.5 * 10 ** -a.dp + 0.5 * 10 ** -b.dp + 1e-9;
+        if (Math.abs(Math.abs(c.v) - Math.abs(b.v - a.v)) > tol) issues.push({ major: true, text: `${name}, ${label(r)} – ${clip(x, 40)}: ${r[j].trim()} but ${b.v} − ${a.v} = ${(b.v - a.v).toFixed(Math.max(a.dp, b.dp))}` });
+      } else if (a.v && Math.abs(c.v - b.v / a.v) > Math.max(0.5 * 10 ** -c.dp, 0.02 * Math.abs(b.v / a.v))) {
+        issues.push({ major: true, text: `${name}, ${label(r)} – ${clip(x, 40)}: ${r[j].trim()} but ${b.v} / ${a.v} = ${(b.v / a.v).toFixed(Math.max(2, c.dp))}` });
+      }
+    }
+  });
+  // 4. GRIM: the mean of a whole-number score (a scale, a count) over the column's n is some k / n
+  let lastLabel = '';
+  for (const r of body) {
+    if (r[0]) lastLabel = r[0];
+    if (!/\b(?:scores?|scale|likert|number of|no\. of)\b/i.test(lastLabel)) continue;
+    for (let j = 1; j < width; j++) {
+      const N = colN[j];
+      const m = String(r[j] || '').match(/^\s*(\d+\.(\d{1,2}))\s*±/);
+      if (!N || !m || N >= 10 ** m[2].length) continue;
+      const v = +m[1], d = m[2].length, k = Math.round(v * N);
+      checked++;
+      if (![k - 1, k, k + 1].some(x => Math.abs(+(x / N).toFixed(d) - v) < 1e-9)) issues.push({ major: false, text: `${name}, ${clip(lastLabel, 40)} – ${clip(head[j], 40)}: a mean of ${m[1]} is not possible for whole-number scores of ${N} participants (GRIM test)` });
+    }
+  }
+  return { checked, issues };
+}
+
+const UNIT_OF =s => (String(s || '').match(/[([]\s*([^()[\]]{1,30}?)\s*[)\]]\s*$/) || String(s || '').match(/,\s*([^,]{1,20})$/) || [])[1] || '';
 const normUnit = u => String(u || '').toLowerCase().replace(/\s+/g, '').replace(/μ|µ/g, 'u').replace(/[·⋅]/g, '.').replace(/litre|liter/g, 'l');
 const CONTENT = w => w.length >= 4 && !/^(?:with|from|that|this|than|were|each|after|time|value|values|level|levels|rate|unit|units|total|mean|data)$/.test(w);
 
@@ -1626,7 +1757,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   // species names, side by side with the rules
   const resultsText = withoutTables(results || '');
   const discText = withoutTables(discussion);
-  const abstractAiP = abstract && (methods || resultsText) ? aiAbstract({ abstract, methods, results: resultsText }) : Promise.resolve(null);
+  const abstractAiP = abstract && (methods || resultsText) ? aiAbstract({ abstract, methods, results: resultsText, legends: [...tables.map(t => t.rows.map(r => r.join(' | ')).join('\n')), ...lines.filter(l => /^\s*(?:Fig(?:ure)?s?\.?|Table)\s*S?\d+/i.test(l))].join('\n').slice(0, 6000) }) : Promise.resolve(null);
   const sectionsAiP = resultsText || discText ? aiSections({ intro, methods, results: resultsText, discussion: discText, conclusion: withoutTables(conclusion), abstract }) : Promise.resolve(null);
   const namesP = docx ? aiNames({ title, abstract, methods, results: resultsText }) : Promise.resolve(null);
   // the figures of the Word file and their reading by the vision model, started now: it runs beside the text readings
@@ -1726,23 +1857,79 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
     items['abs-words'] = ans(!abstract ? 'no' : n <= 300 ? 'yes' : 'no', abstract ? `${n} words (at most 300)` : 'No abstract was found');
   }
   {
-    // the numbers of the abstract's Results part must be in the Results section (its text or its tables)
-    // an abstract without a "Results:" part: its numbers after the methods (an unstructured abstract states the
-    // results without a heading)
+    // the data of the abstract's Results part against the main Results (its text, tables and figure legends): the values
+    // (means, percentages, fold-changes, CIs, p-values) with their units and precision, and the sample sizes, group
+    // counts, doses and timeframes (stated in the Methods too). An abstract without a "Results:" part: its numbers after
+    // the methods (an unstructured abstract states the results without a heading). An abstract giving n, doses and days
+    // but no decimals was answered N/A (18 Dec 2026)
     const rm = abstract.match(/\b(?:results?|findings)\s*[:.]\s*([\s\S]*?)(?=\b(?:conclusions?|interpretation)\s*[:.]|$)/i) || abstract.match(/(?:^|\n)\s*(?:results?|findings)\s*\n([\s\S]*?)(?=\n\s*conclusions?\b|$)/i);
     const structured = !!rm;
     const absRes = rm ? rm[1] : abstract.replace(/\b(?:conclusions?|interpretation)\s*[:.][\s\S]*$/i, '');
     const tableText = tables.map(t => t.rows.flat().join(' ')).join(' ');
-    const where = `${results} ${discussion} ${conclusion} ${tableText}${structured ? '' : ` ${methods}`}`;
-    const nums = uniq((absRes.match(/(?<![\w.,−-])\d+(?:\.\d+)?(?:\s*%)?/g) || []).map(x => x.replace(/\s+/g, ''))
-      .filter(x => /\.|%/.test(x) && !/^0\.0[15]$|^0\.001$/.test(x)));
-    // found with or without its %, and at its value ("72.84%" in the abstract, "72.84 ± 0.65%" in the Results; "60.0%" and "60%")
-    const have = numbersIn(where);
-    const missing = nums.filter(x => !hasNumber(x, have));
+    const capText = lines.filter(l => /^\s*(?:Fig(?:ure)?s?\.?|Table)\s*S?\d+/i.test(l)).join('\n');
+    // number words as digits ("four groups", "six rats per group")
+    const NUMW = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20, thirty: 30, sixty: 60, ninety: 90 };
+    const digits = t => String(t || '').replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|sixty|ninety)\b/gi, w => String(NUMW[w.toLowerCase()]));
+    const where = digits(`${results} ${discussion} ${conclusion} ${tableText} ${capText}${structured ? '' : ` ${methods}`}`);
+    const whereAll = digits(`${where} ${methods}`);
+    const UNIT = '%|-?fold|mg\\/kg(?:\\/day)?|g\\/kg(?:\\/day)?|mL\\/kg(?:\\/day)?|[µμ]g\\/mL|mg\\/mL|mg\\/dL|mg\\/L|g\\/L|mmol\\/L|[µμ]mol\\/L|nmol\\/L|[µμ]M|nM|mM|ng\\/mL|pg\\/mL|U\\/L|IU(?:\\/(?:day|kg|L|mL))?|mg|[µμ]g|ng|kg|g|mL|[µμ]L|L|°C|days?|weeks?|months?|years?|hours?|h|min(?:utes)?|patients|participants|subjects|rats|mice|rabbits|animals|cases|samples|isolates|strains|women|men|children|groups?|arms?|cohorts?';
+    const TIMEORCOUNT = /^(?:days?|weeks?|months?|years?|hours?|h|min(?:utes)?|patients|participants|subjects|rats|mice|rabbits|animals|cases|samples|isolates|strains|women|men|children|groups?|arms?|cohorts?|mg\/kg(?:\/day)?|g\/kg(?:\/day)?|mL\/kg(?:\/day)?|IU.*)$/i;
+    const norm = u => String(u || '').toLowerCase().replace(/μ/g, 'µ').replace(/^-/, '').replace(/s$/, '').replace(/^(?:hour|h)$/, 'h').replace(/^minute$/, 'min');
+    const occurrences = (text, re) => [...text.matchAll(re)];
+    const valRe = new RegExp(`(?<![\\w.,−/-])(\\d+(?:\\.\\d+)?)\\s*(${UNIT})?(?![\\w/])`, 'g');
+    const absD = digits(absRes);
+    const data = [];
+    for (const m of absD.matchAll(valRe)) {
+      const x = m[1], u = m[2] || '';
+      const before = absD.slice(Math.max(0, m.index - 8), m.index);
+      const isN = /\bn\s*=\s*$/i.test(before);
+      const isP = /\bp\s*[=<>≤≥]\s*$/i.test(before);
+      if (/^0\.0[15]$|^0\.001$/.test(x) && isP) continue; // the significance threshold, not a result
+      if (!x.includes('.') && !u && !isN) continue; // a bare integer (a year, a list number) is not data
+      if (/^(?:19|20)\d\d$/.test(x) && !u) continue;
+      if (data.some(d => d.x === x && norm(d.u) === norm(u))) continue;
+      data.push({ x, u, isN, isP, at: m.index, kind: isN || (u && TIMEORCOUNT.test(u)) ? 'design' : 'value' });
+    }
+    const missing = [], units = [], minor = [];
+    const sayOf = d => `${d.isN ? 'n = ' : ''}${d.x}${d.u ? `${/^%|^-?fold/.test(d.u) ? '' : ' '}${d.u}` : ''}`;
+    for (const d of data) {
+      const base = d.kind === 'design' ? whereAll : where;
+      const ctx = `“${around(absRes, Math.max(0, absD.indexOf(d.x, Math.max(0, d.at - 5))), d.x.length, 120)}”`;
+      if (d.isN) {
+        // n = 6: "n = 6", "6 rats per group", "6 in each group" in the Methods, Results or legends
+        const ok = new RegExp(`\\bn\\s*=\\s*${escRe(d.x)}\\b|(?<![\\w.])${escRe(d.x)}\\s+(?:[\\w-]+\\s+){0,3}(?:per|in each|each)\\b|(?<![\\w.])${escRe(d.x)}\\s+(?:patients|participants|subjects|rats|mice|rabbits|animals)\\b`, 'i').test(base);
+        if (!ok) missing.push(`Not found in the Methods, Results or legends: n = ${d.x} – ${ctx}`);
+        continue;
+      }
+      if (d.kind === 'design') {
+        // a dose, a time or a count with its unit: the same number with the same unit ("60 days", "2 g/kg/day", "4 groups")
+        const occ = occurrences(base, new RegExp(`(?<![\\w.,−/-])${escRe(d.x)}\\s*(${UNIT})?(?![\\w/])`, 'g')).map(m => norm(m[1]));
+        const same = occ.some(u => u === norm(d.u) || (norm(d.u).startsWith(u) && u.length >= 4) || (u.startsWith(norm(d.u)) && norm(d.u).length >= 4));
+        if (!same) (occ.some(Boolean) ? units : missing).push(occ.some(Boolean) ? `${sayOf(d)} in the abstract, but ${d.x} is given as ${uniq(occ.filter(Boolean)).map(u => `${d.x} ${u}`).join(', ')} in the Methods / Results – ${ctx}` : `Not found in the Methods, Results or legends: ${sayOf(d)} – ${ctx}`);
+        continue;
+      }
+      // a result value: the same number (or the same rounded), and the same unit where both give one
+      const nums = numbersIn(base);
+      if (!hasNumber(d.x, nums)) { missing.push(`Not found in the Results: ${sayOf(d)} – ${ctx}`); continue; }
+      if (!nums.includes(d.x.replace(/%$/, ''))) {
+        const dd = (d.x.split('.')[1] || '').length;
+        const near = nums.find(n => n !== d.x && hasNumber(d.x, [n]));
+        if (near) minor.push(`Minor (for the editor): ${d.x} in the abstract, ${near} in the Results (rounded to ${dd} decimal place(s)) – ${ctx}`);
+      }
+      if (d.u && !/^%$/.test(d.u)) {
+        const occ = occurrences(base, new RegExp(`(?<![\\w.,−/-])${escRe(d.x)}\\s*(${UNIT})?(?![\\w/])`, 'g')).map(m => norm(m[1]));
+        if (occ.length && occ.every(Boolean) && !occ.includes(norm(d.u))) units.push(`${sayOf(d)} in the abstract, but ${uniq(occ).map(u => `${d.x} ${u}`).join(', ')} in the Results – ${ctx}`);
+      }
+    }
     const part = structured ? 'the abstract’s Results' : 'the abstract';
-    items['abs-numbers'] = !absRes.trim() ? ans('na', 'No abstract to compare') : !nums.length ? ans('na', `No data in ${part}`) :
-      ans(missing.length ? 'no' : 'yes', missing.length ? `${missing.length} of ${nums.length} numbers in ${part} are not in the Results section or its tables` : `All ${nums.length} numbers of ${part} are in the Results section or its tables`,
-        missing.map(x => `Not found in the Results: ${x} – “${around(absRes, absRes.indexOf(x), x.length, 120)}”`));
+    const kinds = [data.some(d => d.kind === 'value') && `${data.filter(d => d.kind === 'value').length} value(s)`, data.some(d => d.isN) && 'sample size(s)', data.some(d => d.kind === 'design' && !d.isN) && 'doses, timeframes and group counts'].filter(Boolean);
+    const compared = data.length ? [`Compared: ${listOf(data.map(sayOf), 15)}`] : [];
+    const bad = missing.length + units.length;
+    items['abs-numbers'] = !abstract.trim() ? ans('no', 'No abstract was found')
+      : !`${results || ''}${discussion || ''}`.trim() ? (narrative ? ans('na', 'Narrative review: no separate Results section to compare with the abstract') : ans('no', 'No Results section was found to compare with the abstract'))
+        : !data.length ? ans('yes', `${structured ? 'The abstract’s Results state' : 'The abstract states'} its findings in words, without values, sample sizes or doses: nothing in it can differ from the Results’ data (its statements are compared in the next point)`)
+          : ans(bad ? 'no' : 'yes', bad ? `${bad} of ${data.length} data point(s) of ${part} not matching the main Results${units.length ? ` (${units.length} with another unit)` : ''}` : `All ${data.length} data point(s) of ${part} (${kinds.join(', ')}) match the main Results, tables and legends${minor.length ? `; ${minor.length} rounded differently` : ''}`,
+            [...missing, ...units, ...minor, ...compared]);
   }
   {
     // the Abstract's Results statements against the main Results (direction, significance, groups, doses, time points)
@@ -1912,31 +2099,93 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   }
 
   {
-    // the study groups named in the abstract ("Group II", "group A") must be named so in the Methods / Results
-    const labels = uniq([...abstract.matchAll(/\b(?:groups?|arms?)\s+((?:[IVX]{1,4}|[A-H]|\d{1,2})(?:\s*(?:,|and|&|–|-)\s*(?:[IVX]{1,4}|[A-H]|\d{1,2}))*)\b/g)].flatMap(m => m[1].split(/\s*(?:,|and|&|–|-)\s*/).map(x => x.trim())).filter(Boolean));
+    // the study groups of the abstract against the Materials and Methods, Results, tables and figure legends: their labels
+    // ("Group II"), their names ("the control group", "the A+T group") and the arms listed after "randomized to 4 groups:"
+    // with their doses ("ethanol + J. regia oil (2 mL/kg/day)"), in wording, spelling, abbreviation, case and order. A
+    // study whose groups were listed, not labelled, was answered N/A (18 Dec 2026)
+    const tableText = tables.map(t => t.rows.flat().join(' ')).join('\n');
+    const capText = lines.filter(l => /^\s*(?:Fig(?:ure)?s?\.?|Table)\s*S?\d+/i.test(l)).join('\n');
     const rest = `${methods}\n${results}`;
-    const lost = labels.filter(l => !new RegExp(`\\b(?:groups?|arms?)\\s+(?:(?:[IVX]{1,4}|[A-H]|\\d{1,2})\\s*(?:,|and|&|–|-)\\s*)*${escRe(l)}\\b`, 'i').test(rest));
-    const ruleIssues = lost.map(l => `Abstract: “Group ${l}” – not named so in the Materials and Methods or Results`);
-    const groupWords = /\b(?:groups?|arms?|cohorts?)\b/i.test(abstract);
-    // groups named by words, not letters ("the control group", "high-dose groups", "the metformin-treated group"): the
-    // naming words must stand in the Methods or Results too
+    const elsewhere = `${rest}\n${tableText}\n${capText}`;
+    const elseL = elsewhere.toLowerCase().replace(/[-‐–]/g, ' ');
+    const hasWord = w => elseL.includes(w.length > 5 ? w.slice(0, -1) : w);
+    const issues0 = [], minor0 = [], compared = [];
+    // 1. labels: "Group II", "groups A and B"
+    const labels = uniq([...abstract.matchAll(/\b(?:groups?|arms?)\s+((?:[IVX]{1,4}|[A-H]|\d{1,2})(?:\s*(?:,|and|&|–|-)\s*(?:[IVX]{1,4}|[A-H]|\d{1,2}))*)\b/g)].flatMap(m => m[1].split(/\s*(?:,|and|&|–|-)\s*/).map(x => x.trim())).filter(Boolean));
+    const ROMAN = { I: 1, II: 2, III: 3, IV: 4, V: 5, VI: 6, VII: 7, VIII: 8, IX: 9, X: 10 };
+    const labelled = l => new RegExp(`\\b(?:groups?|arms?)\\s+(?:(?:[IVX]{1,4}|[A-H]|\\d{1,2})\\s*(?:,|and|&|–|-)\\s*)*${escRe(l)}\\b`, 'i').test(elsewhere);
+    for (const l of labels) {
+      compared.push(`Group ${l}`);
+      if (labelled(l)) continue;
+      const other = ROMAN[l] ? String(ROMAN[l]) : (Object.entries(ROMAN).find(([, v]) => String(v) === l) || [])[0];
+      issues0.push(other && labelled(other) ? `Abstract: “Group ${l}” – written “Group ${other}” in the Materials and Methods / Results: use one numbering` : `Abstract: “Group ${l}” – not named so in the Materials and Methods, Results, tables or figure legends`);
+    }
+    // 2. names: "the control group", "high-dose groups", "the metformin-treated group" (the naming words must stand
+    // elsewhere too), and abbreviated groups ("the A+T group", "(STZ group)": the abbreviation as written)
     const GROUP_SKIP = /^(?:the|a|an|each|all|both|every|two|three|four|five|six|seven|eight|nine|ten|\d+|other|same|different|respective|study|age|treatment|experimental|these|those|its|their|our|per|of|in|into|and|or|to|vs|versus|between|with|than|was|were|five|several|separate|equal|following)$/i;
-    // (the words just before "group", back to the first article, number or verb: "were allocated to the control group" -> "control")
     const STOP = w => GROUP_SKIP.test(w) || /ly$/i.test(w) || /^(?:divided|allocated|assigned|randomi[sz]ed|received|receiving|compared|included|enrolled|given|placed|distributed|categori[sz]ed|classified|split)$/i.test(w);
     const nameOf = s => { const out = []; for (const w of s.trim().split(/\s+/).reverse()) { if (STOP(w.replace(/[^\w-]/g, '')) || out.length === 2) break; out.unshift(w.replace(/[^\w-]/g, '')); } return out.join(' '); };
-    const named = uniq([...abstract.matchAll(/((?:[A-Za-zα-ω0-9][\w-]*\s+){1,3})(?:groups?|arms?|cohorts?)\b/g)].map(m => nameOf(m[1])).filter(n => n.length >= 4));
-    const restL = rest.toLowerCase().replace(/[-‐–]/g, ' ');
-    const missingName = named.filter(n => !n.toLowerCase().replace(/[-‐–]/g, ' ').split(/\s+/).every(w => restL.includes(w.length > 5 ? w.slice(0, -1) : w)));
+    const named = uniq([...abstract.matchAll(/((?:[A-Za-zα-ω0-9][\w-]*\s+){1,3})(?:groups?|arms?|cohorts?)\b/g)].map(m => nameOf(m[1])).filter(n => n.length >= 4 && !/^[A-Z0-9+\-]+$/.test(n)));
+    for (const n of named) {
+      compared.push(`${n} group`);
+      if (!n.toLowerCase().replace(/[-‐–]/g, ' ').split(/\s+/).every(hasWord)) issues0.push(`Abstract: “${around(abstract, abstract.toLowerCase().indexOf(n.toLowerCase()), n.length, 120)}” – the “${n}” group is not named so in the Materials and Methods, Results, tables or figure legends`);
+    }
+    const abbrs = uniq([...abstract.matchAll(/(?<![\w+-])([A-Z][A-Za-z0-9]*(?:\s*[+/]\s*[A-Z][A-Za-z0-9]*)*)\s+(?:groups?|arms?)\b/g)].map(m => m[1]).filter(a => /[A-Z].*[A-Z+]|^[A-Z]{2,}/.test(a) && !/^(?:Group|Groups|The|All|Each|Both)$/.test(a)));
+    for (const a of abbrs) {
+      compared.push(`${a} group`);
+      const re = new RegExp(`(?<![\\w+])${escRe(a).replace(/\\\+/g, '\\s*\\+\\s*')}(?![\\w+])`);
+      if (re.test(elsewhere)) continue;
+      if (new RegExp(`(?<![\\w+])${escRe(a).replace(/\\\+/g, '\\s*\\+\\s*')}(?![\\w+])`, 'i').test(elsewhere)) minor0.push(`Abstract: “${a} group” – written in another case in the Materials and Methods / Results`);
+      else issues0.push(`Abstract: “${a} group” – the abbreviation “${a}” is not used for a group in the Materials and Methods, Results, tables or figure legends`);
+    }
+    // 3. the arms listed after "randomized / divided into 4 groups:" with their doses, and their order in the Methods
+    const LIST = /\b(?:randomi[sz]ed|divided|allocated|assigned|distributed|grouped|categori[sz]ed|split|stratified|enrolled)\s+(?:equally\s+|randomly\s+)?(?:in)?to\s+(?:the\s+following\s+)?(?:\d+|two|three|four|five|six|seven|eight)\s+(?:[\w-]+\s+){0,2}(?:groups?|arms?|cohorts?)\b[^:;]{0,60}?[:;]\s*([\s\S]+?)(?:\.\s+(?=[A-Z][a-z])|\.\s*$|$)/i;
+    const splitTop = s => { const out = []; let d = 0, cur = ''; for (const ch of s) { if (ch === '(' || ch === '[') d++; if (ch === ')' || ch === ']') d--; if (ch === ',' && !d) { out.push(cur); cur = ''; } else cur += ch; } out.push(cur); return out.flatMap(x => (/\(/.test(x) ? [x] : x.split(/\s+and\s+(?=[a-zA-Z])/))).map(x => x.replace(/^\s*(?:and|or)\s+/i, '').replace(/^\s*(?:\(?[ivx]+\)|\(?[a-h]\)|\d+\))\s*/i, '').trim()).filter(Boolean); };
+    const lm = abstract.match(LIST);
+    const arms = lm ? splitTop(lm[1]).filter(x => !/^(?:all|each|both|which|respectively|for|with|that|then|who|where)\b/i.test(x) && words(x) <= 10) : [];
+    const ARM_SKIP = /^(?:the|and|with|plus|group|groups|treated|treatment|received|receiving|alone|only|per|day|daily)$/i;
+    const armWords = arms.map(a => (a.replace(/\([^)]*\)/g, ' ').toLowerCase().match(/[a-zα-ω][a-zα-ω-]{2,}/g) || []).filter(w => !ARM_SKIP.test(w)));
+    const DOSE = /(\d+(?:\.\d+)?)\s*(mg\/kg(?:\/day|\/d)?|g\/kg(?:\/day|\/d)?|mL\/kg(?:\/day|\/d)?|[µμ]g\/kg(?:\/day)?|IU(?:\/(?:day|kg))?|mg|[µμ]g|g|mL|%)(?![\w/])/gi;
+    arms.forEach((a, k) => {
+      compared.push(a);
+      const lost = armWords[k].filter(w => !hasWord(w));
+      if (lost.length) issues0.push(`Abstract arm “${clip(a, 80)}” – ${lost.map(w => `“${w}”`).join(', ')} not used for any group in the Materials and Methods, Results, tables or figure legends`);
+      for (const d of a.matchAll(DOSE)) {
+        // "2 mL/kg/day", "2 mL/kg per day", "2 mL/kg daily" and "2 mL/kg" are one dose
+        const unit = d[2].replace(/μ/g, 'µ');
+        const core = escRe(unit.replace(/\/(?:day|d)$/i, '')).replace(/\\\//g, '\\s*\\/\\s*').replace(/µ/g, '[µμ]');
+        const re = new RegExp(`(?<![\\w.])${escRe(d[1])}\\s*${core}(?![a-z])`, 'i');
+        if (!re.test(rest)) issues0.push(`Abstract arm “${clip(a, 80)}” – the dose ${d[1]} ${unit} is not given so in the Materials and Methods or Results`);
+      }
+      // an abbreviation or a description in brackets ("normal control (NC)", "control (vehicle)")
+      for (const p of a.matchAll(/\(([^()\d]{1,40})\)/g)) {
+        const q = p[1].trim();
+        if (/^[A-Z][A-Z0-9+-]{1,9}$/.test(q)) { if (!new RegExp(`\\b${escRe(q)}\\b`).test(elsewhere)) (new RegExp(`\\b${escRe(q)}\\b`, 'i').test(elsewhere) ? minor0 : issues0).push(`Abstract arm “${clip(a, 80)}” – the abbreviation “${q}” is ${new RegExp(`\\b${escRe(q)}\\b`, 'i').test(elsewhere) ? 'written in another case' : 'not used'} in the Materials and Methods / Results`); }
+        else if (!q.toLowerCase().split(/\s+/).filter(w => w.length >= 3).every(hasWord)) minor0.push(`Abstract arm “${clip(a, 80)}” – “${q}” is not used for this group in the Materials and Methods / Results`);
+      }
+    });
+    // the order of the arms: their own words in the Methods' group description
+    const gm = methods.search(/\b(?:divided|allocated|assigned|randomi[sz]ed|distributed|grouped)\b[^.]{0,80}\b(?:groups?|arms?)\b/i);
+    if (arms.length >= 3 && gm >= 0) {
+      const win = methods.slice(gm, gm + 2000).toLowerCase();
+      const own = armWords.map((ws, k) => ws.filter(w => armWords.every((o, j) => j === k || !o.includes(w))));
+      const pos = own.map(ws => (ws.length ? Math.min(...ws.map(w => win.indexOf(w)).filter(i => i >= 0), Infinity) : null));
+      const placed = pos.map((p, k) => [p, k]).filter(([p]) => p != null && p !== Infinity);
+      if (placed.length >= 3 && placed.some(([p], i) => i && p < placed[i - 1][0])) minor0.push(`The arms are listed in another order in the Materials and Methods than in the abstract (${arms.map(a => clip(a.replace(/\([^)]*\)/g, '').trim(), 30)).join('; ')})`);
+    }
+    const groupWords = /\b(?:groups?|arms?|cohorts?)\b/i.test(abstract);
+    const studyGroups = groupWords || /\b(?:control|placebo|vehicle|sham|treated|untreated)\b/i.test(abstract) || /\b(?:divided|allocated|assigned|randomi[sz]ed|distributed)\b[^.]{0,80}\b(?:groups?|arms?)\b|\b(?:control|placebo|vehicle|sham|treatment)\s+groups?\b/i.test(rest);
+    const minors = minor0.map(m => `Minor (for the editor): ${m}`);
+    const extra = compared.length ? [`Groups compared: ${listOf(uniq(compared), 12)}`] : [];
     const ruleGroups = () => {
-      if (ruleIssues.length || missingName.length) return ans('no', `${ruleIssues.length + missingName.length} group name(s) of the abstract not used in the Materials and Methods / Results`, [...ruleIssues, ...missingName.map(n => `Abstract: “${around(abstract, abstract.toLowerCase().indexOf(n.toLowerCase()), n.length, 120)}” – the “${n}” group is not named so in the Materials and Methods or Results`)]);
-      if (labels.length || named.length) return ans('yes', `Groups named the same in the Abstract and the Materials and Methods / Results: ${[...labels.map(l => `Group ${l}`), ...named.map(n => `${n} group`)].join(', ')}`);
-      return groupWords ? ans('yes', 'The abstract gives no group names that could differ from the other sections (the groups are described, not named)') : ans('na', 'The abstract names no study groups');
+      if (issues0.length) return ans('no', `${issues0.length} group name(s) of the abstract not matching the Materials and Methods, Results, tables or figure legends`, [...issues0, ...minors, ...extra]);
+      if (compared.length) return ans('yes', `The ${uniq(compared).length} group(s) of the abstract are named the same in the Materials and Methods, Results, tables and figure legends${minors.length ? `; ${minors.length} minor point(s)` : ''}`, [...minors, ...extra]);
+      return studyGroups ? ans('yes', 'The abstract mentions the study groups without naming them (no labels, names or arms to differ from the other sections)') : ans('na', 'No study groups, arms or controls in the abstract or the Materials and Methods');
     };
     if (!abstract) items['abs-groups'] = ans('no', 'No abstract was found');
-    else if (abstractAi?.groups) {
-      const issues = [...ruleIssues, ...shown(abstractAi.groups.issues, [['aQuote', 'Abstract', abstract, 5], ['bQuote', 'Methods / Results', rest, 5]])];
-      items['abs-groups'] = !groupWords && abstractAi.groups.same && !issues.length ? ans('na', 'The abstract names no study groups (read by AI)', [], 'ai')
-        : aiPoint(abstractAi.groups.same, issues, 'The groups are named the same in the Abstract, Methods and Results', 'group name(s) differing between the Abstract and the other sections', labels.length ? [`Groups named in the abstract: ${labels.map(l => `Group ${l}`).join(', ')}`] : []);
+    else if (abstractAi?.groups && (studyGroups || compared.length)) {
+      const ai8 = shown(abstractAi.groups.issues, [['aQuote', 'Abstract', abstract, 5], ['bQuote', 'Methods / Results', elsewhere, 5]]);
+      items['abs-groups'] = aiPoint(abstractAi.groups.same, [...issues0, ...ai8, ...minor0.map(text => ({ text, major: false }))], compared.length ? `The ${uniq(compared).length} group(s) of the abstract are named the same in the Materials and Methods, Results, tables and figure legends` : 'The groups are named the same in the Abstract, Methods and Results', 'group name(s) differing between the Abstract and the other sections', extra);
       if (items['abs-groups'].value == null) items['abs-groups'] = ruleGroups();
     } else items['abs-groups'] = ruleGroups();
   }
@@ -2188,17 +2437,38 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   }
   items['results-figures'] = ans(null, 'The values drawn in the figures cannot be read from the file: the editor compares the Results text with each figure', [], 'manual');
   {
-    if (!tables.length) items['results-tables'] = word ? ans('na', 'The manuscript has no tables') : ans(null, 'The tables can only be read from a Word file: the editor compares them with the Results', [], 'manual');
-    else {
+    // the tables the manuscript has: those read from the Word file, and those only captioned or cited (pasted as pictures)
+    const R1 = withoutTables(results || main);
+    const Q = quotesOf(R1, 'table');
+    const captioned = uniq(lines.filter(l => /^\s*Table\s*\d+\s*[.:–-]/i.test(l)).map(l => +l.match(/\d+/)[0]));
+    const readNos = uniq(tables.filter(t => t.number != null).map(t => t.number));
+    const allNos = uniq([...readNos, ...captioned, ...Q.keys()]).sort((a, b) => a - b);
+    // supplementary tables cited in the Results but not in the file
+    const suppCited = uniq([...R1.matchAll(/\b(?:Supplementary\s+)?Tables?\s*(S\d+)/gi)].map(m => m[1].toUpperCase()));
+    const suppHave = new Set(lines.filter(l => /^\s*(?:Supplementary\s+)?Table\s*S\d+\s*[.:–-]/i.test(l)).map(l => l.match(/S\d+/i)[0].toUpperCase()));
+    const suppLines = suppCited.filter(s => !suppHave.has(s)).map(s => `Table ${s}: cited in the Results but not in the file – its values cannot be compared until the supplementary file is sent`);
+    const quoted = n => { const q = Q.get(n); return q ? q.values.map(v => v.x) : []; };
+    const unreadLine = n => `Table ${n}: ${quoted(n).length ? `the Results quote ${listOf(quoted(n), 10)} from it` : 'cited without values'} – the table is a picture (or embedded object) in the file, so its cells cannot be read`;
+    if (!tables.length) {
+      items['results-tables'] = !allNos.length && !suppCited.length ? ans('na', 'The manuscript has no tables and the Results cite none')
+        : ans(null, `${allNos.length ? `${allNos.map(n => `Table ${n}`).join(', ')} ${word ? 'cannot be read from the file (pasted as pictures or embedded objects)' : 'can only be read from a Word file'}` : 'Only supplementary tables are cited'}: the values the Results quote from them are listed for comparison`,
+          [...allNos.map(unreadLine), ...suppLines], 'manual');
+    } else {
       // numbers in Results sentences that cite a table must be in that table. The tables' own text (the text of the
       // Word file holds them too) is left out, and a sentence whose values are none of the table's (an equation, a
       // value from elsewhere that cites the table for context) is not a quotation of it
-      const R1 = withoutTables(results || main);
-      const bad = [];
+      const bad = [], swapped = [];
       let checked = 0;
       const context = new Set(); // sentences citing a table for context: their values are none of the table's
-      const sentences = sentencesOf(R1);
-      for (const s of sentences) {
+      // a table's columns and the words naming only that column ("Multimodal rehabilitation group (n=86)": multimodal,
+      // rehabilitation), for a value quoted with one group's name but standing under another group's column
+      const GENERIC = /^(?:group|groups|treatment|treated|mean|means|value|values|before|after|baseline|total|week|weeks|days?|month|months|post|pre|score|scores|level|levels|indicators?|parameters?|characteristics|variables?|effect|size|difference|p-value)$/i;
+      const columnsOf = t => {
+        const head = Array.from({ length: Math.max(...t.rows.map(r => r.length)) }, (x, j) => t.rows.slice(0, 2).map(r => r[j] || '').join(' '));
+        const ws = head.map(hd => new Set((hd.toLowerCase().match(/[a-zα-ω][a-zα-ω-]{3,}/g) || []).filter(w => !GENERIC.test(w))));
+        return head.map((hd, j) => ({ j, own: [...ws[j]].filter(w => ws.every((o, k) => k === j || !o.has(w))) }));
+      };
+      for (const s of sentencesOf(R1)) {
         // a table row, or an equation citing the table ("Y = 3.8868 + 0.0255A − 0.0538B ...")
         if ((s.match(/\t/g) || []).length >= 3 || /\bequation\b/i.test(s) || (s.match(/\d\s*[A-Z]{0,2}\s*[+−–-]\s*\d+\.\d+/g) || []).length >= 3) continue;
         // each number belongs to the citation that follows it ("45.2 U/L (Table 1) ... 32.5% (Fig. 2)")
@@ -2212,7 +2482,8 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
           // citation (G.P isofraxidin, 8 Dec 2026: 10 tables, "the Results text quotes no values from them")
           if (!/\d\.\d|\d\s*%/.test(seg) && ci === cites.length - 1) seg = s.slice(from);
           const n = +c[1];
-          const tt = tables.filter(t => t.number === n).map(t => t.rows.flat().join(' | ')).join(' | ');
+          const ts = tables.filter(t => t.number === n);
+          const tt = ts.map(t => t.rows.flat().join(' | ')).join(' | ');
           if (!tt) continue;
           const have = numbersIn(tt);
           // p-values and test statistics are not table values ("p = 0.601", "χ² = 8.78", "r = 0.554")
@@ -2222,13 +2493,22 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
           if (xs.length >= 3 && miss.length >= xs.length * 0.7) { context.add(s); continue; }
           checked += xs.length;
           for (const x of miss) bad.push(`${x} (Table ${n}): “${clip(s, 160)}”`);
+          // one value quoted with one group's name, standing in the table only under another group's column
+          const found = xs.filter(x => hasNumber(x, have));
+          if (found.length === 1 && ts.length === 1) {
+            const cols = columnsOf(ts[0]);
+            const segL = seg.toLowerCase();
+            const named = cols.filter(col => col.own.some(w => segL.includes(w)));
+            const where = cols.filter(col => ts[0].rows.slice(1).some(r => hasNumber(found[0], numbersIn(r[col.j] || ''))));
+            if (named.length === 1 && where.length && where.every(col => col.j !== named[0].j) && where.some(col => col.own.length))
+              swapped.push(`${found[0]} (Table ${n}): quoted for “${named[0].own.join(' ')}” but it stands under “${clip(ts[0].rows[0][where[0].j] || ts[0].rows[1]?.[where[0].j], 50)}” in the table – “${clip(s, 140)}”`);
+          }
         }
       }
       // the analysis behind the answer: each table, how the Results cite it and what they quote from it
-      const Q = quotesOf(R1, 'table');
-      const numbered = uniq(tables.filter(t => t.number != null).map(t => t.number)).sort((a, b) => a - b);
-      const perTable = numbered.map(n => {
+      const perTable = allNos.map(n => {
         const q = Q.get(n);
+        if (!readNos.includes(n)) return unreadLine(n);
         if (!q) return `Table ${n}: not cited in the Results text`;
         const have = numbersIn(tables.filter(t => t.number === n).map(t => t.rows.flat().join(' | ')).join(' | '));
         const own = q.values.filter(v => !context.has(v.s));
@@ -2236,13 +2516,28 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
         const ctx = q.values.length - own.length;
         return `Table ${n}: cited ${q.sentences.length}× – ${vals.length ? `values quoted: ${vals.join(', ')}` : `no values quoted from it (“${clip(q.sentences[0], 110)}”)`}${ctx ? `; ${ctx} value(s) in sentences that cite it only for context` : ''}`;
       });
+      // the tables' own arithmetic: percentages of their n, totals, changes and fold-changes, GRIM of mean scores
+      const arith = tables.map(t => tableArithmetic(t, t.number != null ? `Table ${t.number}` : `Table “${clip(t.caption || t.rows[0]?.join(' ') || '', 30)}”`));
+      const calcN = arith.reduce((s, a) => s + a.checked, 0);
+      const calcMajor = arith.flatMap(a => a.issues.filter(i => i.major).map(i => i.text));
+      const calcMinorN = arith.reduce((s, a) => s + a.issues.filter(i => !i.major).length, 0);
+      // (the rounding points of one table in one line when there are many: "37 (68.51%)" truncated, not rounded)
+      const calcMinor = arith.flatMap(a => {
+        const m = a.issues.filter(i => !i.major).map(i => i.text);
+        if (m.length <= 3) return m.map(x => `Minor (for the editor): ${x}`);
+        const name = m[0].split(',')[0];
+        return [`Minor (for the editor): ${name}: ${m.length} percentages not rounded correctly from their n (e.g., ${m.slice(0, 3).map(x => x.replace(/^[^:]*:\s*/, '').replace(/\s*\(rounding\)$/, '')).join('; ')})`];
+      });
+      const calcSay = calcN ? `; table arithmetic: ${calcN} calculation(s) checked (percentages of n, totals, differences, GRIM), ${calcMajor.length ? `${calcMajor.length} wrong` : 'all correct'}${calcMinorN ? `, ${calcMinorN} rounding point(s)` : ''}` : '';
       // values of the Results text, cited or not, that stand in a table (the text repeating the tables' results)
       const allTable = numbersIn(tables.map(t => t.rows.flat().join(' | ')).join(' | '));
       const loose = uniq((R1.match(/(?<![\w.])\d+\.\d+(?:\s*%)?/g) || []).map(x => x.replace(/\s+/g, '')).filter(x => !/^0\.0[15]$|^0\.001$/.test(x)));
       const inTables = loose.filter(x => hasNumber(x, allTable));
-      items['results-tables'] = checked ? ans(bad.length ? 'no' : 'yes', bad.length ? `${bad.length} of ${checked} values quoted from the tables are not in the table cited` : `All ${checked} values quoted from the tables match the table cited`, [...bad, ...perTable])
-        : inTables.length ? ans('yes', `The Results text quotes no values next to its table citations; ${inTables.length} of its values are found in the tables (${listOf(inTables, 6)}) and none contradicts them`, perTable)
-          : ans('na', `The Results text cites ${Q.size ? [...Q.keys()].sort((a, b) => a - b).map(n => `Table ${n}`).join(', ') : 'no table'} but quotes no values from the ${tables.length} table(s): there is nothing in the text to mismatch`, perTable);
+      const problems = bad.length + swapped.length + calcMajor.length;
+      const textSay = checked ? (bad.length || swapped.length ? `${bad.length + swapped.length} of ${checked} values quoted from the tables are not in the table cited${swapped.length ? ` (${swapped.length} under another group’s column)` : ''}` : `All ${checked} values quoted from the tables match the table cited`)
+        : inTables.length ? `The Results text quotes no values next to its table citations; ${inTables.length} of its values are found in the tables (${listOf(inTables, 6)}) and none contradicts them`
+          : `The Results text quotes no values from the ${tables.length} table(s)`;
+      items['results-tables'] = ans(problems ? 'no' : 'yes', `${textSay}${calcSay}`, [...bad, ...swapped, ...calcMajor, ...suppLines, ...calcMinor, ...perTable]);
     }
   }
 
@@ -2281,7 +2576,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
   // figures cited in the text without captions in the file are still figures to look at
   const hasFigs = caps.length > 0 || figCited.length > 0;
   if (!hasFigs) items['results-figures'] = ans('na', 'The manuscript has no figures');
-  items['fig-panels'] = ans(hasFigs ? null : 'na', hasFigs ? 'Panel letters are drawn inside the figures: the editor checks that they are bold and in the top-left corner of each panel' : 'The manuscript has no figures', [], hasFigs ? 'manual' : 'auto');
+  items['fig-panels'] = ans(hasFigs ? null : 'na', hasFigs ? 'Panel letters are drawn inside the figures: to be checked for bold letters in the top-left corner of each panel' : 'The manuscript has no figures', [], hasFigs ? 'manual' : 'auto');
   const TESTS = /ANOVA|analysis of variance|t-?test|Tukey|Dunnett|Bonferroni|Sidak|Šidák|Newman|Duncan|chi-?square|χ2|χ²|Mann|Kruskal|Wilcoxon|Fisher|Student|LSD|post[- ]hoc|log-?rank|Mantel|Friedman|Holm|Scheff|Pearson|Spearman|regression|Games-Howell/i;
   {
     if (!caps.length) items['fig-captions'] = figCited.length ? ans('no', `${figCited.length} figure(s) cited in the text but no figure captions in the manuscript`, [`Add the captions of ${figCited.map(n => `Fig. ${n}`).join(', ')}`]) : ans('na', 'No figure captions found');
@@ -2306,7 +2601,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       items['fig-captions'] = ans(det.length ? 'no' : 'yes', det.length ? `${det.length} of ${caps.length} figure caption(s) incomplete` : `All ${caps.length} figure captions define their abbreviations and state the data format, n, test and symbols where the figure needs them`, det);
     }
   }
-  items['fig-axes'] = ans(hasFigs ? null : 'na', hasFigs ? 'Axis labels are drawn inside the figures: the editor compares them with the legends and the text' : 'The manuscript has no figures', [], hasFigs ? 'manual' : 'auto');
+  items['fig-axes'] = ans(hasFigs ? null : 'na', hasFigs ? 'Axis labels are drawn inside the figures: to be compared with the legends and the text' : 'The manuscript has no figures', [], hasFigs ? 'manual' : 'auto');
   await figReadP;
   if (hasFigs && figs.length) {
     const fc = figureChecks(figs, { results, caps, main, withoutTables });
@@ -2963,7 +3258,7 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       items['chk-subitems'] = noChecklist('its items and sub-items are not addressed');
       items['chk-na'] = noChecklist('its “Not applicable” items are not justified');
       if (checklists.length && !rows.length) for (const k of ['chk-locations', 'chk-excerpts', 'chk-subitems', 'chk-na']) items[k] = ans('no', `No checklist items could be read from ${checklists.map(c => c.name).join(', ')}: the authors send the checklist as a Word table (item, location, comment)`);
-      if (guide) for (const k of ['chk-locations', 'chk-excerpts', 'chk-subitems', 'chk-na']) items[k].action = `Ask the authors for the completed ${guide} checklist (a Word table: item, location with heading, subheading and page, text excerpt, comment) and check it.`;
+      if (guide) for (const k of ['chk-locations', 'chk-excerpts', 'chk-subitems', 'chk-na']) items[k].action = `Send the completed ${guide} checklist (a Word table: item, location with heading, subheading and page, text excerpt, comment) and check it.`;
     } else {
       // heading and page number in each reported item
       const noLoc = reported.filter(r => !(PAGE.test(textOfRow(r)) && HEAD.test(r.slice(1).join(' '))));
@@ -3470,6 +3765,13 @@ function reportOf(sheet) {
 
 /** The counts, the outcome and the Report, after any answer changed */
 function finish(sheet) {
+  // (a checklist saved before 18 Dec 2026 keeps the old wording: made plain here, the editor's own notes left as typed)
+  for (const a of Object.values(sheet.items || {})) {
+    if (!a) continue;
+    if (a.evidence) a.evidence = plain(a.evidence);
+    if (Array.isArray(a.details)) a.details = a.details.map(plain);
+    if (a.action) a.action = plain(a.action);
+  }
   // (a checklist saved before a point was added is counted on the points it has)
   const v = ITEMS.filter(i => sheet.items[i.key]).map(i => sheet.items[i.key].value ?? null);
   const s = { yes: v.filter(x => x === 'yes').length, no: v.filter(x => x === 'no').length, na: v.filter(x => x === 'na').length, open: v.filter(x => x == null).length, total: v.length };
@@ -3614,4 +3916,4 @@ async function toDocx(sheet) {
   return z.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
-module.exports = { analyse, finish, applyEdits, toDocx, readDocx, SECTIONS, ITEMS, PARAMS, FIX, _readFigures: readFigures, _figureChecks: figureChecks, _readChart: readChart };
+module.exports = { analyse, finish, applyEdits, toDocx, readDocx, SECTIONS, ITEMS, PARAMS, FIX, _readFigures: readFigures, _figureChecks: figureChecks, _readChart: readChart, _tableArithmetic: tableArithmetic };

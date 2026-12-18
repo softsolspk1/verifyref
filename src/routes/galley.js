@@ -139,7 +139,7 @@ router.get('/galley/:id', mod, wrap(async (req, res) => {
   const r = await mine(req, req.params.id);
   if (!r) return res.status(404).json({ success: false, message: 'Checklist not found.' });
   const o = out(r);
-  if (o.sheet && !o.sheet.report) G.finish(o.sheet); // saved before the Report existed
+  if (o.sheet) G.finish(o.sheet); // saved before the Report existed, or with the old wording
   res.json({ success: true, ...o, sections: G.SECTIONS.map(([key, label, items]) => ({ key, label, items: items.map(([k, q]) => ({ key: k, label: q, parameter: G.PARAMS[k]?.[0] || '', about: G.PARAMS[k]?.[1] || '', fix: G.FIX[k] || '' })) })) });
 }));
 

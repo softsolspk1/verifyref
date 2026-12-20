@@ -140,12 +140,32 @@ editor would correct. Each suggestion quotes the exact text to replace ("origina
 the paragraph); keep it short for a local error, but quote the WHOLE sentence when the sentence is ungrammatical or needs
 restructuring (title "Ungrammatical sentence" or "Rewrite for clarity") and give the whole corrected sentence.
 "title" is 2-4 words (e.g. "Ungrammatical sentence", "Rewrite for clarity", "Awkward phrasing", "Wrong preposition",
-"Missing article"). "explanation" is one short sentence for the writer. Do not report spelling of technical terms and do
-not repeat the problems the rule checker already reported (listed after the paragraph). Return at most 10 suggestions,
+"Missing article"). "explanation" is one short sentence for the writer. Medical, pharmaceutical, chemical and statistical
+terms, drug, plant and species names and authors' names in citations ("Zhang et al.", "Prihantono reported") are correct
+as written: never change, respell or replace them with synonyms. Do not repeat the problems the rule checker already reported (listed after the paragraph). Return at most 10 suggestions,
 none if the paragraph is already well written.
 "rewrite": when the paragraph has two or more problems or reads awkwardly as a whole, the complete paragraph as a skilled
 journal editor would revise it (every error fixed, fluent and concise, the same facts, numbers, citations and order of
 ideas, roughly the same length); otherwise "".`;
+
+/**
+ * Does an AI change touch what must stay as written (20 Dec 2026: correct medical and pharmaceutical terms and cited
+ * authors' names were "corrected")? True when a word of the original that the research vocabulary knows but general
+ * English does not ("nociception", "glibenclamide", "hepatoprotective"), or a cited author's surname ("Zhang et al.",
+ * "(Prihantono, 2019)"), is missing from the replacement. paragraph, at: where the original stands in the paragraph.
+ */
+function changesTerms(paragraph, at, original, replacement) {
+  const S = require('./spell');
+  const kept = new Set((String(replacement).match(/[A-Za-z][A-Za-z0-9'’-]*/g) || []).map(w => w.toLowerCase()));
+  for (const m of String(original).matchAll(/[A-Za-z][A-Za-z0-9'’-]*/g)) {
+    const w = m[0].replace(/['’]s$/, ''), lw = w.toLowerCase();
+    if (w.length < 4 || kept.has(lw) || kept.has(`${lw}s`) || kept.has(lw.replace(/s$/, ''))) continue;
+    const start = at + m.index;
+    if (/^[A-Z]/.test(w) && S.citedName(paragraph, start, start + w.length)) return true;
+    if (/^[a-z-]+$/.test(lw) && !S.TYPOS[lw] && !S.plainWord(lw) && S.check(lw, { ctx: { midSentence: true } })) return true;
+  }
+  return false;
+}
 
 /** AI suggestions for a paragraph, positioned in it: [{ offset, length, text, rule, category, title, message, replacements, ai: true }] */
 async function suggest(userId, paragraph, { goals, variant, known = [] } = {}) {
@@ -162,13 +182,13 @@ async function suggest(userId, paragraph, { goals, variant, known = [] } = {}) {
   for (const s of out.suggestions || []) {
     if (!s.original || s.original === s.replacement) continue;
     const at = paragraph.indexOf(s.original);
-    if (at < 0) continue;
+    if (at < 0 || changesTerms(paragraph, at, s.original, s.replacement)) continue;
     res.push({ rule: 'ai-suggestion', category: s.category, title: s.title || 'Suggested rewrite', offset: at, length: s.original.length, text: s.original,
       message: s.explanation, replacements: [s.replacement], ai: true });
   }
   // the whole paragraph revised (Grammarly's "Paragraph can be improved"); kept only when it is a revision, not a new text
   const rw = String(out.rewrite || '').trim();
-  if (rw && rw !== paragraph.trim() && rw.length > paragraph.trim().length * 0.6 && rw.length < paragraph.trim().length * 1.4) {
+  if (rw && rw !== paragraph.trim() && rw.length > paragraph.trim().length * 0.6 && rw.length < paragraph.trim().length * 1.4 && !changesTerms(paragraph, 0, paragraph, rw)) {
     const lead = paragraph.length - paragraph.trimStart().length;
     res.push({ rule: 'ai-paragraph', category: 'clarity', title: 'Paragraph can be improved', offset: lead, length: paragraph.trim().length, text: paragraph.trim(),
       message: 'The whole paragraph revised by the AI editor: every error corrected and the sentences made clearer and more fluent.', replacements: [rw], ai: true, whole: true });
@@ -281,4 +301,4 @@ async function usageToday(userId) {
 let testClient = null;
 const _setTestClient = c => { testClient = c; };
 
-module.exports = { enabled, suggest, rewrite, generate, tone, review, usageToday, MODES, MODEL, LimitError, _setTestClient };
+module.exports = { enabled, suggest, changesTerms, rewrite, generate, tone, review, usageToday, MODES, MODEL, LimitError, _setTestClient };

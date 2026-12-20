@@ -719,7 +719,7 @@ function spelling(p, opts) {
     const address = /[./@]\w/.test(p.slice(x.end, x.end + 2)) || /\w[./@]/.test(p.slice(Math.max(0, x.start - 2), x.start));
     // an author's name in a citation: "Prihantono et al.", "(Azim, 2019)", "Kamel and Hassan"
     const after = p.slice(x.end, x.end + 16);
-    const name = /^[A-Z]/.test(x.w) && (/^\s+et\.?\s+al\b/.test(after) || /^,?\s+(?:19|20)\d\d\b/.test(after) || /^\s+(?:and|&)\s+[A-Z][a-z]+\s*(?:[,(]|\s(?:19|20)\d\d|$)/.test(after));
+    const name = /^[A-Z]/.test(x.w) && (S.citedName(p, x.start, x.end) || /^,?\s+(?:19|20)\d\d\b/.test(after) || /^\s+(?:and|&)\s+[A-Z][a-z]+\s*(?:[,(]|\s(?:19|20)\d\d|$)/.test(after));
     if (name) continue;
     // a British part of a compound in a US document ("sodium dodecyl sulphate-polyacrylamide gel"; Grammarly comparison on
     // document 22): the part is reported, the compound otherwise accepted

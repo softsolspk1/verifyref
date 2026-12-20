@@ -295,6 +295,8 @@ const PARTS = {
 const LOCATED_IN = { 'int-m1': 'References (Full Screening Report, Module 1)', 'int-m2': 'References (Module 2)', 'int-m3': 'In-text citations and References (Module 3)' };
 // the order of the Report: the manuscript's own order (Title, Abstract, Introduction, Methods, Results, Discussion,
 // Conclusion ...), each point placed by the first part it is located in
+// title words the abstract must name itself: the species, population and design (a title's "rats" is not covered by "mice")
+const CRITICAL_TITLE = /^(?:rats?|mice|mouse|rabbits?|dogs?|cats?|sheep|goats?|cattle|poultry|broilers?|chickens?|zebrafish|children|paediatric|pediatric|adolescents?|women|men|infants?|neonates?|elderly|pregnan\w*|randomi[sz]ed|cross-sectional|cohort|case-control|retrospective|prospective|meta-analys[ie]s|systematic|qualitative)$/;
 const PART_ORDER = ['title', 'abstract', 'keywords', 'introduction', 'methods', 'results', 'figures', 'tables', 'discussion', 'conclusion', 'declarations', 'references', 'checklist', 'whole', 'screening'];
 
 // ------------------------------------------------------------------ helpers
@@ -831,7 +833,7 @@ async function aiJudge({ title, abstract, intro, discussion }) {
     additionalProperties: false
   };
   const system = `You check an accepted manuscript of a pharmaceutical sciences journal before typesetting. Answer from the text only.
-titleMatchesAbstract: the title names the same subject, design and main finding/aim as the abstract (not broader, narrower or different).
+titleMatchesAbstract: the title and the abstract are about the same subject, intervention, population, design and main finding/aim. Judge the concepts, not the wording: synonyms and other forms of a word are the same concept and normal academic style (title "efficacy" = abstract "effective" or "therapeutic effects"; "individually" = "alone"; "pain" = "analgesic"; "management" = "treatment"; "investigation" = "study aimed to evaluate"). False only when the title names a subject, drug, species, population, design or outcome that the abstract does not cover or contradicts (e.g. title "rats", abstract "mice"); titleReason then names that concept.
 gapStated: the Introduction says what is not yet known (a knowledge gap). objectiveStated: it states the study's aim or objectives.
 limitationsStated / futureDirectionsStated: the Discussion (or the text after it) states the study's limitations / future research directions;
 limitationsAtEnd: they come at the end of the Discussion. Each reason is one short sentence quoting or naming what decided it.
@@ -1834,13 +1836,22 @@ async function analyse(text, { filename = '', buffer = null, figures = [], check
       emails.length ? `${corr ? 'Corresponding author' : 'No “Corresponding author” label;'} e-mail: ${shown.slice(0, 3).join(', ')}` : 'No e-mail address on the title page or in its footnotes', bad.map(b => `Not a valid e-mail address: ${b}`));
   }
   {
-    const stop = new Set('the of and in on for with to a an by from at as its their among between using based study effect effects role evaluation analysis assessment'.split(' '));
-    const tw = uniq((title.toLowerCase().match(/[a-z][a-z-]{3,}/g) || []).filter(w => !stop.has(w)));
-    const aw = abstract.toLowerCase();
-    const shared = tw.filter(w => aw.includes(w.slice(0, Math.max(5, w.length - 2))));
-    const ratio = tw.length ? shared.length / tw.length : 0;
-    if (ai) items['title-abstract'] = ans(ai.titleMatchesAbstract ? 'yes' : 'no', `${ai.titleReason} (read by AI)`, [`Title words found in the abstract: ${shared.length} of ${tw.length}`], 'ai');
-    else items['title-abstract'] = ans(!abstract ? 'no' : ratio >= 0.6 ? 'yes' : 'no', !abstract ? 'No abstract was found' : `${shared.length} of ${tw.length} title words appear in the abstract${ratio < 0.6 ? `; not in it: ${tw.filter(w => !shared.includes(w)).join(', ')}` : ''}`);
+    // matched by meaning, not by the same word (20 Dec 2026): "efficacy" is covered by "effective", "individually" by
+    // "alone", "pain" by "analgesic", "management" by "treatment"; a species, population or design the abstract does not
+    // name still fails (galley/concepts.js)
+    const cov = require('./concepts').titleCoverage(title, abstract);
+    const critical = cov.missing.filter(w => CRITICAL_TITLE.test(w));
+    const ok = cov.ratio >= 0.6 && !critical.length;
+    const synonyms = cov.covered.filter(c => c.by !== c.word && !c.by.startsWith(c.word.slice(0, 5)) && !c.word.startsWith(c.by.slice(0, 5)));
+    const shown = [`Title concepts covered by the abstract: ${cov.covered.length} of ${cov.terms.length} (synonyms and other forms of a word count)`,
+      ...(synonyms.length ? [`Covered in other words: ${synonyms.slice(0, 8).map(c => `${c.word} → “${c.by}”`).join(', ')}`] : []),
+      ...(cov.missing.length ? [`Not covered by the abstract: ${cov.missing.join(', ')}`] : [])];
+    // every title concept in the abstract: aligned, whatever the AI reader thought of the wording
+    if (ai && !ai.titleMatchesAbstract && cov.ratio === 1 && cov.terms.length >= 4) items['title-abstract'] = ans('yes', `The abstract covers every concept of the title (${cov.terms.length}), in the same or other words`, shown);
+    else if (ai) items['title-abstract'] = ans(ai.titleMatchesAbstract ? 'yes' : 'no', `${ai.titleReason} (read by AI)`, shown, 'ai');
+    else items['title-abstract'] = ans(!abstract ? 'no' : ok ? 'yes' : 'no', !abstract ? 'No abstract was found'
+      : ok ? `The abstract covers the title's subject: ${cov.covered.length} of ${cov.terms.length} title concepts are in it (in the same or other words)`
+        : critical.length ? `The title names ${critical.join(', ')}, which the abstract does not` : `Only ${cov.covered.length} of ${cov.terms.length} title concepts are in the abstract; not covered: ${cov.missing.join(', ')}`, abstract ? shown : []);
   }
 
   // ---- Abstract

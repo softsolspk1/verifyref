@@ -87,6 +87,31 @@ function exempt(word, ctx = {}) {
 
 const cap = w => w[0].toUpperCase() + w.slice(1).toLowerCase();
 
+// what an author named in the text does ("Prihantono similarly indicated", "Zhang and colleagues reported")
+const REPORTS = 'reported|reports|found|finds|showed|shows|demonstrated|demonstrates|observed|observes|noted|notes|indicated|indicates|suggested|suggests|concluded|concludes|described|describes|documented|proposed|stated|states|revealed|reveals|confirmed|confirms|recorded|identified|investigated|studied|examined|evaluated|assessed|compared|explored|argued|emphasized|emphasised|highlighted|claimed|discovered|developed|used|employed|recommended|presented|published|achieved|obtained|measured|analyzed|analysed|determined|established|isolated|synthesized|synthesised|treated|administered|explained|added|agreed|attributed|estimated|elucidated';
+const NAMED = new RegExp(`^(?:['’]s\\b|\\s+et\\.?\\s*al\\b|\\s+(?:and|&)\\s+(?:co-?workers|colleagues|associates|team)\\b|\\s+(?:and\\s+[A-Z][\\w'’-]+\\s+)?(?:\\(?(?:19|20)\\d\\d[a-z]?\\)?\\s+)?(?:(?:also|similarly|previously|recently|likewise|further|first|earlier|later|too)\\s+)?(?:${REPORTS})\\b)`);
+// sentence openers and common nouns that a reporting verb may follow without being a name
+const NOT_NAME = /^(?:The|This|These|That|Those|Our|We|It|They|He|She|Previous|Prior|Recent|Earlier|Other|Several|Many|Some|Most|Few|Both|All|Each|Studies|Study|Authors|Researchers|Investigators|Results|Data|Findings|Analysis|Patients|Participants|Table|Figure|Fig|Group|Groups|Treatment|Which|Who|Here|There|Also|However|Moreover|Furthermore|Similarly|Literature|Evidence|Trials|Reports|Experiments)$/;
+/**
+ * A cited author's surname, however unusual its spelling or capitals ("ZHane et al.", "Prihantono similarly indicated",
+ * "Zhang's study", "Xu and colleagues reported", "according to Mlinac (2019)", "(Prihantono, 2019)"): a name, not a
+ * misspelling. p: the paragraph; start, end: the word's span in it.
+ */
+function citedName(p, start, end) {
+  const w = p.slice(start, end);
+  if (!/^[A-Z][A-Za-z'’-]+$/.test(w) || NOT_NAME.test(w)) return false;
+  const after = p.slice(end, end + 80), before = p.slice(Math.max(0, start - 30), start);
+  if (/^\s+et\.?\s*al\b/.test(after)) return true;
+  // the other cases need a word no dictionary has, so "Treatment reduced" or "Water showed" stay English words
+  const lw = w.toLowerCase();
+  if (plainWord(lw)) return false;
+  // nor a slip of one ("Tretment showed", "Efficasy was"): one letter from a dictionary word
+  if (TYPOS[lw] || (lw.length >= 6 && edits1(lw).some(e => e.length >= 6 && plainWord(e)))) return false;
+  if (NAMED.test(after)) return true;
+  if (/\b(?:according\s+to|reported\s+by|described\s+by|by)\s+$/.test(before)) return true;
+  return /[([;]\s*$/.test(before) && /^,?\s*(?:19|20)\d\d/.test(after);
+}
+
 function correctAny(sp, w) {
   if (sp.correct(w)) return true;
   const lower = w.toLowerCase();
@@ -316,4 +341,4 @@ function suggest(word, variant = 'en-US') {
 // words used by at least a fifth of published research articles (same script): not "overused" when a paragraph repeats them
 const RESEARCH_COMMON = new Set(lines(RESEARCH_COMMON_FILE));
 
-module.exports = { load, check, suggest, otherVariant, usMedical, resetBudget, exempt, isName, TYPOS, HAND_TYPOS, RESEARCH_COMMON };
+module.exports = { load, check, suggest, citedName, plainWord, otherVariant, usMedical, resetBudget, exempt, isName, TYPOS, HAND_TYPOS, RESEARCH_COMMON };

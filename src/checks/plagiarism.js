@@ -48,7 +48,9 @@ const REPO_REWORDED = 40;
 const WINDOW = 8;            // words per searched passage
 const PHRASE_GROUP = 3;      // neighbouring passages asked together first (a group without a hit needs no single searches)
 const OPENALEX_PHRASES = Math.max(0, parseInt(cfg.OPENALEX_PHRASES || 150, 10) || 0); // OpenAlex full-text searches per report ($0.001 each beyond the free allowance)
-const K = 5;                 // words per compared sequence
+// words per compared sequence: 8 from version 7 (20 Dec 2026, as Turnitin compares in 8-word strings): two texts match
+// only where 8 words in a row agree (case, punctuation, plural forms and citation markers ignored); 5 until then
+const K = 8;
 const GAP = 2;               // different words allowed inside one match
 const COMMON = 25;           // a passage found in more papers than this is stock wording: credited to the first paper only
 const OPENALEX_RESERVE_USD = 0.3; // OpenAlex budget kept for the reference checks of the day (Module 1)
@@ -74,7 +76,7 @@ const MIN_MATCH = 8;         // = SIM.MIN_MATCH: the shortest match of reports b
 // = SIM.FLOOR: the shortest match kept and counted; the editor's small-match filter raises it. 8 words from version 6:
 // with 5 (version 5) stock phrases of 5-7 words ("in the treatment of DKD", "play a role in the progression of") made
 // up a third of the index - report 481 (G.P-16128) 34% against Turnitin's 19%; at 8 words it is about 21%, and report
-// 131 (Turnitin 35%) loses under 2 points (15 Dec 2026). Words are still compared in K-word sequences.
+// 131 (Turnitin 35%) loses under 2 points (15 Dec 2026). From version 7 words are compared in 8-word sequences too (K).
 const FLOOR = 8;
 
 const STOP = new Set(('a an the and or of in on at to for from by with without as is are was were be been being this that these those it its their there '
@@ -1021,7 +1023,7 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     ...(stats.rgSearches ? [`ResearchGate (${stats.rgSearches} passage searches through the web search)`] : WEB.enabled() ? [] : ['ResearchGate: not searched (it is reached through the web search)'])];
   return hideServiceNames({
     kind: 'plagiarism',
-    version: 6, // 4: bibliography compared as a section, quotations included by default; 5: matches from 5 words kept, small matches not excluded by default, flags (Turnitin's defaults); 6: matches from 8 words (Turnitin's totals)
+    version: 7, // 4: bibliography compared as a section, quotations included by default; 5: matches from 5 words kept, small matches not excluded by default, flags (Turnitin's defaults); 6: matches from 8 words (Turnitin's totals); 7: compared in 8-word sequences (Turnitin's strings)
     floor: FLOOR,
     summary: s,
     repository: subsOn ? `not stored: this manuscript was not added to any repository; earlier PJPS submissions were compared at the editor's request (${subsCompared} sharing text)` : 'not stored: this manuscript was not added to any repository, and earlier unpublished PJPS submissions were not compared (no-repository setting, as in Turnitin)',

@@ -21,7 +21,7 @@ const END_HEADINGS = /^\s*(?:appendix|appendices|tables?|figure legends|figure c
 const YEAR_LINE = /^\s*(?:1[6-9]|20)\d{2}[a-z]?[.,;]\s/;
 // Back matter that runs on after the last reference when the list has no closing heading
 // any table or figure caption ("Table 4: ...", "Ta b l e 1:", "Fig. 6: ..."): a PDF puts them between and after references
-const BACK_MATTER = /\s+(?:Captions\b|List of (?:[Tt]ables|[Ff]igures)\b|(?:T\s?a\s?b\s?l\s?e|Figure|Fig\.)\s*S?\d{1,2}[A-Za-z]?\s*:\s)/;
+const BACK_MATTER = /\s+(?:Captions\b|GRAPHICAL ABSTRACT\b|Graphical [Aa]bstract\b|List of (?:[Tt]ables|[Ff]igures)\b|(?:T\s?a\s?b\s?l\s?e|Figure|Fig\.)\s*S?\d{1,2}[A-Za-z]?\s*:\s)/;
 
 // ------------------------------------------------------------------ text repair
 
@@ -328,7 +328,8 @@ function trimBackMatter(entries) {
   const out = [];
   for (let i = 0; i < entries.length; i++) {
     const e = entries[i];
-    if (/^(?:Captions\b|List of (?:tables|figures)\b)/i.test(e)) break;
+    // (a graphical abstract or highlights after the list: report 610 read "GRAPHICAL ABSTRACT This single-center ..." as a reference)
+    if (/^(?:Captions\b|List of (?:tables|figures)\b|Graphical abstract\b|Highlights\b|Figure legends?\b|Supplementary (?:material|information|data)\b)/i.test(e)) break;
     const m = e.match(BACK_MATTER);
     if (m) {
       const head = e.slice(0, m.index).trim(); if (head.length > 15) out.push(head);
@@ -379,7 +380,8 @@ function splitInlineAuthorYear(line) {
   if (line.length < 120) return [line];
   // the next reference's authors: "Khan A, ...", "Barrett KE and ...", "Percie du Sert N, ...", "De Nunzio C, ...", "Wang H H, ...";
   // the one before may end with its pages, a DOI or a word ("... Marcel Dekker, New York. Khan A ...")
-  let parts = line.split(/(?<=(?:10\.\S+|[\p{L}\d)\]])\.)\s+(?=[\p{Lu}][\p{L}'’-]+(?:\s(?:(?:van|de|da|du|del|der|den|von|la|le|el|dos|das|di)\s)*[\p{Lu}][\p{L}'’-]+)?,?\s+(?:[\p{Lu}]\.?\s?){1,4}(?:,|\s+and\s|\s*&|\s*\(\s*(?:1[6-9]|20)\d{2}|\s+et al))/u);
+  // (a surname may begin with a particle in lower case: "... 38-48. de Souza Araujo IJ, ..." - report 596)
+  let parts = line.split(/(?<=(?:10\.\S+|[\p{L}\d)\]])\.)\s+(?=(?:(?:van|de|da|du|del|der|den|von|dos|das|di)\s){0,3}[\p{Lu}][\p{L}'’-]+(?:\s(?:(?:van|de|da|du|del|der|den|von|la|le|el|dos|das|di)\s)*[\p{Lu}][\p{L}'’-]+)?,?\s+(?:[\p{Lu}]\.?\s?){1,4}(?:,|\s+and\s|\s*&|\s*\(\s*(?:1[6-9]|20)\d{2}|\s+et al))/u);
   // no full stop between them ("... 54(5): 261- 266 Johansen JS, ... (2014)"), or an organisation as the author
   // ("... 211-213. ESCOP (2003). ..."): only where the bracketed year of the next one follows closely
   parts = parts.flatMap(p => p.split(/(?<=\d)\s+(?=[\p{Lu}][\p{L}'’-]+,?\s+(?:[\p{Lu}]\.?\s?){1,4}(?:,|\s+and\s|\s*&|\s+et al)[^()]{0,200}\((?:1[6-9]|20)\d{2}[a-z]?\))|(?<=[\p{L}\d)\]]\.\]?)\s+(?=[\p{Lu}][\p{L}'’&,-]*(?:\s+[\p{L}'’&,-]+){0,7}\s*\((?:1[6-9]|20)\d{2}[a-z]?\)\.\s)/u));
@@ -454,7 +456,8 @@ function cutAfterPages(p) {
 function splitContinuation(lines) {
   const entries = [];
   let cur = '';
-  const startsEntry = l => /^[\p{Lu}][\p{L}'’\-]+(?:\s+(?:(?:van|de|da|du|del|der|den|von|la|le|el|dos|das|di)\s+)*[\p{Lu}][\p{L}'’\-]+)?,?\s+(?:[\p{Lu}]\.?\s*){1,4}(?:[,.&(]|and\s|et al)/u.test(l) ||
+  // (a surname may begin with a particle in lower case: "de Souza Araujo IJ, ...", "van der Berg JP and ...")
+  const startsEntry = l => /^(?:(?:van|de|da|du|del|der|den|von|dos|das|di)\s+){0,3}[\p{Lu}][\p{L}'’\-]+(?:\s+(?:(?:van|de|da|du|del|der|den|von|la|le|el|dos|das|di)\s+)*[\p{Lu}][\p{L}'’\-]+)?,?\s+(?:[\p{Lu}]\.?\s*){1,4}(?:[,.&(]|and\s|et al)/u.test(l) ||
     /^[\p{Lu}][\p{L}'’\-]+,\s+[\p{Lu}]/u.test(l) || /^(?:[\p{Lu}]\.\s?){1,3}[\p{Lu}][\p{L}'’\-]+,/u.test(l);
   for (const line of lines) {
     // a PDF's running head between two pages: "HOSAM O. ELANSARY ET AL., 1856"
@@ -494,14 +497,18 @@ function parseAuthors(segment) {
   const out = [];
   const isInitials = p => /^(?:[\p{Lu}]\.?\s?-?){1,4}$/u.test(p.trim());
   for (let i = 0; i < parts.length; i++) {
-    const p = parts[i].trim();
+    // a generational suffix after the initials is not the surname ("File TM Jr" is File, not "Jr" - report 605)
+    const p = parts[i].trim().replace(/^([\p{L}'’\-]+\s+(?:[\p{Lu}]\.?){1,4})\s+(?:Jr|Sr|II|III|IV)\.?$/u, '$1');
     if (isInitials(p) && out.length && !out[out.length - 1].given) {
       out[out.length - 1].given = p; // "Smith, J. A." -> family, given
       continue;
     }
     // "Smith JA" (Vancouver), also with spaced initials: "Guarino M P", "Ko C W"
-    let m = p.match(/^([\p{L}'’\-]+(?:\s[\p{L}'’\-]{2,})*)\s+((?:[\p{Lu}]\.?\s){1,3}[\p{Lu}]\.?)$/u) || p.match(/^([\p{L}'’\- ]+?)\s+((?:[\p{Lu}]\.?){1,4})$/u);
+    let m = p.match(/^([\p{L}'’\-]+(?:\s[\p{L}'’\-]{2,})*)\s+((?:[\p{Lu}]\.?\s){1,3}[\p{Lu}]\.?)$/u) || p.match(/^([\p{L}'’\- ]+?)\s+((?:[\p{Lu}]\.?){1,6})$/u); // up to 6 initials: "Menezes JCJMDS" (report 598)
     if (m) { out.push({ family: m[1], given: m[2].replace(/\s+/g, '') }); continue; }
+    // hyphenated initials of a Chinese or Korean given name: "Lee S-H", "Huang GT-J" (report 598 read "S-H" as the surname)
+    m = p.match(/^([\p{L}'’\-]+(?:\s[\p{L}'’\-]{2,})*)\s+([\p{Lu}]{1,2}\.?(?:-[\p{Lu}]{1,2}\.?)+)$/u);
+    if (m) { out.push({ family: m[1], given: m[2] }); continue; }
     // "J. A. Smith" (IEEE)
     m = p.match(/^((?:[\p{Lu}]\.\s?-?){1,4})\s*([\p{L}'’\- ]+)$/u);
     if (m) { out.push({ family: m[2].trim(), given: m[1].trim() }); continue; }
@@ -1235,6 +1242,9 @@ const NAME_TOKEN = `(?:${PARTICLE}\\s){0,3}${CAP}(?:\\s(?:${PARTICLE}\\s){1,2}${
 // Disease Control (an organisation as author)
 const PAREN_NAME = `(?:${PARTICLE}\\s){0,3}${CAP}(?:\\s(?:(?:${PARTICLE}|of|for|on|the)\\s){0,2}${CAP}){0,6}`;
 
+// countries and regions: "Portugal (2007)" in a sentence is a place and a year, not a narrative citation
+const PLACES = /^(?:Afghanistan|Africa|Albania|Algeria|America|Argentina|Asia|Australia|Austria|Bangladesh|Belgium|Brazil|Britain|Bulgaria|Cameroon|Canada|Chile|China|Colombia|Croatia|Cuba|Denmark|Egypt|England|Ethiopia|Europe|Finland|France|Germany|Ghana|Greece|Hungary|India|Indonesia|Iran|Iraq|Ireland|Israel|Italy|Japan|Jordan|Kenya|Korea|Kuwait|Lebanon|Malaysia|Mexico|Morocco|Nepal|Netherlands|Nigeria|Norway|Oman|Pakistan|Peru|Philippines|Poland|Portugal|Qatar|Romania|Russia|Scotland|Serbia|Singapore|Spain|Sweden|Switzerland|Syria|Taiwan|Tanzania|Thailand|Tunisia|Turkey|Uganda|Ukraine|Vietnam|Wales|Yemen|Zambia|Zimbabwe|Punjab|Sindh|Karachi|Lahore|Beijing|Shanghai)$/;
+
 /** Find author-year citations: (Smith, 2020), (Smith & Lee, 2019a; Khan et al., 2021), Smith et al. (2020) */
 function extractAuthorYearCitations(body) {
   const cites = [];
@@ -1252,8 +1262,12 @@ function extractAuthorYearCitations(body) {
     // works are separated by semicolons, but often by "and", ", and", a colon or a comma after a year, or nothing at all:
     // (Ahmad et al., 2019 and Butt et al., 2020), (Boulton et al., 2001, and Davies, 2003), (Huff et al., 1995 Johnson et al., 1995)
     let lastAuthor = null;
-    for (const raw of m[1].split(/\s*;\s*|(?<=\b(?:1[6-9]\d{2}|20\d{2})[a-z]?)(?:\s*(?:,\s*(?:and\s+)?|:\s*|\band\s+)|\s+)(?=(?:e\.g\.,?\s+|see\s+)?\p{Lu}(?:[\p{Ll}'’]|\p{Lu}+\s*,\s*(?:1[6-9]|20)\d{2}))/u)) {
+    // (not after a year that is part of an organisation's name: "GBD 2021 Adult BMI Collaborators, 2025" - report 598)
+    for (const raw of m[1].split(/\s*;\s*|(?<=\b(?:1[6-9]\d{2}|20\d{2})[a-z]?)(?<!(?:^|\s)\p{Lu}{2,}\s(?:1[6-9]\d{2}|20\d{2}))(?:\s*(?:,\s*(?:and\s+)?|:\s*|\band\s+)|\s+)(?=(?:e\.g\.,?\s+|see\s+)?\p{Lu}(?:[\p{Ll}'’]|\p{Lu}+\s*,\s*(?:1[6-9]|20)\d{2}))/u)) {
       const part = normalizeCitation(raw.replace(/^(?:e\.g\.,?|see|cf\.|also|i\.e\.,?)\s+/i, ''));
+      // an organisation whose name holds a year, then the year of the work: "GBD 2021 Adult BMI Collaborators, 2025"
+      const orgYear = part.match(/^(\p{Lu}[\p{L}&'’-]*\s+(?:1[6-9]\d{2}|20\d{2})(?:\s+[\p{L}&'’-]+){1,8}),\s*((?:1[6-9]\d{2}|20\d{2})[a-z]?)$/u);
+      if (orgYear) { addAuthorYear(cites, orgYear[1], orgYear[2], m, body); lastAuthor = orgYear[1]; continue; }
       const pm = part.match(new RegExp(`^${parenAuthor}(,\\s*|\\s+)${yearList}`, 'u'));
       // an acronym followed by an old "year" is a product or strain number: (RPMI 1640), (MT 1631), (ATCC 1911), (Shimadzu UV-1700)
       // an instrument and its model with the maker or country: (Shimadzu 1601, Japan), (UV 2000, Hitachi) - no comma before
@@ -1274,6 +1288,8 @@ function extractAuthorYearCitations(body) {
   // Consensus on ... Obesity in Chinese Children (2022) (Fu, 2022)" cites Fu, not "Children"
   for (const m of body.matchAll(new RegExp(`${authorPart}(?:['’]s)?\\s+\\(${yearList}\\)`, 'gu'))) {
     if (!/\set\s+al/i.test(m[1]) && /^\s*[([][^()[\]]{2,200}?\b(?:1[6-9]\d{2}|20\d{2})[a-z]?\s*[)\]]/.test(body.slice(m.index + m[0].length, m.index + m[0].length + 220))) continue;
+    // a country or region with the year of an event: "the United States (1994-2009), Portugal (2007) and Australia" (report 607)
+    if (PLACES.test(m[1].trim())) continue;
     addAuthorYear(cites, m[1], m[2], m, body);
   }
   // Narrative without brackets, only after "et al." (the author list makes it a citation): "White et al 1968 reported",
@@ -1289,6 +1305,8 @@ function extractAuthorYearCitations(body) {
  *  "Ahmed W et al", "Zheng, J et al", "Berendes H., 1992", "and 1997" after a year */
 function normalizeCitation(part) {
   return part
+    // a stray full stop after the surname: "Meral. et al., 2026" (report 607)
+    .replace(/(\p{L}{3,})\.(?=\s+et\.?\s*al\b)/gu, '$1')
     .replace(/\s*,?\s*\bet\.?\s*al\b\.?,?/gi, ' et al.,')
     .replace(/(\p{L}{2,})\s*,?\s+(?:\p{Lu}\.?){1,3}(?<![\p{Ll}])\b\.?(?=\s+(?:et al|and\b|&)|\s*,\s*(?:1[6-9]|20)\d{2})/gu, '$1')
     .replace(/(\b(?:1[6-9]|20)\d{2}[a-z]?)\s+(?:and|&)\s+(?=(?:1[6-9]|20)\d{2}\b)/g, '$1, ')

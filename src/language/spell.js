@@ -57,7 +57,7 @@ pre paracetamol acetaminophen diclofenac ibuprofen indomethacin dexamethasone ca
 covariate covariates multivariate univariate multivariable regression heterogeneity meta-analysis meta-analyses
 preprint preprints dataset datasets workflow workflows curcumin quercetin rutin kaempferol resveratrol gallic catechin catechins
 anthocyanin anthocyanins carotenoid carotenoids lycopene berberine silymarin thymoquinone eugenol carvacrol thymol menthol limonene
-ssp subsp spp doi biosorbable GTPase GTPases NTPase NTPases ATPase ATPases tiering tiered`.split(/\s+/).filter(Boolean);
+ssp subsp spp doi biosorbable GTPase GTPases NTPase NTPases ATPase ATPases tiering tiered pointes torsades vst Sig`.split(/\s+/).filter(Boolean);
 
 // Prefixes that build valid technical words from a dictionary word ("nanoformulated", "immunomodulatory")
 const PREFIXES = ['syn', 'hetero', 'anti', 'bio', 'cyto', 'hepato', 'nephro', 'neuro', 'cardio', 'immuno', 'hydro', 'hyper', 'hypo', 'micro', 'nano', 'macro', 'multi', 'poly',
@@ -77,6 +77,7 @@ function exempt(word, ctx = {}) {
   if (/\d/.test(word)) return true;                                // compound codes, genes, units with numbers
   if (/^[A-Z0-9-]+s?$/.test(word)) return true;                    // acronyms: HPLC, NSAIDs, COX-2
   if (/[a-z][A-Z]/.test(word)) return true;                        // mixed case: mRNA, pH, iPhone, NaCl
+  if (word.includes('_')) return true;                             // a sample or variable name: Aged_PBS, log2_FC
   if (/^[A-Z][a-z]+$/.test(word) && ctx.midSentence) return true;  // proper nouns mid-sentence (names, places, genera)
   if (/[^ -~]/.test(word.replace(/’/g, "'"))) return true; // Greek letters, accented names
   if (/^(?:https?|www)\b/i.test(word) || word.includes('@')) return true;
@@ -117,7 +118,7 @@ function correctAny(sp, w) {
   const lower = w.toLowerCase();
   if (lower !== w && sp.correct(lower)) return true;
   // hyphenated words: each part valid (an abbreviation, a prefix, a term or name: "LNG-IUS-containing", "non-absorbable", "Kaplan-Meier")
-  if (w.includes('-')) return w.split('-').every(p => !p || /\d/.test(p) || p.length < 3 || /^[A-Z]+s?$/.test(p) || PREFIXES.includes(p.toLowerCase()) || sp.correct(p) || sp.correct(p.toLowerCase()) || sp.correct(cap(p)));
+  if (w.includes('-')) return w.split('-').every(p => !p || /\d/.test(p) || p.length < 3 || /\p{Lu}.*\p{Lu}|\p{Ll}\p{Lu}/u.test(p) || /^[A-Z]+s?$/.test(p) || PREFIXES.includes(p.toLowerCase()) || sp.correct(p) || sp.correct(p.toLowerCase()) || sp.correct(cap(p)));
   // another form of a vocabulary term: "thiolating" (thiolated, thiolation), "thiomeric" (thiomer), "sulfonating" (sulfonated)
   const forms = [];
   if (/[a-z]{4}ating$/.test(lower)) forms.push(lower.replace(/ating$/, 'ated'), lower.replace(/ating$/, 'ation'), lower.replace(/ating$/, 'ate'));
@@ -243,7 +244,7 @@ const HAND_TYPOS = {
   persue: 'pursue', publically: 'publicly', recomend: 'recommend', refered: 'referred', relevent: 'relevant', succesful: 'successful', truely: 'truly',
   wierd: 'weird', analyis: 'analysis', anaylsis: 'analysis', significnat: 'significant', signficant: 'significant', resutls: 'results',
   reuslts: 'results', studys: 'studies', concious: 'conscious', dependant: 'dependent', embarass: 'embarrass', foriegn: 'foreign', freind: 'friend',
-  guage: 'gauge', happend: 'happened', judgement: 'judgment', knowlege: 'knowledge', liason: 'liaison', millenium: 'millennium', noticable: 'noticeable',
+  guage: 'gauge', happend: 'happened', knowlege: 'knowledge', liason: 'liaison', millenium: 'millennium', noticable: 'noticeable',
   posession: 'possession', prefered: 'preferred', priviledge: 'privilege', recurrance: 'recurrence', tommorow: 'tomorrow', tounge: 'tongue', wether: 'whether',
   // slips seen in manuscripts that read as a prefix plus a word, or that published scans repeat
   resluts: 'results', apotosis: 'apoptosis', apoptotis: 'apoptosis', fourty: 'forty', azometine: 'azomethine', patinets: 'patients', pateints: 'patients',

@@ -553,7 +553,15 @@ async function analyse(text, { filename = '', buffer = null, figures = [], figur
   items.abstract = ans(!abstract ? 'no' : absOk ? 'yes' : 'no', !abstract ? 'No abstract was found' : `${absWords} words including the headings; ${parts.length ? `headings found: ${parts.join(', ')}` : 'not structured (no headings)'}${missingParts.length && parts.length ? `; missing: ${missingParts.join(', ')}` : ''}${absWords > 300 ? '; over the 300-word limit' : ''}`, { words: absWords, parts, missing: missingParts });
   const hd = k => heads.find(h => h.key === k);
   items.introduction = ans(has('introduction') ? 'yes' : 'no', has('introduction') ? `Heading “${hd('introduction').line}”` : 'No Introduction heading was found');
-  items.methods = ans(has('methods') ? 'yes' : 'no', has('methods') ? `Heading “${hd('methods').line}”` : 'No Materials and Methods heading was found');
+  // a case report is written as "Case presentation" and a narrative review by topic: neither has Materials and Methods or
+  // Results headings to ask for (report 602, a case report, was returned for both; 598 and 592, narrative reviews)
+  const caseReport = type.key === 'case-report';
+  const narrative = type.key === 'other' && /\breview\b/i.test(type.specify || '') && !/\bsystematic\b|\bscoping\b|\bmeta-analys/i.test(type.specify || '');
+  const casePart = caseReport ? (text.match(/^\s*(?:\d+\.?\s*)?(case (?:presentation|report|description|history|details)|clinical (?:presentation|case))\s*:?\s*$/im) || [])[1] : null;
+  items.methods = has('methods') ? ans('yes', `Heading “${hd('methods').line}”`)
+    : caseReport ? ans(casePart ? 'yes' : 'no', casePart ? `Case report: heading “${casePart}”` : 'Case report: no Case presentation heading was found')
+    : narrative ? ans('na', 'Narrative review: no Materials and Methods section is expected')
+    : ans('no', 'No Materials and Methods heading was found');
   // a review of published studies, and a study on cells only, has no participants or animals of its own: its ethical
   // approval does not apply, however often it speaks of patients or mice (reports 621 and 613, 24 Dec 2026: their
   // "Ethical approval: Not applicable" was answered "no")
@@ -566,7 +574,10 @@ async function analyse(text, { filename = '', buffer = null, figures = [], figur
   // trial registration: a registry number in the text makes it a registered clinical study whatever the article type
   const REGISTRY = /\b(?:NCT\s?\d{8}|ISRCTN\d{6,}|ChiCTR[-\w]{6,}|CTRI\/\d{4}\/\d{2,3}\/\d+|IRCT\w{8,}|ACTRN\d{10,}|PACTR\d{10,}|DRKS\d{6,}|jRCT\w{6,}|UMIN\d{6,}|KCT\d{6,}|TCTR\d{6,}|SLCTR\/\d{4}\/\d+)\b/i;
   const regId = (text.match(REGISTRY) || [])[0] || null;
-  const clinical = !!T.clinical || !!regId || /\b(?:the|this) (?:clinical )?trial was registered\b|\bclinical trial registration\b/i.test(text);
+  // a retrospective study of records is not registered in advance (report 610: "a single-center, retrospective,
+  // non-randomized controlled interventional study" was asked for its trial registration); a registration it names is still read
+  const retrospective = /\bretrospective(?:ly)?\b/i.test(ta) && !/\bprospective(?:ly)?\b/i.test(ta);
+  const clinical = (!!T.clinical && !retrospective) || !!regId || /\b(?:the|this) (?:clinical )?trial was registered\b|\bclinical trial registration\b/i.test(text);
   const DATE = /\b(?:\d{1,2}(?:st|nd|rd|th)?[\s/.-](?:\d{1,2}|jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*)[\s/.,-]+\d{2,4}|(?:jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*)\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b/i;
   // the sentences about the registration: the one with the number and the date is the evidence ("registered ... on
   // April 07, 2023, under the registration number NCT05804071"), else the one with the number, else the first
@@ -603,13 +614,21 @@ async function analyse(text, { filename = '', buffer = null, figures = [], figur
   };
   const eth = eths.find(s => !/\bnot applicable\b|\bnot required\b/i.test(s) && approvalNo(s)) || eths.find(s => !/\bnot applicable\b|\bnot required\b/i.test(s)) || eths[0] || null;
   const ethNo = eth ? approvalNo(eth) : null;
-  items.ethics = human || animal
+  // the journal's template left in place of the statement ("Ethical approval: Statement required with ethical approval
+  // committee name and ethical approval number." - report 596, answered "yes"): the authors must write it, or say it
+  // does not apply
+  const PLACEHOLDER = /\bstatement (?:is )?required\b|\bto be (?:added|provided|inserted|completed)\b|\[(?:insert|add|enter)\b|\bX{3,}\b|\bapproval number here\b/i;
+  const ethTemplate = allAround(text, ETH, 400).map(withHeading).find(s => PLACEHOLDER.test(s));
+  items.ethics = ethTemplate
+    ? ans('no', `The template text is still in the manuscript: “${ethTemplate}” - write the ethics statement (committee and approval number), or state that it does not apply`)
+    : human || animal
     ? ans(eth && !/\bnot applicable\b|\bnot required\b/i.test(eth) ? 'yes' : 'no', eth ? `${ethNo ? `Approval number ${ethNo}: ` : ''}“${eth}”${ethNo || /\bnot applicable\b|\bnot required\b/i.test(eth) ? '' : ' (no approval number found)'}` : `${animal && !human ? 'Animal' : 'Human'} study: no ethical approval statement was found`)
     : ans('na', 'No human participants or animals: ethical approval does not apply');
   const res = hd('results');
   const combined = res && /discussion/i.test(res.heading);
-  items.results = ans(res && !combined ? 'yes' : 'no', !res ? 'No Results heading was found' : combined ? `“${res.line}” – Results and Discussion are combined` : `Heading “${res.line}”`);
-  items.discussion = ans(has('discussion') && !combined ? 'yes' : 'no', combined ? `“${res.line}” – no separate Discussion heading` : has('discussion') ? `Heading “${hd('discussion').line}”` : 'No Discussion heading was found');
+  items.results = !res && (caseReport || narrative) ? ans('na', caseReport ? 'Case report: the case presentation takes the place of Results' : 'Narrative review: no Results section is expected')
+    : ans(res && !combined ? 'yes' : 'no', !res ? 'No Results heading was found' : combined ? `“${res.line}” – Results and Discussion are combined` : `Heading “${res.line}”`);
+  items.discussion = narrative && !has('discussion') && !combined ? ans('na', 'Narrative review: the topics discussed take the place of a Discussion section') : ans(has('discussion') && !combined ? 'yes' : 'no', combined ? `“${res.line}” – no separate Discussion heading` : has('discussion') ? `Heading “${hd('discussion').line}”` : 'No Discussion heading was found');
 
   // references: PJPS format (Module 2's rules) and in-text citations matching the list (Module 3)
   let refNote = 'No reference list was found', refOk = false, refScore = null;

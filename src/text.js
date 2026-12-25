@@ -248,7 +248,9 @@ function filedName(ref) {
   const fam = String(ref?.authors?.[0]?.family || '');
   const head = String(ref?.raw || '').replace(/^\s*\[?\d{1,3}[.)\]]?\s+/, '').split(/\s*\(\s*(?:1[6-9]|20)\d{2}|,/)[0].trim();
   const words = head.split(/\s+/);
-  const org = words.length >= 2 && words.every(w => /^\p{Lu}[\p{L}'’&-]{2,}$/u.test(w) || /^(?:of|for|and|the|on|de)$/i.test(w));
+  // words only, no initials ("The drafting group of the Guidelines for ...", "Group of Pancreatic Surgery", "Tantan Zhang"
+  // written in full): filed under the first word as written; "van der Berg A" or "Percie du Sert N" have their initials
+  const org = words.length >= 2 && /^\p{Lu}/u.test(words[0]) && words.every(w => /^[\p{L}'’&-]{2,}$/u.test(w) && !/^\p{Lu}{1,3}$/u.test(w));
   return fam && org && !head.toLowerCase().startsWith(fam.toLowerCase()) ? words[0] : fam;
 }
 

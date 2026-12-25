@@ -25,7 +25,8 @@ const CASES = [
   ['Khan A, Ali B and Shah C (2019). Antibacterial activity of medicinal plants. Pak. J. Pharm. Sci. 32(1): 1-5.', ['journal']],
   ['Khan A, Ali B and Shah C (2019). Antibacterial Activity of Medicinal Plants from Northern Pakistan. Pak. J. Pharm. Sci., 32(1): 1-5.', ['title']],
   ['Khan A, Ali B and Shah C (2019). Antibacterial activity of medicinal plants. Pak. J. Pharm. Sci., 32(1), 1-5.', ['volume']],
-  ['Khan A, Ali B and Shah C (2019). Antibacterial activity of medicinal plants. Pak. J. Pharm. Sci., 32(1): 1—5.', ['pages']],
+  // a dash in the page range is a note, not counted (19 Nov 2026: PJPS's own typeset references use it) - checked below
+  ['Khan A, Ali B and Shah C (2019). Antibacterial activity of medicinal plants. Pak. J. Pharm. Sci., 32(1): 1—5.', []],
   ['Khan A, Ali B and Shah C (2019) Antibacterial activity of medicinal plants. Pak. J. Pharm. Sci., 32(1): 1-5.', ['year']],
   ['Khan Ahmed, Ali B and Shah C (2019). Antibacterial activity of medicinal plants. Pak. J. Pharm. Sci., 32(1): 1-5.', ['authors']],
   ['Khan A, Ali B and Shah C (2019). "Antibacterial activity of medicinal plants." Pak. J. Pharm. Sci., 32(1): 1-5.', ['title']],
@@ -43,6 +44,15 @@ CASES.forEach(([raw, want], i) => {
 console.log(`Module 2 compliance (hard): ${pass}/${CASES.length}`);
 fails.forEach(f => console.log('FAIL', f));
 assert.strictEqual(pass, CASES.length);
+
+// the page-range dash is still shown to the editor, as a note that does not lower the score
+{
+  const raw = 'Khan A, Ali B and Shah C (2019). Antibacterial activity of medicinal plants. Pak. J. Pharm. Sci., 32(1): 1—5.';
+  const d = checkEntry({ ...parseReferenceEntry(raw), raw, index: 1 }, null, null);
+  assert.ok(d.deviations.some(x => x.rule === 'pages' && x.severity === 'info'), 'the dash is noted');
+  assert.ok(d.compliant, 'the dash alone keeps the entry compliant');
+  console.log('Module 2 compliance: a dashed page range is a note, not a deviation');
+}
 
 // a book or a book chapter read as a journal: the live server abbreviates any name word by word (ISSN LTWA), so a
 // title with no volume is a book and not asked to be abbreviated; a journal with its volume still is (8 Dec 2026)

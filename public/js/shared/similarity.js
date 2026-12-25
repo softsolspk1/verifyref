@@ -202,6 +202,34 @@ function unblocked(ranges, blocked) {
   return out;
 }
 
+// function words that neither open nor close a match (from 25 Dec 2026): "is a common subtype of acute ischemic stroke"
+// is highlighted from "common" - the words copied are the specific ones, not the "is a" before them
+const EDGE = new Set(('a an the and or nor but of in on at to for from by with as is are was were be been being am this that these those '
+  + 'it its their there here which who whom whose what than then into onto upon also such may might can could should would will shall must '
+  + 'not no if so we our us they them he she his her i you your has have had do does did').split(' '));
+// a match must hold at least this many specific words (letters, not function words): "it is a well known fact that the"
+// is wording every paper uses, not copied text
+export const MIN_CONTENT = 4;
+
+/** Ranges with function words cut off both edges; ranges left with fewer than MIN_CONTENT specific words are dropped */
+export function trimRanges(ranges, words) {
+  if (!words) return ranges;
+  const fn = k => !words[k] || EDGE.has(words[k].n);
+  const out = [];
+  for (let [p, q] of ranges) {
+    while (p < q && fn(p)) p++;
+    while (q > p && fn(q - 1)) q--;
+    let c = 0;
+    for (let k = p; k < q; k++) if (!fn(k) && /\p{L}/u.test(words[k].n)) c++;
+    if (c >= MIN_CONTENT) out.push([p, q]);
+  }
+  return out;
+}
+
+/** A source's ranges as counted: inside the text, blocked words cut out, at least minWords long, edges trimmed */
+const usable = (ranges, total, blocked, minWords, words) =>
+  trimRanges(unblocked((ranges || []).map(([p, q]) => [p, Math.min(q, total)]).filter(([p, q]) => q > p), blocked).filter(([p, q]) => q - p >= minWords), words);
+
 /**
  * Primary sources: every matched word is credited to one source only, the source with the most matched text first, so
  * the source percentages add up to the Similarity Index. A source left with fewer than minWords words of its own hands
@@ -209,11 +237,12 @@ function unblocked(ranges, blocked) {
  * sources: [{ key, ranges: [[from, to), ...] }] - everything the source matches, in word positions of tokenize(text)
  * -> { owner: Int32Array (source index per word, -1 = not matched), credited: words credited per source }
  */
-export function attribute(sources, total, { excluded = [], minWords = MIN_MATCH, blocked = null } = {}) {
+export function attribute(sources, total, { excluded = [], minWords = MIN_MATCH, blocked = null, words = null } = {}) {
   const ex = new Set(excluded);
   const active = sources.map((s, i) => {
-    // words of excluded sections are cut out first; what is left of a match must still be minWords long
-    const ranges = ex.has(s.key) ? [] : unblocked((s.ranges || []).map(([p, q]) => [p, Math.min(q, total)]).filter(([p, q]) => q > p), blocked).filter(([p, q]) => q - p >= minWords);
+    // words of excluded sections are cut out first; what is left of a match must still be minWords long, and is then
+    // trimmed of the function words at its edges (trimRanges)
+    const ranges = ex.has(s.key) ? [] : usable(s.ranges, total, blocked, minWords, words);
     return { i, ranges, size: sizeOf(ranges) };
   });
   const order = active.filter(a => a.size > 0).sort((a, b) => b.size - a.size || a.i - b.i);
@@ -266,11 +295,11 @@ export function recompute(all, text, { tokens = null, total = null, excluded = [
     for (const [p, q] of quoted) unmatched.fill(1, Math.max(0, p), Math.min(n, q));
   }
   const ex = new Set(excluded);
-  let { owner, credited } = attribute(all, n, { excluded: [...ex], minWords, blocked: unmatched });
+  let { owner, credited } = attribute(all, n, { excluded: [...ex], minWords, blocked: unmatched, words });
   // sources under minPercent are dropped once; their words go to a larger source that also has them, or stay unmatched
   // (and sources credited with fewer than minSourceWords words: Turnitin's "exclude sources by word count")
   const small = new Set(minPercent > 0 || minSourceWords > 0 ? all.filter((s, i) => credited[i] > 0 && (pct(credited[i], base) < minPercent || credited[i] < minSourceWords)).map(s => s.key) : []);
-  if (small.size) ({ owner, credited } = attribute(all, n, { excluded: [...ex, ...small], minWords, blocked: unmatched }));
+  if (small.size) ({ owner, credited } = attribute(all, n, { excluded: [...ex, ...small], minWords, blocked: unmatched, words }));
   const ranked = all.map((s, i) => ({ s, i, words: credited[i] })).filter(x => x.words > 0).sort((a, b) => b.words - a.words || a.i - b.i);
   const number = new Map(ranked.map((x, j) => [x.i, j + 1]));
   // matches per source: the separate highlighted runs credited to it
@@ -286,7 +315,7 @@ export function recompute(all, text, { tokens = null, total = null, excluded = [
     let c = 0;
     for (const s of all) {
       if (!types.includes(s.type) || ex.has(s.key) || small.has(s.key)) continue;
-      const ranges = unblocked((s.ranges || []).map(([p, q]) => [p, Math.min(q, n)]).filter(([p, q]) => q > p), unmatched).filter(([p, q]) => q - p >= minWords);
+      const ranges = usable(s.ranges, n, unmatched, minWords, words);
       for (const [p, q] of ranges) for (let k = p; k < q; k++) if (!seen[k]) { seen[k] = 1; c++; }
     }
     return pct(c, base);

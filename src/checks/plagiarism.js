@@ -38,6 +38,7 @@ const EXT = require('../externalSimilarity');
 const EPMC = 'https://www.ebi.ac.uk/europepmc/webservices/rest';
 const WEB_PHRASES = Math.max(0, parseInt(cfg.WEB_PHRASES || 20, 10) || 0); // passages no literature index has, searched on the web per report (60 until 28 Nov 2026: a key's free searches lasted ~16 reports)
 const MAX_SOURCES = 25;      // sources found by several passages, read in full where open
+const VERIFY_SOURCES = 40;   // Europe PMC papers found by one passage, read to confirm the passage (free)
 // papers of the PJPS text repository (kept by PJPS and the PubMed Central bulk) compared per report, most shared text first.
 // 30 until 3 Dec 2026: on report 131 (Turnitin 35%) the repository matched 16.8% of the words with 30 papers, 28.2% with
 // 80 and 34.3% with 150 (the papers past 30 still added words: the small matches Turnitin counts from dozens of sources)
@@ -121,9 +122,27 @@ function prepare(body, bibliography = '') {
   return { text, words, seq, keys, bibliographyFound, quotedWords: words.filter(w => w.quoted).length, citeWords: words.filter(w => w.cite).length };
 }
 
-/** A source text as compared words (citation markers left out): [{ raw, n }] */
-function comparable(text) {
+/**
+ * A source text without its reference list (from 25 Dec 2026): the manuscript's sentences are compared with what the
+ * source itself wrote, not with the titles of the works it cites ("is a common subtype of acute ischemic stroke" matched
+ * a cited title). The list is the last "References" heading past 60% of the text followed by dated entries; texts read
+ * from PDFs or web pages have it inside a line. The reference list of the manuscript is matched entry by entry (4b).
+ */
+function withoutReferences(text) {
   const t = String(text || '');
+  let cut = -1;
+  for (const m of t.matchAll(/(^|[\s.:>])(references|bibliography|literature cited|works cited|reference list)\b\s*:?/gi)) {
+    if (m.index < t.length * 0.6) continue;
+    // "references" in lower case is a heading only on a line of its own, not inside a sentence
+    if (/^\p{Ll}/u.test(m[2]) && m[1] !== '\n' && m.index > 0) continue;
+    if ((t.slice(m.index, m.index + 600).match(/\b(?:19|20)\d{2}\b/g) || []).length >= 2) cut = m.index;
+  }
+  return cut > 0 ? t.slice(0, cut) : t;
+}
+
+/** A source text as compared words (its reference list and citation markers left out): [{ raw, n }] */
+function comparable(text) {
+  const t = withoutReferences(text);
   const cites = citeSpans(t);
   return SIM.tokenize(t).filter(w => !inSpans(cites, w.start));
 }
@@ -328,7 +347,10 @@ async function rewordedSentences(prep, tw, hit, { meaning = true, trace = null }
     else vecs = await E.embed(texts).catch(() => null);
     if (vecs) {
       cands.forEach((c, k) => { c.cosine = E.dot(vecs[2 * k], vecs[2 * k + 1]); });
-      sure = cands.filter(c => (c.score >= th.accept && c.cosine >= th.agree) || c.cosine >= th.cosine);
+      // both: the same specific words and the same meaning. A cosine alone (with a third of the words shared) matched
+      // sentences that only speak of the same subject - an aim "to investigate risk factors ... and evaluate edaravone"
+      // credited to a paper that never wrote it (25 Dec 2026)
+      sure = cands.filter(c => c.score >= th.accept && c.cosine >= th.agree);
     }
   }
   if (trace) for (const c of cands) trace.push({ from: c.u.p, to: c.u.q, score: c.score, cosine: c.cosine ?? null });
@@ -741,11 +763,13 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
 
   // 2. papers on the same subject: their open-access full texts compared with the whole manuscript
   const compared = [];
+  const readText = new Map(); // source key -> scope of the text read and compared ('full text', 'abstract', ...)
   const compare = async c => {
     const key = sourceKeyOf(c);
     if (repoKeys.has(key) || compared.some(x => x.key === key) || isSelf(c)) return null;
     const t = await sourceText(c);
     if (!t.text) return null;
+    readText.set(key, t.scope);
     // every published source text read is kept in the repository, so later checks compare with it directly
     await corpus.addDoc({ kind: c.type, sourceKey: key, title: c.title, meta: { journal: c.journal, year: c.year, doi: c.doi, url: c.url, via: c.via, scope: t.scope, withRefs: true }, text: t.text }).catch(() => null);
     const o = await match(prep, t.text);
@@ -904,11 +928,22 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     const got = await compare({ ...c.rec, webUrl: c.rec.webUrl || null });
     if (got) fullTried.add(sourceKeyOf(c.rec));
   });
+  // a phrase search is not word for word (Europe PMC and OpenAlex skip stop words and punctuation, and stem): a Europe PMC
+  // paper found by one passage is read too (its abstract at least, free) and counts only by the words it really has.
+  // A whole aim of the manuscript credited to a paper that does not contain it (25 Dec 2026) came from such a hit
+  await pool(bySize.filter(c => c.windows.size < 2 && /^Europe PMC/.test(c.rec.via || '')).slice(0, VERIFY_SOURCES), 4, async c => {
+    if (late()) return;
+    const got = await compare({ ...c.rec, webUrl: null });
+    if (got) fullTried.add(sourceKeyOf(c.rec));
+  });
+  // a source whose text was read and does not contain the passages is not credited with them: its full text, or the
+  // abstract of a Europe PMC record (Europe PMC searches only the abstracts of papers without an open full text)
+  const disproved = c => { const sc = readText.get(sourceKeyOf(c.rec)); return !!sc && (sc !== 'abstract' || /^Europe PMC/.test(c.rec.via || '')); };
   const windowByJ = new Map(windows.map(w => [w.j, w]));
   const phraseSources = [];
   for (const c of bySize) {
     const key = sourceKeyOf(c.rec);
-    if (fullTried.has(key) || repoKeys.has(key) || compared.some(x => x.key === key)) continue;
+    if (fullTried.has(key) || repoKeys.has(key) || compared.some(x => x.key === key) || disproved(c)) continue;
     const hit = new Uint8Array(mine.length);
     for (const j of c.windows) { const w = windowByJ.get(j); for (let k = w.from; k < w.to; k++) hit[k] = 1; }
     const passages = finishRuns(hit, mine);
@@ -980,7 +1015,10 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
   // word ranges inside quotation marks: left out of the matches unless the editor includes quotations
   const quoted = [];
   mine.forEach((w, k) => { if (!w.quoted) return; const last = quoted[quoted.length - 1]; if (last && last[1] === k) last[1] = k + 1; else quoted.push([k, k + 1]); });
-  const viewOf = all => SIM.recompute(all, prep.text, { tokens: mine, total: mine.length, maxText: MAX_TEXT, quoted, includeQuotes: true, minWords: FLOOR });
+  // the reference list is left out by default (from version 8, 25 Dec 2026): a list of titles and authors is not the
+  // manuscript's writing; the editor includes it in Filters
+  const excludeSections = SIM.sectionsOf(prep.text, mine, mine.length).some(x => x.key === 'references') ? ['references'] : [];
+  const viewOf = all => SIM.recompute(all, prep.text, { tokens: mine, total: mine.length, maxText: MAX_TEXT, quoted, includeQuotes: true, minWords: FLOOR, excludeSections });
 
   // 4c. the external full-text comparison (paid per scan), only when it matters: the editor asked for it, or the in-house
   // Similarity Index reaches EXTERNAL_SIMILARITY_MIN. It gets the text without the reference list (matched in 4b), so a
@@ -1023,7 +1061,7 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     ...(stats.rgSearches ? [`ResearchGate (${stats.rgSearches} passage searches through the web search)`] : WEB.enabled() ? [] : ['ResearchGate: not searched (it is reached through the web search)'])];
   return hideServiceNames({
     kind: 'plagiarism',
-    version: 7, // 4: bibliography compared as a section, quotations included by default; 5: matches from 5 words kept, small matches not excluded by default, flags (Turnitin's defaults); 6: matches from 8 words (Turnitin's totals); 7: compared in 8-word sequences (Turnitin's strings)
+    version: 8, // 4: bibliography compared as a section, quotations included by default; 5: matches from 5 words kept, small matches not excluded by default, flags (Turnitin's defaults); 6: matches from 8 words (Turnitin's totals); 7: compared in 8-word sequences (Turnitin's strings); 8: bibliography excluded by default, function words trimmed from match edges, source reference lists and unconfirmed phrase hits left out
     floor: FLOOR,
     summary: s,
     repository: subsOn ? `not stored: this manuscript was not added to any repository; earlier PJPS submissions were compared at the editor's request (${subsCompared} sharing text)` : 'not stored: this manuscript was not added to any repository, and earlier unpublished PJPS submissions were not compared (no-repository setting, as in Turnitin)',
@@ -1039,11 +1077,11 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
     sections: view.sections,
     groups: view.groups,
     quoted,
-    // Turnitin's defaults: bibliography and quotations included, the editor excludes them in Filters
-    settings: { excluded: [], minWords: FLOOR, excludeSections: [], minPercent: 0, minSourceWords: 0, includeQuotes: true },
+    // quotations included (Turnitin's default), the bibliography excluded (version 8); the editor changes both in Filters
+    settings: { excluded: [], minWords: FLOOR, excludeSections, minPercent: 0, minSourceWords: 0, includeQuotes: true },
     // Turnitin's flags: replaced characters and hidden characters (read through by the comparison)
     flags: SIM.textFlags(prep.text),
-    filters: { bibliography: prep.bibliographyFound ? 'included (the reference list is compared; exclude it in Filters)' : 'no reference list found', quotes: `included (${prep.quotedWords} quoted words)`, smallMatches: `not excluded (Turnitin's default; the shortest match counted is ${FLOOR} words)`, citations: `ignored inside matches (${prep.citeWords} words of in-text citations)` },
+    filters: { bibliography: excludeSections.length ? 'excluded (the reference list is not compared; include it in Filters)' : prep.bibliographyFound ? 'included (the reference list is compared; exclude it in Filters)' : 'no reference list found', quotes: `included (${prep.quotedWords} quoted words)`, smallMatches: `not excluded (Turnitin's default; the shortest match counted is ${FLOOR} words)`, citations: `ignored inside matches (${prep.citeWords} words of in-text citations)` },
     selfMatches,
     sameManuscript,
     // the manuscript is already published by PJPS (pjps.pk): its published version, counted in the index above

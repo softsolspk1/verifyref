@@ -126,6 +126,13 @@ async function screenLanguage(text, { userId = null, title = '', save = true } =
   const prose = Number.isFinite(refs) ? text.slice(0, refs) : text;
   // the surnames the manuscript cites and its own authors' names are accepted as written
   const personal = namesIn(text.slice(cover));
+  // and the given names on the title page (after any covering letter), written again in the authors' contributions ("Runchuang Liu: Data Curation" - report 586)
+  // (the author line only: names with their affiliation marks, separated by commas or "and" - not the title's words)
+  for (const line of original.slice(cover, cover + 3000).split('\n')) {
+    const names = line.split(/\s*(?:,|\band\b|&)\s*/).map(x => x.replace(/\[?[\d,*#†‡§]+\]?/g, '').trim()).filter(Boolean);
+    if (names.length < 2 || !names.every(n => /^(?:[A-Z][\p{L}'’.-]*\s+){0,3}[A-Z][\p{L}'’-]+$/u.test(n))) continue;
+    for (const n of names) for (const p of n.split(/[\s-]+/)) if (/^[A-Z][a-z]{2,}$/.test(p)) personal.add(p.toLowerCase());
+  }
   const variant = variantOf(prose);
   const paras = [];
   let pos = 0;

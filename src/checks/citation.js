@@ -188,7 +188,7 @@ function checkAuthorYear(body, refs) {
     if (!c || !c.year) continue;
     const cited = flat(c.authors[0]);
     if (cited.length < 3) continue;
-    const pair = paired.has(missing[i].citation) ? [paired.get(missing[i].citation)] : refKeys.filter(k => k.year === c.year && !citedCount.get(k.ref.index) && (() => {
+    const pair = paired.has(missing[i].citation) ? [paired.get(missing[i].citation)] : refKeys.filter(k => k.year === c.year && (!c.suffix || !k.suffix || k.suffix === c.suffix) && !citedCount.get(k.ref.index) && (() => {
       const raw = String(k.ref.raw).split(/\(\s*(?:1[6-9]|20)\d{2}/)[0];
       const head = flat(raw), word = flat(raw.split(/[\s,]/)[0]);
       const fam = flat(k.ref.authors?.[0]?.family);
@@ -196,7 +196,10 @@ function checkAuthorYear(body, refs) {
       // or an organisation or book of two words or more named before the year ("British Pharmacopoeia, 2004" for
       // "Method 2.2.24, British Pharmacopoeia (2004)")
       const org = c.authors.length === 1 && /\s/.test(String(c.authors[0]).trim()) && cited.length >= 10 && head.includes(cited);
-      return (head.startsWith(cited) && (cited === word || cited.length >= Math.min(4, head.length))) || (fam.length >= 4 && cited.startsWith(fam)) || org;
+      // or an agency written in another order: "U.S. FDA, 1997" for "FDA US (1997)" (report 577)
+      const sorted = x => [...x].sort().join('');
+      const agency = cited.length >= 4 && cited.length <= 12 && head.length === cited.length && sorted(head) === sorted(cited);
+      return (head.startsWith(cited) && (cited === word || cited.length >= Math.min(4, head.length))) || (fam.length >= 4 && cited.startsWith(fam)) || org || agency;
     })());
     if (pair.length !== 1) continue;
     const k = pair[0];

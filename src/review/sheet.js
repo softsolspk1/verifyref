@@ -568,7 +568,9 @@ async function analyse(text, { filename = '', buffer = null, figures = [], figur
   const ta = `${title}\n${abstract}`;
   const noSubjects = ['systematic-review', 'scoping-review'].includes(type.key) || /\breview\b|\bin vitro\b|\bcell[- ]lines?\b|\bin silico\b|\bcomputational\b/i.test(type.specify || '')
     // a laboratory study whose title and abstract speak of cells and of no patients or animals
-    || (type.key === 'other' && /\bin vitro\b|\bcell[- ]lines?\b|\bcells\b/i.test(ta) && !/\b(?:rats?|mice|mouse|rabbits?|zebrafish|in vivo|xenograft|animals?|patients|participants|volunteers|subjects)\b/i.test(ta));
+    || (type.key === 'other' && /\bin vitro\b|\bcell[- ]lines?\b|\bcells\b/i.test(ta) && !/\b(?:rats?|mice|mouse|rabbits?|zebrafish|in vivo|xenograft|animals?|patients|participants|volunteers|subjects)\b/i.test(ta))
+    // an analysis of a public, anonymised database ("FAERS", "SEER", "GEO") whose authors say approval does not apply (report 573)
+    || (/\b(?:FAERS|VAERS|VigiBase|EudraVigilance|JADER|SEER|NHANES|MIMIC|TCGA|GEO|UK Biobank|public(?:ly available)? databases?)\b/.test(ta) && /\bethic\w*[^.]{0,40}?\b(?:not applicable|not required|exempt)\b/i.test(text));
   const human = !noSubjects && (T.human || (/\bpatients?\b|\bparticipants?\b|\bvolunteers?\b|\bsubjects were\b|\binformed consent\b/i.test(body.slice(0, 60000)) && type.key !== 'animal' && !/\bin vitro\b/i.test(title)));
   const animal = !noSubjects && (T.animal || /\b(?:rats|mice|rabbits|animals were)\b/i.test(body.slice(0, 60000)));
   // trial registration: a registry number in the text makes it a registered clinical study whatever the article type
@@ -576,7 +578,8 @@ async function analyse(text, { filename = '', buffer = null, figures = [], figur
   const regId = (text.match(REGISTRY) || [])[0] || null;
   // a retrospective study of records is not registered in advance (report 610: "a single-center, retrospective,
   // non-randomized controlled interventional study" was asked for its trial registration); a registration it names is still read
-  const retrospective = /\bretrospective(?:ly)?\b/i.test(ta) && !/\bprospective(?:ly)?\b/i.test(ta);
+  // (nor an observational or quality-improvement study: "an observational study with a pre- and post-intervention design" - report 579)
+  const retrospective = /\bretrospective(?:ly)?\b|\bobservational (?:study|design|cohort)\b|\bquality improvement\b/i.test(ta) && !/\bprospective(?:ly)?\b|\brandomi[sz]ed\b|\bquasi-experimental\b/i.test(ta);
   const clinical = (!!T.clinical && !retrospective) || !!regId || /\b(?:the|this) (?:clinical )?trial was registered\b|\bclinical trial registration\b/i.test(text);
   const DATE = /\b(?:\d{1,2}(?:st|nd|rd|th)?[\s/.-](?:\d{1,2}|jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*)[\s/.,-]+\d{2,4}|(?:jan\w*|feb\w*|mar\w*|apr\w*|may|jun\w*|jul\w*|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*)\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b/i;
   // the sentences about the registration: the one with the number and the date is the evidence ("registered ... on

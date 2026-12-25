@@ -1234,7 +1234,8 @@ function paraNo(body, index) {
 }
 
 // surname particles written in lower case: van der Berg, de Souza, al Hassan, bin Abdullah
-const PARTICLE = '(?:van|von|de|der|den|da|del|della|di|du|la|le|al|el|ul|ur|bin|ibn|abu|dos|das|ter|ten)';
+// (a word of its own: "ter" is not the end of "Walter" - report 577 read "Walter McCrone’s (1965)" as "ter McCrone’s")
+const PARTICLE = '\\b(?:van|von|de|der|den|da|del|della|di|du|la|le|al|el|ul|ur|bin|ibn|abu|dos|das|ter|ten)';
 const CAP = "[\\p{Lu}][\\p{L}'’\\-]+";
 // one surname, with particles before or inside it (narrative citations: a capitalised word before it may start the sentence)
 const NAME_TOKEN = `(?:${PARTICLE}\\s){0,3}${CAP}(?:\\s(?:${PARTICLE}\\s){1,2}${CAP})?`;
@@ -1290,7 +1291,13 @@ function extractAuthorYearCitations(body) {
     if (!/\set\s+al/i.test(m[1]) && /^\s*[([][^()[\]]{2,200}?\b(?:1[6-9]\d{2}|20\d{2})[a-z]?\s*[)\]]/.test(body.slice(m.index + m[0].length, m.index + m[0].length + 220))) continue;
     // a country or region with the year of an event: "the United States (1994-2009), Portugal (2007) and Australia" (report 607)
     if (PLACES.test(m[1].trim())) continue;
-    addAuthorYear(cites, m[1], m[2], m, body);
+    // three authors or more named in the sentence: "Adikwu, Ezeabasili and Esimone (2001)" - the names before the last
+    // two belong to it (report 581 read "Ezeabasili and Esimone, 2001")
+    // (only before "X and Y (year)", at the start of a sentence or after "by" / "of", and not a linking word or a place:
+    // "However, Smith and Jones (2020)", "In Karachi, Khan and Ali (2019)" keep their two authors)
+    let lead = !/\set\s+al/i.test(m[1]) && /\s(?:and|&)\s/.test(m[1]) && body.slice(Math.max(0, m.index - 160), m.index).match(new RegExp(`(?:^|[.;:(]\\s*|\\n\\s*|\\b(?:by|of)\\s+)((?:${NAME_TOKEN},\\s*)+)$`, 'u'));
+    if (lead && lead[1].split(/,\s*/).filter(Boolean).some(n => PLACES.test(n) || /^(?:However|Moreover|Furthermore|Therefore|Similarly|Additionally|Also|Thus|Hence|Recently|Previously|Interestingly|Notably|Finally|First|Second|Third|Indeed|Likewise|Conversely|Here|In|For|Further|Overall|Consequently|Accordingly|Meanwhile|Nevertheless|Still|Yet|Then|Today|Clinically|Historically|Traditionally)$/.test(n.trim()))) lead = null;
+    addAuthorYear(cites, lead ? lead[1] + m[1] : m[1], m[2], m, body);
   }
   // Narrative without brackets, only after "et al." (the author list makes it a citation): "White et al 1968 reported",
   // "described by Magnani, et al., 1998."
@@ -1305,6 +1312,11 @@ function extractAuthorYearCitations(body) {
  *  "Ahmed W et al", "Zheng, J et al", "Berendes H., 1992", "and 1997" after a year */
 function normalizeCitation(part) {
   return part
+    // initials before a surname, as APA 7 writes them to tell two first authors apart: "E. Liu et al., 2024",
+    // "J.-Z. Wang et al., 2012", "P. O. Nnamani et al., 2020", "Nnamani, Kenechukwu, O. Okoye, et al." (reports 581, 588)
+    .replace(/(^|,\s*|\band\s+|&\s*)(?:\p{Lu}\.[\s-]*){1,3}(?=\p{Lu}\p{Ll})/gu, '$1')
+    // a country before an agency's acronym is part of its name: "U.S. FDA, 1997" (report 577), not initials and "FDA"
+    .replace(/^(U\.?\s?S\.?|U\.?\s?K\.?|EU)\s+(?=\p{Lu}{2,}\b)/u, (x, c) => `${c.replace(/[.\s]/g, '')}-`)
     // a stray full stop after the surname: "Meral. et al., 2026" (report 607)
     .replace(/(\p{L}{3,})\.(?=\s+et\.?\s*al\b)/gu, '$1')
     .replace(/\s*,?\s*\bet\.?\s*al\b\.?,?/gi, ' et al.,')
@@ -1315,7 +1327,8 @@ function normalizeCitation(part) {
 
 function addAuthorYear(cites, authorStr, years, m, body) {
   const etAl = /et\s+al/i.test(authorStr);
-  const names = authorStr.replace(/\s+et\s+al\.?/i, '').split(/\s*(?:&|\band\b|,)\s*/).map(s => s.trim()).filter(Boolean);
+  // (a possessive is not part of the name: "McGilchrist’s (2009) argument" cites McGilchrist - report 577)
+  const names = authorStr.replace(/\s+et\s+al\.?/i, '').split(/\s*(?:&|\band\b|,)\s*/).map(s => s.trim().replace(/['’]s$/, '')).filter(Boolean);
   if (/^(?:In|The|This|These|Table|Figure|Fig|Eq|Section|Chapter|Since|From|During|Between|After|Before|Until|January|February|March|April|May|June|July|August|September|October|November|December|Spring|Summer|Autumn|Winter)$/i.test(names[0])) return;
   let last = null;
   for (const y of years.split(/\s*,\s*/)) {

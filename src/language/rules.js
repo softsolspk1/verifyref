@@ -716,7 +716,10 @@ function spelling(p, opts) {
     const midSentence = !startOf.has(x.start) && i >= 0 && !/[.!?:]/.test(p[i]);
     const repeated = (opts.docWords?.get(x.w.toLowerCase()) || 0) >= 3;
     // joined to a dot, slash or @ without a space: a web address, e-mail or file name ("pjps.pk", "report.pdf")
-    const address = /[./@]\w/.test(p.slice(x.end, x.end + 2)) || /\w[./@]/.test(p.slice(Math.max(0, x.start - 2), x.start));
+    // (or part of one joined by an underscore: "chenyifei_pharm@glmc.edu.cn" - report 588)
+    // (a web address's query too: "drugInfo.cfm?setid=..." - report 573)
+    const address = /[./@=]\w/.test(p.slice(x.end, x.end + 2)) || /\w[./@?&]/.test(p.slice(Math.max(0, x.start - 2), x.start))
+      || /^[\w.+-]*@/.test(p.slice(x.end, x.end + 40)) && /^_/.test(p.slice(x.end));
     // an author's name in a citation: "Prihantono et al.", "(Azim, 2019)", "Kamel and Hassan"
     const after = p.slice(x.end, x.end + 16);
     const name = /^[A-Z]/.test(x.w) && (S.citedName(p, x.start, x.end) || /^,?\s+(?:19|20)\d\d\b/.test(after) || /^\s+(?:and|&)\s+[A-Z][a-z]+\s*(?:[,(]|\s(?:19|20)\d\d|$)/.test(after));

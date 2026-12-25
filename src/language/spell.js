@@ -57,7 +57,7 @@ pre paracetamol acetaminophen diclofenac ibuprofen indomethacin dexamethasone ca
 covariate covariates multivariate univariate multivariable regression heterogeneity meta-analysis meta-analyses
 preprint preprints dataset datasets workflow workflows curcumin quercetin rutin kaempferol resveratrol gallic catechin catechins
 anthocyanin anthocyanins carotenoid carotenoids lycopene berberine silymarin thymoquinone eugenol carvacrol thymol menthol limonene
-ssp subsp spp doi biosorbable GTPase GTPases NTPase NTPases ATPase ATPases tiering tiered pointes torsades vst Sig`.split(/\s+/).filter(Boolean);
+ssp subsp spp doi biosorbable GTPase GTPases NTPase NTPases ATPase ATPases tiering tiered pointes torsades vst Sig Cmax Tmax Tlag Cmin ptau Sri Lanka Ivoire von`.split(/\s+/).filter(Boolean);
 
 // Prefixes that build valid technical words from a dictionary word ("nanoformulated", "immunomodulatory")
 const PREFIXES = ['syn', 'hetero', 'anti', 'bio', 'cyto', 'hepato', 'nephro', 'neuro', 'cardio', 'immuno', 'hydro', 'hyper', 'hypo', 'micro', 'nano', 'macro', 'multi', 'poly',
@@ -78,6 +78,8 @@ function exempt(word, ctx = {}) {
   if (/^[A-Z0-9-]+s?$/.test(word)) return true;                    // acronyms: HPLC, NSAIDs, COX-2
   if (/[a-z][A-Z]/.test(word)) return true;                        // mixed case: mRNA, pH, iPhone, NaCl
   if (word.includes('_')) return true;                             // a sample or variable name: Aged_PBS, log2_FC
+  if (/^(?:br)?[dtqsm]{2,5}$/.test(word)) return true;             // NMR multiplicities: dd, ddd, tdt, ddtd (report 586)
+  if (/^[A-Z]+[A-Z][a-z]{2,}$/.test(word)) return true;            // an acronym joined to a word in a formula: AUCPatch, DPatch, SDFine
   if (/^[A-Z][a-z]+$/.test(word) && ctx.midSentence) return true;  // proper nouns mid-sentence (names, places, genera)
   if (/[^ -~]/.test(word.replace(/’/g, "'"))) return true; // Greek letters, accented names
   if (/^(?:https?|www)\b/i.test(word) || word.includes('@')) return true;
@@ -177,7 +179,8 @@ const nearTerm = (sp, w) => edits1(w).some(e => SUBJECT_TERMS.has(e) && slipAt(w
 function check(word, { variant = 'en-US', personal = null, ctx = {} } = {}) {
   // a percent or comparison sign written against the word ("%EE", "%entrapment", "≥95") is not part of its spelling
   // and a percent after it ("wt%", "w/v%") is the unit's sign
-  word = String(word).replace(/^[%#~±≈≤≥<>+]+/, '').replace(/[%‰]+$/, '');
+  // and a French elision before a name ("Côte d’Ivoire", "l’Hôpital") is not part of it
+  word = String(word).replace(/^[%#~±≈≤≥<>+]+/, '').replace(/[%‰]+$/, '').replace(/^[dl]['’](?=\p{Lu})/u, '');
   if (!word) return true;
   if (personal && personal.has(word.toLowerCase())) return true;
   // a double-barrelled surname the manuscript cites ("Rojas-Pirela et al., 2020"): its parts are the cited names

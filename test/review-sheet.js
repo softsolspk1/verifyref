@@ -93,6 +93,9 @@ const MS = [
   assert.strictEqual(lab.items.registration.value, 'na', 'registration not applicable');
   assert.strictEqual(lab.items.ethics.value, 'na', 'ethics not applicable');
   assert.strictEqual(lab.items.figures.value, 'na', 'no figures');
+  // a cell study on primary neurons from rats still needs its animal approval (galley 74)
+  const cells = await R.analyse(['In vitro neuroprotection of cultured cortical neurons', 'Abstract', 'Background: x. Objectives: y. Methods: primary cortical neurons were cultured in vitro. Results: protection. Conclusion: protective.', 'INTRODUCTION', 'Neurons were tested in vitro. '.repeat(20), 'MATERIALS AND METHODS', 'Timed-pregnant Sprague Dawley rats were provided by the Animal Research Center. All animal procedures were approved by the Institutional Animal Care and Use Committee of the University (2012-0031). ', 'Cortical neurons were cultured in vitro. '.repeat(10), 'RESULTS', 'Protection was found. '.repeat(10), 'DISCUSSION', 'The drug is protective. '.repeat(10)].join('\n'), { filename: 'cells.txt' });
+  assert.strictEqual(cells.items.ethics.value, 'yes', `primary cells from rats: animal approval checked (${cells.items.ethics.evidence})`);
 
   // in the Full Screening: Modules 1-3's reference results, the novelty assessment and the published PJPS version
   const scr = { meta: { title: 'Effect of metformin plus lifestyle advice on glycaemic control: a randomized controlled trial', manuscriptCode: 'PJPS-16692', fileName: 'ms.docx' },

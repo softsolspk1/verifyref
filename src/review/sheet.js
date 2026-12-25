@@ -566,9 +566,14 @@ async function analyse(text, { filename = '', buffer = null, figures = [], figur
   // approval does not apply, however often it speaks of patients or mice (reports 621 and 613, 24 Dec 2026: their
   // "Ethical approval: Not applicable" was answered "no")
   const ta = `${title}\n${abstract}`;
-  const noSubjects = ['systematic-review', 'scoping-review'].includes(type.key) || /\breview\b|\bin vitro\b|\bcell[- ]lines?\b|\bin silico\b|\bcomputational\b/i.test(type.specify || '')
+  // a cell study on primary cells taken from animals or patients still needs their approval (galley 74, report 631: "In vitro /
+  // cell culture study" of neurons from Sprague Dawley rats, "approved by the Institutional Animal Care and Use Committee
+  // (2012-0031)", answered N/A)
+  const ownSubjects = /\b(?:rats|mice|rabbits|animals|pups|embryos|patients|donors|volunteers)\b[^.\n]{0,40}\b(?:were|was)\s+(?:provided|purchased|obtained|housed|maintained|kept|bred|sacrificed|euthanized|euthanised|anaesthetized|anesthetized|killed|decapitated|recruited|enrolled)\b|\b(?:Sprague[- ]Dawley|Wistar|BALB\/c|C57BL|Kunming|ICR mice)\b|\b(?:animal|experimental) procedures were\b|\binstitutional animal care\b|\bIACUC\b|\banimal (?:ethics|care|welfare) (?:and use )?committee\b|\binformed consent was obtained\b/i.test(body.slice(0, 60000));
+  const noSubjects = ['systematic-review', 'scoping-review'].includes(type.key) || /\breview\b/i.test(type.specify || '')
+    || (/\bin vitro\b|\bcell[- ]lines?\b|\bin silico\b|\bcomputational\b/i.test(type.specify || '') && !ownSubjects)
     // a laboratory study whose title and abstract speak of cells and of no patients or animals
-    || (type.key === 'other' && /\bin vitro\b|\bcell[- ]lines?\b|\bcells\b/i.test(ta) && !/\b(?:rats?|mice|mouse|rabbits?|zebrafish|in vivo|xenograft|animals?|patients|participants|volunteers|subjects)\b/i.test(ta))
+    || (type.key === 'other' && /\bin vitro\b|\bcell[- ]lines?\b|\bcells\b/i.test(ta) && !/\b(?:rats?|mice|mouse|rabbits?|zebrafish|in vivo|xenograft|animals?|patients|participants|volunteers|subjects)\b/i.test(ta) && !ownSubjects)
     // an analysis of a public, anonymised database ("FAERS", "SEER", "GEO") whose authors say approval does not apply (report 573)
     || (/\b(?:FAERS|VAERS|VigiBase|EudraVigilance|JADER|SEER|NHANES|MIMIC|TCGA|GEO|UK Biobank|public(?:ly available)? databases?)\b/.test(ta) && /\bethic\w*[^.]{0,40}?\b(?:not applicable|not required|exempt)\b/i.test(text));
   const human = !noSubjects && (T.human || (/\bpatients?\b|\bparticipants?\b|\bvolunteers?\b|\bsubjects were\b|\binformed consent\b/i.test(body.slice(0, 60000)) && type.key !== 'animal' && !/\bin vitro\b/i.test(title)));

@@ -48,6 +48,30 @@ function repairText(text) {
 
 // ------------------------------------------------------------------ document extraction
 
+/**
+ * A Word file with the wrappers mammoth does not know taken off, so their text is read: it drops an unrecognised element
+ * with everything inside it. Text moved with Track Changes on (w:moveTo), simple fields (w:fldSimple), custom XML tags and
+ * text-direction marks (w:dir, w:bdo) keep their runs; text moved away (w:moveFrom) is left out, as deleted text is.
+ * Report 625 (24 Dec 2026) read its title as "lammation-Guided ..." for "Inflammation-Guided ...".
+ */
+async function unwrapDocx(buffer) {
+  try {
+    const zip = await require('jszip').loadAsync(buffer);
+    let changed = false;
+    for (const name of ['word/document.xml', 'word/footnotes.xml', 'word/endnotes.xml']) {
+      const f = zip.file(name);
+      if (!f) continue;
+      const xml = await f.async('string');
+      if (!/<w:(?:moveTo|moveFrom|fldSimple|customXml|dir|bdo)\b/.test(xml)) continue;
+      const out = xml
+        .replace(/<w:moveFrom\b(?:[^>]*[^/>])?>[\s\S]*?<\/w:moveFrom>/g, '')
+        .replace(/<w:(moveTo|fldSimple|customXml|dir|bdo)\b(?:[^>]*[^/>])?>|<\/w:(?:moveTo|fldSimple|customXml|dir|bdo)>/g, '');
+      if (out !== xml) { zip.file(name, out); changed = true; }
+    }
+    return changed ? await zip.generateAsync({ type: 'nodebuffer' }) : buffer;
+  } catch (e) { return buffer; }
+}
+
 async function extractDocument(buffer, filename, mimetype, opts = {}) {
   const ext = (filename.match(/\.[^.]+$/) || [''])[0].toLowerCase();
   if (ext === '.pdf' || mimetype === 'application/pdf') {
@@ -62,7 +86,7 @@ async function extractDocument(buffer, filename, mimetype, opts = {}) {
   if (ext === '.docx' || /wordprocessingml/.test(mimetype || '')) {
     const mammoth = require('mammoth');
     // Use HTML so superscript citation numbers survive as [n]
-    const { value: rawHtml } = await mammoth.convertToHtml({ buffer }, { convertImage: mammoth.images.imgElement(() => ({ src: '' })) });
+    const { value: rawHtml } = await mammoth.convertToHtml({ buffer: await unwrapDocx(buffer) }, { convertImage: mammoth.images.imgElement(() => ({ src: '' })) });
     // Footnotes: mammoth lists them after the body. Put each note's text where it is called, so citations inside footnotes
     // count as citations and the note text is not mistaken for a reference-list entry.
     let html = rawHtml;
@@ -1246,7 +1270,12 @@ function extractAuthorYearCitations(body) {
   }
   // Narrative: Smith et al. (2020), Smith and Jones (2019a, 2020)
   // (and possessive: Khan et al.'s (2019) study)
-  for (const m of body.matchAll(new RegExp(`${authorPart}(?:['’]s)?\\s+\\(${yearList}\\)`, 'gu'))) addAuthorYear(cites, m[1], m[2], m, body);
+  // a year in brackets followed at once by a citation is the year of a named document, not a narrative citation: "the Expert
+  // Consensus on ... Obesity in Chinese Children (2022) (Fu, 2022)" cites Fu, not "Children"
+  for (const m of body.matchAll(new RegExp(`${authorPart}(?:['’]s)?\\s+\\(${yearList}\\)`, 'gu'))) {
+    if (!/\set\s+al/i.test(m[1]) && /^\s*[([][^()[\]]{2,200}?\b(?:1[6-9]\d{2}|20\d{2})[a-z]?\s*[)\]]/.test(body.slice(m.index + m[0].length, m.index + m[0].length + 220))) continue;
+    addAuthorYear(cites, m[1], m[2], m, body);
+  }
   // Narrative without brackets, only after "et al." (the author list makes it a citation): "White et al 1968 reported",
   // "described by Magnani, et al., 1998."
   for (const m of body.matchAll(new RegExp(`(${NAME_TOKEN}),?\\s+et\\.?\\s*al\\.?,?\\s+((?:1[6-9]\\d{2}|20\\d{2})[a-z]?)\\b(?![\\d)])`, 'gu'))) {

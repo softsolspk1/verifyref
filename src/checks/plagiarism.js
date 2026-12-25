@@ -122,6 +122,9 @@ function prepare(body, bibliography = '') {
   return { text, words, seq, keys, bibliographyFound, quotedWords: words.filter(w => w.quoted).length, citeWords: words.filter(w => w.cite).length };
 }
 
+// a source's title as plain text: its markup taken off, escaped or not ("Reduced &lt;i&gt;VEPH1&lt;/i&gt; expression" from Europe PMC)
+const plainTitle = t => String(t || '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+
 /**
  * A source text without its reference list (from 25 Dec 2026): the manuscript's sentences are compared with what the
  * source itself wrote, not with the titles of the works it cites ("is a common subtype of acute ischemic stroke" matched
@@ -1007,7 +1010,7 @@ async function checkPlagiarism({ body, bibliography = '', meta = {}, submissions
 
   // primary sources (shared with the report view: public/js/shared/similarity.js)
   const primary = () => own.map(src => ({
-    key: src.key, type: src.type, title: String(src.title || '').replace(/<[^>]+>/g, ''), journal: src.journal || null, year: src.year || null, doi: src.doi || null, url: src.url || null, checkId: src.checkId || null,
+    key: src.key, type: src.type, title: plainTitle(src.title), journal: src.journal || null, year: src.year || null, doi: src.doi || null, url: src.url || null, checkId: src.checkId || null,
     via: src.via, compared: src.compared, matchedWords: src.passages.reduce((a, p) => a + p.words, 0),
     ranges: src.passages.map(p => [p.from, p.to]).sort((a, b) => a[0] - b[0]),
     passages: src.passages.slice(0, MAX_PASSAGES).map(p => ({ from: p.from, to: p.to, words: p.words, text: p.text.slice(0, 600), ...(p.source ? { source: p.source.slice(0, 600) } : {}), ...(p.paraphrased ? { paraphrased: true } : {}) }))

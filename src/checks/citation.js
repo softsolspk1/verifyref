@@ -1,6 +1,6 @@
 // checks/citation.js - Citation Check: in-text citations <-> reference list
 const { extractNumericCitations, extractAuthorYearCitations } = require('../parse');
-const { surnameKey, stripDiacritics } = require('../text');
+const { surnameKey, stripDiacritics, filedName } = require('../text');
 
 const key = s => surnameKey(stripDiacritics(s || ''));
 
@@ -202,7 +202,10 @@ function checkAuthorYear(body, refs) {
     const k = pair[0];
     paired.set(missing[i].citation, k);
     missing[i].paired = true;
-    if (spelling.some(s => s.citation === missing[i].citation)) { citedCount.set(k.ref.index, (citedCount.get(k.ref.index) || 0) + 1); continue; }
+    // written the same way in both (an organisation the parser split: "Polaris Observatory Collaborators, 2023" for the entry
+    // "Polaris Observatory Collaborators (2023)"): the work is cited, there is nothing to correct
+    const sameName = flat(c.authors.join(' ')) === flat(String(k.ref.raw).split(/\s*\(\s*(?:1[6-9]|20)\d{2}/)[0].split(',')[0]);
+    if (sameName || spelling.some(s => s.citation === missing[i].citation)) { citedCount.set(k.ref.index, (citedCount.get(k.ref.index) || 0) + 1); continue; }
     spelling.push({ citation: missing[i].citation, context: c.context, para: c.para, index: k.ref.index, message: `Cited as “${c.authors.join(c.authors.length === 2 ? ' & ' : ', ')}” but the reference list entry begins “${String(k.ref.raw).split(/\s*\(/)[0].slice(0, 60)}”: write the authors' surnames the same way in both` });
     citedCount.set(k.ref.index, (citedCount.get(k.ref.index) || 0) + 1);
   }
@@ -226,9 +229,11 @@ function checkAuthorYear(body, refs) {
   // Alphabetical order of the list (author-year systems)
   const orderIssues = [];
   for (let i = 1; i < refKeys.length; i++) {
-    const a = refKeys[i - 1].authors[0], b = refKeys[i].authors[0];
+    // filed under the organisation's first word when an organisation is the author (filedName)
+    const filed = k => (filedName(k.ref) !== k.ref.authors?.[0]?.family ? surnameKey(stripDiacritics(filedName(k.ref))) : k.authors[0]);
+    const a = refKeys[i - 1].authors[0] && filed(refKeys[i - 1]), b = refKeys[i].authors[0] && filed(refKeys[i]);
     if (a && b && a.localeCompare(b) > 0 && a[0] !== b[0]) {
-      orderIssues.push({ index: refKeys[i].ref.index, message: `“${refKeys[i].ref.authors[0].family}” is listed after “${refKeys[i - 1].ref.authors[0].family}” (not alphabetical)` });
+      orderIssues.push({ index: refKeys[i].ref.index, message: `“${filedName(refKeys[i].ref)}” is listed after “${filedName(refKeys[i - 1].ref)}” (not alphabetical)` });
     }
   }
 

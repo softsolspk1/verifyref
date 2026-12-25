@@ -57,7 +57,7 @@ pre paracetamol acetaminophen diclofenac ibuprofen indomethacin dexamethasone ca
 covariate covariates multivariate univariate multivariable regression heterogeneity meta-analysis meta-analyses
 preprint preprints dataset datasets workflow workflows curcumin quercetin rutin kaempferol resveratrol gallic catechin catechins
 anthocyanin anthocyanins carotenoid carotenoids lycopene berberine silymarin thymoquinone eugenol carvacrol thymol menthol limonene
-ssp subsp spp doi biosorbable GTPase GTPases NTPase NTPases ATPase ATPases`.split(/\s+/).filter(Boolean);
+ssp subsp spp doi biosorbable GTPase GTPases NTPase NTPases ATPase ATPases tiering tiered`.split(/\s+/).filter(Boolean);
 
 // Prefixes that build valid technical words from a dictionary word ("nanoformulated", "immunomodulatory")
 const PREFIXES = ['syn', 'hetero', 'anti', 'bio', 'cyto', 'hepato', 'nephro', 'neuro', 'cardio', 'immuno', 'hydro', 'hyper', 'hypo', 'micro', 'nano', 'macro', 'multi', 'poly',
@@ -175,7 +175,8 @@ const nearTerm = (sp, w) => edits1(w).some(e => SUBJECT_TERMS.has(e) && slipAt(w
 /** Is the word spelled correctly for this variant? personal: Set of the user's own dictionary (lower case) */
 function check(word, { variant = 'en-US', personal = null, ctx = {} } = {}) {
   // a percent or comparison sign written against the word ("%EE", "%entrapment", "≥95") is not part of its spelling
-  word = String(word).replace(/^[%#~±≈≤≥<>+]+/, '');
+  // and a percent after it ("wt%", "w/v%") is the unit's sign
+  word = String(word).replace(/^[%#~±≈≤≥<>+]+/, '').replace(/[%‰]+$/, '');
   if (!word) return true;
   if (personal && personal.has(word.toLowerCase())) return true;
   // a double-barrelled surname the manuscript cites ("Rojas-Pirela et al., 2020"): its parts are the cited names

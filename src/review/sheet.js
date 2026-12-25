@@ -554,8 +554,15 @@ async function analyse(text, { filename = '', buffer = null, figures = [], figur
   const hd = k => heads.find(h => h.key === k);
   items.introduction = ans(has('introduction') ? 'yes' : 'no', has('introduction') ? `Heading “${hd('introduction').line}”` : 'No Introduction heading was found');
   items.methods = ans(has('methods') ? 'yes' : 'no', has('methods') ? `Heading “${hd('methods').line}”` : 'No Materials and Methods heading was found');
-  const human = T.human || (/\bpatients?\b|\bparticipants?\b|\bvolunteers?\b|\bsubjects were\b|\binformed consent\b/i.test(body.slice(0, 60000)) && type.key !== 'animal' && !/\bin vitro\b/i.test(title));
-  const animal = T.animal || /\b(?:rats|mice|rabbits|animals were)\b/i.test(body.slice(0, 60000));
+  // a review of published studies, and a study on cells only, has no participants or animals of its own: its ethical
+  // approval does not apply, however often it speaks of patients or mice (reports 621 and 613, 24 Dec 2026: their
+  // "Ethical approval: Not applicable" was answered "no")
+  const ta = `${title}\n${abstract}`;
+  const noSubjects = ['systematic-review', 'scoping-review'].includes(type.key) || /\breview\b|\bin vitro\b|\bcell[- ]lines?\b|\bin silico\b|\bcomputational\b/i.test(type.specify || '')
+    // a laboratory study whose title and abstract speak of cells and of no patients or animals
+    || (type.key === 'other' && /\bin vitro\b|\bcell[- ]lines?\b|\bcells\b/i.test(ta) && !/\b(?:rats?|mice|mouse|rabbits?|zebrafish|in vivo|xenograft|animals?|patients|participants|volunteers|subjects)\b/i.test(ta));
+  const human = !noSubjects && (T.human || (/\bpatients?\b|\bparticipants?\b|\bvolunteers?\b|\bsubjects were\b|\binformed consent\b/i.test(body.slice(0, 60000)) && type.key !== 'animal' && !/\bin vitro\b/i.test(title)));
+  const animal = !noSubjects && (T.animal || /\b(?:rats|mice|rabbits|animals were)\b/i.test(body.slice(0, 60000)));
   // trial registration: a registry number in the text makes it a registered clinical study whatever the article type
   const REGISTRY = /\b(?:NCT\s?\d{8}|ISRCTN\d{6,}|ChiCTR[-\w]{6,}|CTRI\/\d{4}\/\d{2,3}\/\d+|IRCT\w{8,}|ACTRN\d{10,}|PACTR\d{10,}|DRKS\d{6,}|jRCT\w{6,}|UMIN\d{6,}|KCT\d{6,}|TCTR\d{6,}|SLCTR\/\d{4}\/\d+)\b/i;
   const regId = (text.match(REGISTRY) || [])[0] || null;

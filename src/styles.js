@@ -57,18 +57,20 @@ const toHtml = segs => segs.map(s => {
 // ------------------------------------------------------------------ names
 
 function initialsOf(given, { dots = true, space = true, hyphen = true } = {}) {
-  let g = String(given || '').trim();
+  // en and em dashes, and the Unicode hyphen, in given names from Crossref ("Chi–Ling") are hyphens: initials "CL", not "C"
+  let g = String(given || '').replace(/[‐-―−]/g, '-').trim();
   // Vancouver-style initials written together ("MA", "JR") are separate initials
   if (/^[A-Z]{2,4}$/.test(g)) g = g.split('').join(' ');
   const parts = g.replace(/\./g, ' ').split(/\s+/).filter(Boolean);
-  const out = parts.map(p => (hyphen && p.includes('-') ? p.split('-').filter(Boolean).map(x => x[0].toUpperCase() + (dots ? '.' : '')).join('-') : p[0].toUpperCase() + (dots ? '.' : '')));
+  // a hyphenated name gives an initial per part: "J.-P." with hyphens, "JP" without (Vancouver / PJPS: "Chen IW")
+  const out = parts.map(p => (p.includes('-') ? p.split('-').filter(Boolean).map(x => x[0].toUpperCase() + (dots ? '.' : '')).join(hyphen ? '-' : '') : p[0].toUpperCase() + (dots ? '.' : '')));
   return out.join(dots && space ? ' ' : '');
 }
 
 const NAME_FORMATS = {
   'F, I.': a => `${a.family}, ${initialsOf(a.given)}`,           // Smith, J. A.
   'F, I.n': a => `${a.family}, ${initialsOf(a.given, { space: false })}`, // Smith, J.A.
-  'F I': a => `${a.family} ${initialsOf(a.given, { dots: false })}`,     // Smith JA
+  'F I': a => `${a.family} ${initialsOf(a.given, { dots: false, hyphen: false })}`,     // Smith JA
   'F I.': a => `${a.family} ${initialsOf(a.given, { space: false })}`,   // Smith J.A.
   'I. F': a => `${initialsOf(a.given)} ${a.family}`,             // J. A. Smith
   'F, G': a => `${a.family}, ${a.given}`,                        // Smith, John A.
@@ -279,7 +281,7 @@ S.apsa = {
 // in-silico and in-vivo study"). Database records often carry Title Case; only such titles are converted, and acronyms,
 // gene / unit spellings (mRNA, COVID-19, NF-κB), and names of places, peoples, strains and diseases keep their capitals.
 const KEEP_CAPS = new Set(('Pakistan Pakistani Karachi Lahore Punjab Sindh India Indian China Chinese Japan Japanese Korea Korean Iran Iranian Iraq Saudi Arabia Arabian Egypt Egyptian Turkey Turkish Nigeria Nigerian Africa African Asia Asian ' +
-  'Europe European America American Brazil Brazilian Malaysia Malaysian Indonesia Indonesian Bangladesh Thailand Thai Vietnam English Wistar Sprague Dawley Swiss Albino Balb Gram Western Northern Southern Eastern ' +
+  'Europe European America American Brazil Brazilian Malaysia Malaysian Indonesia Indonesian Bangladesh Thailand Thai Vietnam English Taiwan Taiwanese Hong Kong Singapore Philippines Filipino Nepal Sri Lanka Afghanistan Kuwait Qatar Oman Emirates UAE Jordan Lebanon Syria Israel Morocco Algeria Tunisia Libya Sudan Ethiopia Kenya Ghana Uganda Tanzania Cameroon Mexico Mexican Canada Canadian Australia Australian Zealand Russia Russian Germany German France French Italy Italian Spain Spanish Portugal Greece Poland Polish Netherlands Dutch Sweden Swedish Norway Denmark Danish Finland Britain British Scotland Ireland Irish Wuhan Beijing Shanghai Guangzhou Shenzhen Taipei Seoul Tokyo Islamabad Peshawar Quetta Rawalpindi Faisalabad Multan Hyderabad Khyber Pakhtunkhwa Balochistan Delhi Mumbai Tehran Riyadh Cairo Istanbul Ankara Mediterranean Atlantic Pacific Latin Hispanic Caucasian Muslim Islamic Ramadan Middle East Wistar Sprague Dawley Swiss Albino Balb Gram Western Northern Southern Eastern ' +
   "Alzheimer Alzheimer's Parkinson Parkinson's Huntington Huntington's Crohn Crohn's Hodgkin Hodgkin's Gaussian Bayesian Fourier Michaelis Menten Lineweaver Burk Langmuir Freundlich Higuchi Korsmeyer Peppas Weibull Hixson Crowell Box Behnken Taguchi Monte Carlo Kaplan Meier Cox Pearson Spearman Tukey Duncan Student Fisher Mann Whitney Kruskal Wallis").split(' '));
 function sentenceCase(t) {
   const words = String(t || '').split(/(\s+)/);

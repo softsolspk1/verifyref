@@ -240,7 +240,20 @@ function invertedIndexToText(idx) {
   return words.filter(Boolean).join(' ');
 }
 
+/**
+ * The name a reference entry is filed under in an alphabetical list: its first author's surname, or for an organisation
+ * written as the author ("Polaris Observatory Collaborators (2023)", parsed with the surname "Collaborators") its first word
+ */
+function filedName(ref) {
+  const fam = String(ref?.authors?.[0]?.family || '');
+  const head = String(ref?.raw || '').replace(/^\s*\[?\d{1,3}[.)\]]?\s+/, '').split(/\s*\(\s*(?:1[6-9]|20)\d{2}|,/)[0].trim();
+  const words = head.split(/\s+/);
+  const org = words.length >= 2 && words.every(w => /^\p{Lu}[\p{L}'’&-]{2,}$/u.test(w) || /^(?:of|for|and|the|on|de)$/i.test(w));
+  return fam && org && !head.toLowerCase().startsWith(fam.toLowerCase()) ? words[0] : fam;
+}
+
 module.exports = {
+  filedName,
   normalize, tokens, titleSimilarity, titleContains, splitName, initials, nameMatch, surnameKey,
   normalizeJournal, journalSimilarity, cleanDoi, cleanIssn, issnChecksumValid, relevanceScores,
   stripDiacritics, escapeHtml, invertedIndexToText, STOPWORDS

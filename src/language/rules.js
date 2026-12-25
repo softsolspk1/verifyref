@@ -721,6 +721,8 @@ function spelling(p, opts) {
     const after = p.slice(x.end, x.end + 16);
     const name = /^[A-Z]/.test(x.w) && (S.citedName(p, x.start, x.end) || /^,?\s+(?:19|20)\d\d\b/.test(after) || /^\s+(?:and|&)\s+[A-Z][a-z]+\s*(?:[,(]|\s(?:19|20)\d\d|$)/.test(after));
     if (name) continue;
+    // part of a word written with a bracketed letter ("nucleos(t)ide", "(m)ethyl"): the whole is the term
+    if (p[x.start - 1] === ')' || p[x.end] === '(') continue;
     // a British part of a compound in a US document ("sodium dodecyl sulphate-polyacrylamide gel"; Grammarly comparison on
     // document 22): the part is reported, the compound otherwise accepted
     if (x.w.includes('-') && opts.variant !== 'en-GB') {

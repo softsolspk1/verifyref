@@ -8,7 +8,7 @@
 //   All authors are listed (no et al. in the list); source: pjps.pk/instructions/instructions-for-authors
 //   Order:    alphabetical by first author, then year; 2019a / 2019b for the same author and year
 const ST = require('../styles');
-const { surnameKey, stripDiacritics, normalizeJournal } = require('../text');
+const { surnameKey, stripDiacritics, normalizeJournal, filedName } = require('../text');
 
 
 const { ISO4, abbreviateJournal } = require('../abbrev');
@@ -147,10 +147,10 @@ function checkEntry(ref, record, nlm = null) {
 /** Alphabetical order and a/b suffixes across the list */
 function listRules(refs) {
   const issues = [];
-  const keyed = refs.map(r => ({ r, fam: famKey(r.authors?.[0]?.family || ''), year: r.year, suffix: r.yearSuffix || '' }));
+  const keyed = refs.map(r => ({ r, fam: famKey(r.authors?.[0]?.family || ''), filed: famKey(filedName(r)), year: r.year, suffix: r.yearSuffix || '' }));
   for (let i = 1; i < keyed.length; i++) {
     const a = keyed[i - 1], b = keyed[i];
-    if (a.fam && b.fam && a.fam.localeCompare(b.fam) > 0) issues.push({ rule: 'order', index: b.r.index, message: `“${b.r.authors[0].family}” should come before “${a.r.authors[0].family}” (alphabetical order)` });
+    if (a.filed && b.filed && a.filed.localeCompare(b.filed) > 0) issues.push({ rule: 'order', index: b.r.index, message: `“${filedName(b.r)}” should come before “${filedName(a.r)}” (alphabetical order)` });
     else if (a.fam && a.fam === b.fam && a.year && b.year && a.year > b.year && (a.r.authors || []).length === (b.r.authors || []).length) issues.push({ rule: 'order', index: b.r.index, message: `Same first author: ${b.year} should come before ${a.year}` });
   }
   const groups = new Map();
